@@ -1406,5 +1406,34 @@ void main() {
       );
       expect(dupSwap.ok, isFalse);
     });
+
+    test(
+        'FitNotes ramp-up pyramid returns top working set (not first warm-up set) in previousWorkoutNumbersFor and AI baseline',
+        () async {
+      // Synthetic CSV with ascending warm-up ramp sets before top working sets
+      // (FitNotes exports have no isWarmup column).
+      const csv = '''Date,Exercise,Category,Weight,Weight Unit,Reps,Distance,Distance Unit,Time,Comment
+2026-06-15,Leg Press,Legs,80,kgs,8,,,,
+2026-06-15,Leg Press,Legs,120,kgs,5,,,,
+2026-06-15,Leg Press,Legs,160,kgs,3,,,,
+2026-06-15,Leg Press,Legs,200,kgs,12,,,,
+2026-06-15,Leg Press,Legs,210,kgs,9,,,,''';
+
+      await store.importFitNotesCsv(csv, replaceExisting: true);
+      final prev = store.previousWorkoutNumbersFor('ex_leg_press');
+      expect(prev.hasHistory, isTrue);
+      expect(prev.weightKg, equals(210.0));
+      expect(prev.reps, equals(9));
+
+      // AI baseline on Start Workout must also anchor to top working zone, never 80 kg.
+      final dayA = store.activeRoutine.days.first;
+      final plan = store.planDayAdjustments(
+        dayA,
+        now: DateTime.utc(2026, 6, 18),
+      );
+      final legAdj =
+          plan.adjustments.firstWhere((a) => a.exerciseId == 'ex_leg_press');
+      expect(legAdj.currentWeightKg, greaterThanOrEqualTo(190.0));
+    });
   });
 }

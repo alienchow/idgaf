@@ -971,14 +971,46 @@ class ProgressionEngine {
       }
       if (best1Rm <= 0) continue;
 
-      final modalReps = repCounts.entries.isEmpty
+      final completedWeighted = sets
+          .where((s) => s.completed && s.weightKg.isFinite && s.weightKg > 0)
+          .toList(growable: false);
+      final multiRepCompleted = completedWeighted
+          .where((s) => s.actualReps >= 3)
+          .toList(growable: false);
+      var topMultiRepWeight = 0.0;
+      for (final s in (multiRepCompleted.isNotEmpty
+          ? multiRepCompleted
+          : completedWeighted)) {
+        if (s.weightKg > topMultiRepWeight) topMultiRepWeight = s.weightKg;
+      }
+      final topZoneSets = topMultiRepWeight > 0
+          ? completedWeighted
+              .where((s) => s.weightKg >= topMultiRepWeight * 0.75)
+              .toList(growable: false)
+          : completedWeighted;
+
+      final topZoneRepCounts = <int, int>{};
+      final topWeightByRep = <int, double>{};
+      for (final s in topZoneSets) {
+        topZoneRepCounts[s.targetReps] =
+            (topZoneRepCounts[s.targetReps] ?? 0) + 1;
+        final prevW = topWeightByRep[s.targetReps] ?? 0.0;
+        if (s.weightKg > prevW) topWeightByRep[s.targetReps] = s.weightKg;
+      }
+
+      final activeRepCounts =
+          topZoneRepCounts.isNotEmpty ? topZoneRepCounts : repCounts;
+      final modalReps = activeRepCounts.entries.isEmpty
           ? sets.first.targetReps
-          : repCounts.entries
-              .reduce((a, b) => a.value >= b.value ? a : b)
-              .key;
+          : activeRepCounts.entries.reduce((a, b) {
+              if (a.value != b.value) return a.value > b.value ? a : b;
+              final wa = topWeightByRep[a.key] ?? 0.0;
+              final wb = topWeightByRep[b.key] ?? 0.0;
+              return wa >= wb ? a : b;
+            }).key;
 
       var topWeightAtModalReps = 0.0;
-      for (final s in sets) {
+      for (final s in (topZoneSets.isNotEmpty ? topZoneSets : sets)) {
         if (s.completed &&
             s.targetReps == modalReps &&
             s.weightKg.isFinite &&

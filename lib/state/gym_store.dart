@@ -1010,32 +1010,53 @@ class GymStore extends ChangeNotifier {
           .toList(growable: false);
       if (working.isEmpty) continue;
 
-      final repCounts = <int, int>{};
-      for (final s in working) {
-        final r = s.effectiveReps.clamp(1, 50);
-        repCounts[r] = (repCounts[r] ?? 0) + 1;
-      }
-      final modalReps = repCounts.entries
-          .reduce((a, b) => a.value >= b.value ? a : b)
-          .key;
-      var topWeight = 0.0;
-      for (final s in working) {
-        if (s.effectiveReps.clamp(1, 50) == modalReps &&
-            s.weightKg.isFinite &&
-            s.weightKg > topWeight) {
-          topWeight = s.weightKg;
-        }
-      }
-      if (topWeight <= 0) {
+      // Filter out lighter ramp-up / drop sets (< 75% of the session's top
+      // multi-rep working weight) so FitNotes CSV imports that log warm-up
+      // pyramids (e.g. 97×8, 147×5, 197×3, 237×12, 247×9) never return a
+      // warm-up set as the user's previous working weight.
+      final weighted = working
+          .where((s) => s.weightKg.isFinite && s.weightKg > 0)
+          .toList(growable: false);
+      if (weighted.isEmpty) {
+        final repCounts = <int, int>{};
         for (final s in working) {
-          if (s.weightKg.isFinite && s.weightKg > topWeight) {
-            topWeight = s.weightKg;
-          }
+          final r = s.effectiveReps.clamp(1, 50);
+          repCounts[r] = (repCounts[r] ?? 0) + 1;
+        }
+        final modalReps = repCounts.entries
+            .reduce((a, b) =>
+                a.value > b.value || (a.value == b.value && a.key >= b.key)
+                    ? a
+                    : b)
+            .key;
+        return (weightKg: 0.0, reps: modalReps, hasHistory: true);
+      }
+
+      final multiRepWeighted = weighted
+          .where((s) => s.effectiveReps >= 3)
+          .toList(growable: false);
+      final pool = multiRepWeighted.isNotEmpty ? multiRepWeighted : weighted;
+      var maxWeight = 0.0;
+      for (final s in pool) {
+        if (s.weightKg > maxWeight) maxWeight = s.weightKg;
+      }
+      final topZone = pool
+          .where((s) => s.weightKg >= maxWeight * 0.75)
+          .toList(growable: false);
+
+      // Among top-zone working sets, pick the heaviest working set (breaking
+      // weight ties by highest completed reps).
+      var bestSet = topZone.first;
+      for (final s in topZone.skip(1)) {
+        if (s.weightKg > bestSet.weightKg ||
+            (s.weightKg == bestSet.weightKg &&
+                s.effectiveReps > bestSet.effectiveReps)) {
+          bestSet = s;
         }
       }
       return (
-        weightKg: topWeight.isFinite ? topWeight.clamp(0.0, 500.0) : 0.0,
-        reps: modalReps,
+        weightKg: bestSet.weightKg.clamp(0.0, 500.0),
+        reps: bestSet.effectiveReps.clamp(1, 50),
         hasHistory: true,
       );
     }

@@ -1226,14 +1226,47 @@ class RoutineEvolutionEngine {
         }
       }
 
-      // Determine modal completed reps (breaking ties toward higher rep count
-      // so a heavy 1-2 rep single never overrides straight working sets).
+      // Filter out lighter ramp-up / drop sets (< 75% of the session's top
+      // multi-rep working weight) so FitNotes ramp pyramids (e.g. 97×8, 147×5,
+      // 197×3, 237×12, 247×9) never anchor modalWeightKg to a warm-up set.
+      final weightedEntries =
+          completedEntries.where((e) => e.weightKg > 0).toList(growable: false);
+      final multiRepWeighted =
+          weightedEntries.where((e) => e.reps >= 3).toList(growable: false);
+      var maxMultiRepWeight = 0.0;
+      for (final e
+          in (multiRepWeighted.isNotEmpty ? multiRepWeighted : weightedEntries)) {
+        if (e.weightKg > maxMultiRepWeight) maxMultiRepWeight = e.weightKg;
+      }
+      final topZoneEntries = maxMultiRepWeight > 0
+          ? completedEntries
+              .where((e) => e.weightKg >= maxMultiRepWeight * 0.75)
+              .toList(growable: false)
+          : completedEntries;
+
+      final topZoneRepCounts = <int, int>{};
+      final topZoneWeightByRep = <int, double>{};
+      for (final e in topZoneEntries) {
+        topZoneRepCounts[e.reps] = (topZoneRepCounts[e.reps] ?? 0) + 1;
+        final prevW = topZoneWeightByRep[e.reps] ?? 0.0;
+        if (e.weightKg > prevW) topZoneWeightByRep[e.reps] = e.weightKg;
+      }
+
+      // Determine modal completed reps over top-zone working sets (breaking
+      // frequency ties toward the heavier working weight, then higher reps).
+      final activeRepCounts =
+          topZoneRepCounts.isNotEmpty ? topZoneRepCounts : repCounts;
       int? modalReps;
       var modalCount = -1;
-      for (final entry in repCounts.entries) {
+      for (final entry in activeRepCounts.entries) {
+        final curW = topZoneWeightByRep[entry.key] ?? 0.0;
+        final bestW =
+            modalReps != null ? (topZoneWeightByRep[modalReps] ?? 0.0) : -1.0;
         if (entry.value > modalCount ||
             (entry.value == modalCount &&
-                (modalReps == null || entry.key > modalReps))) {
+                (curW > bestW ||
+                    (curW == bestW &&
+                        (modalReps == null || entry.key > modalReps))))) {
           modalCount = entry.value;
           modalReps = entry.key;
         }
@@ -1251,15 +1284,17 @@ class RoutineEvolutionEngine {
       }
 
       var modalWeight = 0.0;
+      final weightSource =
+          topZoneEntries.isNotEmpty ? topZoneEntries : completedEntries;
       if (modalReps != null) {
-        for (final e in completedEntries) {
+        for (final e in weightSource) {
           if (e.reps == modalReps && e.weightKg > modalWeight) {
             modalWeight = e.weightKg;
           }
         }
       }
       if (modalWeight <= 0) {
-        for (final e in completedEntries) {
+        for (final e in weightSource) {
           if (e.weightKg > modalWeight) modalWeight = e.weightKg;
         }
       }
