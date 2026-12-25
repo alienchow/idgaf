@@ -1,0 +1,1273 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
+
+import '../data/preset_templates.dart';
+import '../models/models.dart';
+import '../state/gym_store.dart';
+import '../theme/ironiq_theme.dart';
+import '../widgets/store_scope.dart';
+
+/// Routines screen in Storyboard A (Braun Paper Ledger) aesthetic:
+/// clean `#FFFFFF` hairline cards with environment vector icon badges,
+/// soft green `Active` pill, subtle cardio tags, and full-width `#FF4F00`
+/// `Start Routine` pill CTA.
+class RoutinesScreen extends StatefulWidget {
+  const RoutinesScreen({super.key, this.onStartRoutine});
+
+  final VoidCallback? onStartRoutine;
+
+  @override
+  State<RoutinesScreen> createState() => _RoutinesScreenState();
+}
+
+class _RoutinesScreenState extends State<RoutinesScreen> {
+  final Set<String> _expandedRoutineIds = {};
+
+  Future<void> _showCreateOrEditRoutineSheet(
+    BuildContext context,
+    GymStore store, {
+    Routine? existing,
+  }) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => _RoutineEditorSheet(store: store, existing: existing),
+    );
+  }
+
+  Future<void> _showDayEditorSheet(
+    BuildContext context,
+    GymStore store, {
+    required String routineId,
+    TrainingDayTemplate? existingDay,
+  }) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => _TrainingDayEditorSheet(
+        store: store,
+        routineId: routineId,
+        existingDay: existingDay,
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteRoutine(
+    BuildContext context,
+    GymStore store,
+    Routine routine,
+  ) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete "${routine.name}"?'),
+        content: const Text(
+          'Your completed workout history will NOT be deleted.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: IronIQPalette.of(context).semanticDanger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await store.deleteRoutine(routine.id);
+    }
+  }
+
+  Future<void> _startActiveRoutine(GymStore store) async {
+    final routine = store.activeRoutine;
+    if (routine.days.isEmpty) return;
+    TrainingDayTemplate nextDay = routine.days.first;
+    for (final session in store.sessions.reversed) {
+      final idx = routine.days.indexWhere((d) => d.id == session.trainingDayId);
+      if (idx != -1) {
+        nextDay = routine.days[(idx + 1) % routine.days.length];
+        break;
+      }
+    }
+    await store.startWorkout(nextDay);
+    widget.onStartRoutine?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = GymStoreScope.of(context);
+    final routines = store.routines;
+
+    return SafeArea(
+      bottom: false,
+      child: Column(
+        children: [
+          // Storyboard A Header: Routines + 3 active programs + New
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Routines', style: IronIQTheme.screenTitle),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${routines.length} active programs',
+                        style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('create-routine-btn'),
+                  onPressed: () => _showCreateOrEditRoutineSheet(context, store),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 42),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    shape: const StadiumBorder(),
+                  ),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: Semantics(
+                    label: 'Create new routine',
+                    excludeSemantics: true,
+                    child: const Text('New'),
+                  ),
+                ),
+                if (store.hasMissingBuiltInRoutines) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    key: const Key('restore-preset-routines-btn'),
+                    onPressed: () async {
+                      final restored = await store.restoreDefaultRoutines();
+                      if (context.mounted && restored > 0) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Restored $restored preset ${restored == 1 ? 'routine' : 'routines'}.',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 44),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                    child: const Text('Restore'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
+              itemCount: routines.length,
+              itemBuilder: (context, idx) {
+                final routine = routines[idx];
+                final isActive = routine.id == store.activeRoutineId;
+                final isExpanded = _expandedRoutineIds.contains(routine.id);
+                final hasWarmup = routine.days.any((d) => d.warmupCardio != null);
+                final hasCooldown = routine.days.any((d) => d.postCardio != null);
+
+                return Container(
+                  key: Key('routine-card-${routine.id}'),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: IronIQPalette.of(context).cardDecoration(
+                    borderColor: isActive
+                        ? IronIQPalette.of(context).borderStrong
+                        : IronIQPalette.of(context).borderHairline,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () {
+                          setState(() {
+                            if (isExpanded) {
+                              _expandedRoutineIds.remove(routine.id);
+                            } else {
+                              _expandedRoutineIds.add(routine.id);
+                            }
+                          });
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  IronIQPalette.of(context).iconBadge(
+                                    IronIQTheme.environmentIcon(
+                                      routine.environment,
+                                    ),
+                                    size: 40,
+                                    iconSize: 20,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                routine.name,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: IronIQTheme.cardTitle,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            if (isActive)
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 9,
+                                                  vertical: 3,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: IronIQPalette.of(context)
+                                                      .semanticSuccessTint,
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                ),
+                                                child: Text(
+                                                  'Active',
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: IronIQPalette.of(context)
+                                                        .semanticSuccess,
+                                                  ),
+                                                ),
+                                              )
+                                            else
+                                              InkWell(
+                                                key: Key(
+                                                  'activate-routine-${routine.id}',
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                onTap: () => store
+                                                    .switchRoutine(routine.id),
+                                                child: Semantics(
+                                                  button: true,
+                                                  label:
+                                                      'Activate routine ${routine.name}',
+                                                  excludeSemantics: true,
+                                                  child: Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 5,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: IronIQPalette.of(context)
+                                                          .surfaceSubtle,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                        8,
+                                                      ),
+                                                    ),
+                                                    child: Text(
+                                                      'Use',
+                                                      style: TextStyle(
+                                                        fontSize: 12.5,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: IronIQPalette.of(context)
+                                                            .inkPrimary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          '${routine.days.length}-day split · ${routine.environment.label}',
+                                          style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (hasWarmup || hasCooldown) ...[
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    if (hasWarmup)
+                                      const _RoutineTag(
+                                        label: 'Warm-up Cardio',
+                                      ),
+                                    if (hasCooldown)
+                                      const _RoutineTag(label: 'Cool-down'),
+                                    _RoutineTag(
+                                      label: isExpanded
+                                          ? 'Hide days'
+                                          : '${routine.days.length} training days',
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+
+                      if (isExpanded) ...[
+                        const Divider(),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ...routine.days.map((day) {
+                                return Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding:
+                                      const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                                  decoration: BoxDecoration(
+                                    color: IronIQPalette.of(context).bgCanvas,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              day.name,
+                                              style: TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w600,
+                                                color: IronIQPalette.of(context).inkPrimary,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              '${day.exercises.length} exercises'
+                                              '${day.warmupCardio != null ? ' · Warm-up ${day.warmupCardio!.targetMinutes}m' : ''}'
+                                              '${day.postCardio != null ? ' · Post ${day.postCardio!.targetMinutes}m' : ''}',
+                                              style: IronIQTheme.bodySecondary
+                                                  .copyWith(fontSize: 12.5),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip:
+                                            'Edit training day ${day.name}',
+                                        onPressed: () => _showDayEditorSheet(
+                                          context,
+                                          store,
+                                          routineId: routine.id,
+                                          existingDay: day,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.edit_outlined,
+                                          size: 19,
+                                        ),
+                                      ),
+                                      if (routine.days.length > 1)
+                                        IconButton(
+                                          tooltip:
+                                              'Remove training day ${day.name}',
+                                          onPressed: () => store
+                                              .removeTrainingDayFromRoutine(
+                                            routine.id,
+                                            day.id,
+                                          ),
+                                          icon: Icon(
+                                            Icons.delete_outline_rounded,
+                                            size: 19,
+                                            color: IronIQPalette.of(context).semanticDanger,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                );
+                              }),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  OutlinedButton.icon(
+                                    key: Key('add-day-${routine.id}'),
+                                    onPressed: () => _showDayEditorSheet(
+                                      context,
+                                      store,
+                                      routineId: routine.id,
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(48, 40),
+                                    ),
+                                    icon: const Icon(Icons.add_rounded, size: 17),
+                                    label: const Text('Add Day'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: () =>
+                                        _showCreateOrEditRoutineSheet(
+                                      context,
+                                      store,
+                                      existing: routine,
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(48, 40),
+                                    ),
+                                    icon: const Icon(Icons.tune_rounded, size: 17),
+                                    label: const Text('Edit'),
+                                  ),
+                                  if (routines.length > 1)
+                                    OutlinedButton.icon(
+                                      key: Key('delete-routine-${routine.id}'),
+                                      onPressed: () => _confirmDeleteRoutine(
+                                        context,
+                                        store,
+                                        routine,
+                                      ),
+                                      style: OutlinedButton.styleFrom(
+                                        minimumSize: const Size(48, 40),
+                                        foregroundColor:
+                                            IronIQPalette.of(context).semanticDanger,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 17,
+                                      ),
+                                      label: const Text('Delete'),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+
+          // Storyboard A Bottom Full-Width Signal Orange Pill CTA
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
+            child: SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: FilledButton(
+                key: const Key('start-active-routine-btn'),
+                onPressed: () => _startActiveRoutine(store),
+                child: const Text('Start Routine'),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RoutineTag extends StatelessWidget {
+  const _RoutineTag({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: IronIQPalette.of(context).surfaceSubtle,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          color: IronIQPalette.of(context).inkSecondary,
+        ),
+      ),
+    );
+  }
+}
+
+class _RoutineEditorSheet extends StatefulWidget {
+  const _RoutineEditorSheet({required this.store, this.existing});
+
+  final GymStore store;
+  final Routine? existing;
+
+  @override
+  State<_RoutineEditorSheet> createState() => _RoutineEditorSheetState();
+}
+
+class _RoutineEditorSheetState extends State<_RoutineEditorSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _descCtrl;
+  late RoutineEnvironment _env;
+  final Set<String> _selectedTemplateIds = {};
+  String? _nameError;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.existing?.name ?? '');
+    _descCtrl = TextEditingController(text: widget.existing?.description ?? '');
+    _env = widget.existing?.environment ?? RoutineEnvironment.custom;
+    if (widget.existing == null) {
+      final starters = PresetTemplates.standaloneDayTemplates();
+      if (starters.isNotEmpty) {
+        _selectedTemplateIds.add(starters.first.id);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _nameError = 'Routine name cannot be empty.');
+      return;
+    }
+
+    if (widget.existing != null) {
+      await widget.store.updateRoutine(
+        widget.existing!.copyWith(
+          name: name,
+          description: _descCtrl.text.trim(),
+          environment: _env,
+        ),
+      );
+    } else {
+      final starters = PresetTemplates.standaloneDayTemplates();
+      final chosenDays = starters
+          .where((t) => _selectedTemplateIds.contains(t.id))
+          .map(
+            (t) => t.copyWith(id: 'day_${const Uuid().v4().substring(0, 8)}'),
+          )
+          .toList();
+      final fallbackDay = starters.first.copyWith(
+        id: 'day_${const Uuid().v4().substring(0, 8)}',
+      );
+      final created = await widget.store.addCustomRoutine(
+        name: name,
+        description: _descCtrl.text.trim().isEmpty
+            ? 'Custom training routine'
+            : _descCtrl.text.trim(),
+        environment: _env,
+        days: chosenDays.isEmpty ? [fallbackDay] : chosenDays,
+      );
+      await widget.store.switchRoutine(created.id);
+    }
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isEdit = widget.existing != null;
+    final starters = PresetTemplates.standaloneDayTemplates();
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+      ),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          14,
+          20,
+          MediaQuery.of(context).viewInsets.bottom + 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: IronIQPalette.of(context).borderStrong,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              isEdit ? 'Edit Routine' : 'Create Custom Routine',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                color: IronIQPalette.of(context).inkPrimary,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      key: const Key('routine-name-input'),
+                      controller: _nameCtrl,
+                      style: const TextStyle(fontSize: 15.5),
+                      decoration: InputDecoration(
+                        labelText: 'Routine Name',
+                        hintText: 'e.g. Condo Gym 4-Day Split',
+                        errorText: _nameError,
+                      ),
+                      onChanged: (_) {
+                        if (_nameError != null) {
+                          setState(() => _nameError = null);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('routine-desc-input'),
+                      controller: _descCtrl,
+                      style: const TextStyle(fontSize: 15.5),
+                      decoration: const InputDecoration(
+                        labelText: 'Description',
+                        hintText: 'Equipment & goals for this routine',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<RoutineEnvironment>(
+                      initialValue: _env,
+                      decoration:
+                          const InputDecoration(labelText: 'Gym Environment'),
+                      items: RoutineEnvironment.values
+                          .map(
+                            (e) => DropdownMenuItem(
+                              value: e,
+                              child: Text(
+                                e.label,
+                                style: const TextStyle(fontSize: 15),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setState(() => _env = v);
+                      },
+                    ),
+                    if (!isEdit) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        'STARTER TRAINING DAYS',
+                        style: IronIQTheme.eyebrowLabel.copyWith(color: IronIQPalette.of(context).inkMuted),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: starters.map((t) {
+                          final sel = _selectedTemplateIds.contains(t.id);
+                          return FilterChip(
+                            label: Text(t.name),
+                            selected: sel,
+                            onSelected: (v) {
+                              setState(() {
+                                if (v) {
+                                  _selectedTemplateIds.add(t.id);
+                                } else {
+                                  _selectedTemplateIds.remove(t.id);
+                                }
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                key: const Key('save-routine-btn'),
+                onPressed: _save,
+                child: Semantics(
+                  label: isEdit ? 'Save routine changes' : 'Save new routine',
+                  excludeSemantics: true,
+                  child: Text(isEdit ? 'Save Changes' : 'Create & Activate'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TrainingDayEditorSheet extends StatefulWidget {
+  const _TrainingDayEditorSheet({
+    required this.store,
+    required this.routineId,
+    this.existingDay,
+  });
+
+  final GymStore store;
+  final String routineId;
+  final TrainingDayTemplate? existingDay;
+
+  @override
+  State<_TrainingDayEditorSheet> createState() =>
+      _TrainingDayEditorSheetState();
+}
+
+class _TrainingDayEditorSheetState extends State<_TrainingDayEditorSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _focusCtrl;
+  late bool _hasWarmup;
+  late CardioType _warmupType;
+  late int _warmupMins;
+  late bool _hasPost;
+  late CardioType _postType;
+  late int _postMins;
+  late List<TrainingDayExercise> _exercises;
+  String? _dayNameError;
+
+  @override
+  void initState() {
+    super.initState();
+    final d = widget.existingDay;
+    _nameCtrl = TextEditingController(text: d?.name ?? '');
+    _focusCtrl = TextEditingController(text: d?.focus ?? '');
+    _hasWarmup = d?.warmupCardio != null;
+    _warmupType = d?.warmupCardio?.type ?? CardioType.inclineWalk;
+    _warmupMins = d?.warmupCardio?.targetMinutes ?? 8;
+    _hasPost = d?.postCardio != null;
+    _postType = d?.postCardio?.type ?? CardioType.inclineWalk;
+    _postMins = d?.postCardio?.targetMinutes ?? 15;
+    _exercises = List.of(d?.exercises ?? []);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _focusCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickExercise() async {
+    final existingIds = _exercises.map((e) => e.exerciseId).toSet();
+    final picked = await showModalBottomSheet<Exercise>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) {
+        final all = widget.store.allExercises;
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.75,
+          builder: (ctx, scrollCtrl) => ListView.builder(
+            controller: scrollCtrl,
+            padding: const EdgeInsets.all(16),
+            itemCount: all.length,
+            itemBuilder: (ctx, i) {
+              final ex = all[i];
+              final alreadyAdded = existingIds.contains(ex.id);
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: IronIQPalette.of(context).cardDecoration(
+                  color: alreadyAdded
+                      ? IronIQPalette.of(context).surfaceSubtle
+                      : IronIQPalette.of(context).surfaceCard,
+                ),
+                child: ListTile(
+                  enabled: !alreadyAdded,
+                  leading: IronIQPalette.of(context).equipmentBadge(
+                    ex.equipment,
+                    size: 36,
+                  ),
+                  title: Text(
+                    ex.name,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: alreadyAdded
+                          ? IronIQPalette.of(context).inkMuted
+                          : IronIQPalette.of(context).inkPrimary,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '${ex.primaryMuscle.label} · ${ex.equipment.label}',
+                    style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                  ),
+                  trailing: alreadyAdded
+                      ? Text(
+                          'Added',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: IronIQPalette.of(context).semanticSuccess,
+                          ),
+                        )
+                      : Icon(
+                          Icons.add_circle_outline_rounded,
+                          color: IronIQPalette.of(context).accentSignal,
+                          size: 24,
+                        ),
+                  onTap: alreadyAdded ? null : () => Navigator.of(ctx).pop(ex),
+                ),
+              );
+            },
+          ),
+        );
+      },
+    );
+    if (picked != null &&
+        mounted &&
+        !_exercises.any((e) => e.exerciseId == picked.id)) {
+      setState(() {
+        _exercises.add(
+          TrainingDayExercise(
+            exerciseId: picked.id,
+            targetSets: 3,
+            targetReps: picked.defaultRepRangeMin,
+            restSeconds: 90,
+          ),
+        );
+      });
+    }
+  }
+
+  Future<void> _save() async {
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _dayNameError = 'Training day name cannot be empty.');
+      return;
+    }
+    if (_exercises.isEmpty) {
+      setState(() => _dayNameError = 'Add at least one exercise to this day.');
+      return;
+    }
+
+    final uuid = const Uuid();
+    final day = TrainingDayTemplate(
+      id: widget.existingDay?.id ?? 'day_${uuid.v4().substring(0, 8)}',
+      name: name,
+      focus: _focusCtrl.text.trim(),
+      exercises: _exercises,
+      warmupCardio: _hasWarmup
+          ? CardioBlock(
+              id: widget.existingDay?.warmupCardio?.id ?? uuid.v4(),
+              phase: CardioPhase.warmup,
+              type: _warmupType,
+              targetMinutes: _warmupMins,
+            )
+          : null,
+      postCardio: _hasPost
+          ? CardioBlock(
+              id: widget.existingDay?.postCardio?.id ?? uuid.v4(),
+              phase: CardioPhase.cooldown,
+              type: _postType,
+              targetMinutes: _postMins,
+            )
+          : null,
+    );
+
+    if (widget.existingDay != null) {
+      await widget.store.updateTrainingDayInRoutine(widget.routineId, day);
+    } else {
+      await widget.store.addTrainingDayToRoutine(widget.routineId, day);
+    }
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.88,
+      maxChildSize: 0.95,
+      builder: (ctx, scrollCtrl) {
+        return Column(
+          children: [
+            Expanded(
+              child: ListView(
+                controller: scrollCtrl,
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: IronIQPalette.of(context).borderStrong,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    widget.existingDay == null
+                        ? 'New Training Day'
+                        : 'Edit Training Day',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w600,
+                      color: IronIQPalette.of(context).inkPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    key: const Key('day-name-input'),
+                    controller: _nameCtrl,
+                    style: const TextStyle(fontSize: 15.5),
+                    decoration: InputDecoration(
+                      labelText: 'Day Name (e.g. Upper Body A)',
+                      errorText: _dayNameError,
+                    ),
+                    onChanged: (_) {
+                      if (_dayNameError != null) {
+                        setState(() => _dayNameError = null);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _focusCtrl,
+                    style: const TextStyle(fontSize: 15.5),
+                    decoration: const InputDecoration(
+                      labelText: 'Focus (e.g. Chest, Back & Delts)',
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Warm-Up Cardio',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      _hasWarmup
+                          ? '${_warmupType.label} · $_warmupMins min'
+                          : 'Off',
+                      style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                    ),
+                    value: _hasWarmup,
+                    onChanged: (v) => setState(() => _hasWarmup = v),
+                  ),
+                  if (_hasWarmup)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<CardioType>(
+                            initialValue: _warmupType,
+                            isExpanded: true,
+                            decoration: const InputDecoration(isDense: true),
+                            items: CardioType.values
+                                .map(
+                                  (t) => DropdownMenuItem(
+                                    value: t,
+                                    child: Text(
+                                      t.label,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) setState(() => _warmupType = v);
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          onPressed: _warmupMins > 1
+                              ? () => setState(() => _warmupMins--)
+                              : null,
+                          icon: const Icon(Icons.remove_circle_outline),
+                        ),
+                        Text(
+                          '${_warmupMins}m',
+                          style: IronIQTheme.tabularNumeric.copyWith(
+                            fontSize: 15,
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: _warmupMins < 120
+                              ? () => setState(() => _warmupMins++)
+                              : null,
+                          icon: const Icon(Icons.add_circle_outline),
+                        ),
+                      ],
+                    ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Post-Workout Cardio',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      _hasPost ? '${_postType.label} · $_postMins min' : 'Off',
+                      style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                    ),
+                    value: _hasPost,
+                    onChanged: (v) => setState(() => _hasPost = v),
+                  ),
+                  if (_hasPost)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<CardioType>(
+                            initialValue: _postType,
+                            isExpanded: true,
+                            decoration: const InputDecoration(isDense: true),
+                            items: CardioType.values
+                                .map(
+                                  (t) => DropdownMenuItem(
+                                    value: t,
+                                    child: Text(
+                                      t.label,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) setState(() => _postType = v);
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          onPressed: _postMins > 1
+                              ? () => setState(() => _postMins--)
+                              : null,
+                          icon: const Icon(Icons.remove_circle_outline),
+                        ),
+                        Text(
+                          '${_postMins}m',
+                          style: IronIQTheme.tabularNumeric.copyWith(
+                            fontSize: 15,
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: _postMins < 120
+                              ? () => setState(() => _postMins++)
+                              : null,
+                          icon: const Icon(Icons.add_circle_outline),
+                        ),
+                      ],
+                    ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'EXERCISES (${_exercises.length})',
+                          style: IronIQTheme.eyebrowLabel.copyWith(color: IronIQPalette.of(context).inkMuted),
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _pickExercise,
+                        icon: const Icon(Icons.add_rounded, size: 17),
+                        label: const Text('Add Exercise'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  ..._exercises.asMap().entries.map((entry) {
+                    final i = entry.key;
+                    final item = entry.value;
+                    final ex = widget.store.exerciseById(item.exerciseId);
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(12),
+                      decoration: IronIQPalette.of(context).cardDecoration(),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  ex?.name ?? item.exerciseId,
+                                  style: const TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Remove exercise',
+                                onPressed: () =>
+                                    setState(() => _exercises.removeAt(i)),
+                                icon: const Icon(Icons.close_rounded, size: 19),
+                              ),
+                            ],
+                          ),
+                          Wrap(
+                            spacing: 12,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Sets:',
+                                    style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Decrease sets',
+                                    onPressed: item.targetSets > 1
+                                        ? () => setState(() {
+                                              _exercises[i] = item.copyWith(
+                                                targetSets: item.targetSets - 1,
+                                              );
+                                            })
+                                        : null,
+                                    icon: const Icon(
+                                      Icons.remove_circle_outline,
+                                      size: 20,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${item.targetSets}',
+                                    style: IronIQTheme.tabularNumeric.copyWith(
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Increase sets',
+                                    onPressed: item.targetSets < 12
+                                        ? () => setState(() {
+                                              _exercises[i] = item.copyWith(
+                                                targetSets: item.targetSets + 1,
+                                              );
+                                            })
+                                        : null,
+                                    icon: const Icon(
+                                      Icons.add_circle_outline,
+                                      size: 20,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Reps:',
+                                    style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Decrease reps',
+                                    onPressed: item.targetReps > 1
+                                        ? () => setState(() {
+                                              _exercises[i] = item.copyWith(
+                                                targetReps: item.targetReps - 1,
+                                              );
+                                            })
+                                        : null,
+                                    icon: const Icon(
+                                      Icons.remove_circle_outline,
+                                      size: 20,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${item.targetReps}',
+                                    style: IronIQTheme.tabularNumeric.copyWith(
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Increase reps',
+                                    onPressed: item.targetReps < 50
+                                        ? () => setState(() {
+                                              _exercises[i] = item.copyWith(
+                                                targetReps: item.targetReps + 1,
+                                              );
+                                            })
+                                        : null,
+                                    icon: const Icon(
+                                      Icons.add_circle_outline,
+                                      size: 20,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                10,
+                20,
+                MediaQuery.of(ctx).viewInsets.bottom + 18,
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  key: const Key('save-day-btn'),
+                  onPressed: _save,
+                  child: const Text('Save Training Day'),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}

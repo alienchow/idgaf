@@ -1,0 +1,1723 @@
+import 'dart:math' as math;
+
+import 'package:fl_chart/fl_chart.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../models/models.dart';
+import '../state/gym_store.dart';
+import '../storage/app_storage.dart';
+import '../theme/ironiq_theme.dart';
+import '../widgets/qr_body_scanner_sheet.dart';
+import '../widgets/store_scope.dart';
+
+enum _BodyChartMetric {
+  weight('Weight'),
+  bodyFat('Body Fat'),
+  smm('Muscle'),
+  leanMass('Lean Mass');
+
+  const _BodyChartMetric(this.label);
+  final String label;
+}
+
+enum _TimeRange {
+  days30('30D', 30),
+  days90('90D', 90),
+  all('ALL', null);
+
+  const _TimeRange(this.label, this.days);
+  final String label;
+  final int? days;
+}
+
+/// Metrics & Progress screen in Storyboard A (Braun Paper Ledger) aesthetic:
+/// Adaptive Physique Goal card with `Current → Target` stat-diff arrows,
+/// 2×2 flat `#FFFFFF` KPI tiles (`Weight`, `Body Fat`, `Muscle Mass`, `FFMI`),
+/// thin-line `fl_chart` trend card, and full-width `Scan InBody QR` pill button.
+class ProgressScreen extends StatefulWidget {
+  const ProgressScreen({super.key});
+
+  @override
+  State<ProgressScreen> createState() => _ProgressScreenState();
+}
+
+class _ProgressScreenState extends State<ProgressScreen> {
+  _BodyChartMetric _selectedMetric = _BodyChartMetric.weight;
+  _TimeRange _timeRange = _TimeRange.all;
+  String? _selectedLiftId;
+
+  Future<void> _showProfileEditorSheet(
+    BuildContext context,
+    GymStore store, {
+    PhysiqueGoalPreset? initialPreset,
+  }) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => _ProfileEditorSheet(
+        store: store,
+        initialPreset: initialPreset,
+      ),
+    );
+  }
+
+  Future<void> _showLogMetricSheet(BuildContext context, GymStore store) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => _LogBodyMetricSheet(store: store),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = GymStoreScope.of(context);
+    final profile = store.userProfile;
+    final targets = store.physiqueTargets;
+    final trend = store.bodyMetricTrend;
+    final unit = store.weightUnit;
+
+    final now = DateTime.now();
+    final filteredMetrics = store.bodyMetrics.where((m) {
+      if (_timeRange.days == null) return true;
+      return now.difference(m.recordedAt).inDays <= _timeRange.days!;
+    }).toList();
+
+    final trainedIds = <String>{};
+    for (final s in store.sessions) {
+      for (final ex in s.exercises) {
+        if (ex.completedWorkingSets > 0) trainedIds.add(ex.exerciseId);
+      }
+    }
+    final trainedExercises = trainedIds
+        .map(store.exerciseById)
+        .whereType<Exercise>()
+        .toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+    final activeLiftId =
+        (_selectedLiftId != null && trainedIds.contains(_selectedLiftId))
+            ? _selectedLiftId
+            : (trainedExercises.isNotEmpty ? trainedExercises.first.id : null);
+
+    return SafeArea(
+      bottom: false,
+      child: Column(
+        children: [
+          // Storyboard A Header: Metrics + Adaptive Physique Goal + Log
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Metrics', style: IronIQTheme.screenTitle),
+                      SizedBox(height: 1),
+                      Text(
+                        'Adaptive Physique Goal',
+                        style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(18, 2, 18, 28),
+              children: [
+                // 1. Compact Adaptive Physique Goal Card
+                _buildPhysiqueGoalCard(context, store, profile, targets, trend),
+                const SizedBox(height: 10),
+
+                // 2. 2×2 Flat KPI Tiles (Weight, Body Fat, Muscle Mass, FFMI)
+                _buildKpiGrid(profile, targets, trend, unit),
+                const SizedBox(height: 10),
+
+                // 3. Clean Thin-Line Body Composition Chart Card
+                _buildBodyMetricsChartCard(filteredMetrics, targets, unit),
+                const SizedBox(height: 10),
+
+                // 4. Side-by-side action row: manual Log Metrics + InBody QR scan
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 52,
+                        child: FilledButton.icon(
+                          key: const Key('log-metric-btn'),
+                          onPressed: () => _showLogMetricSheet(context, store),
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 52),
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 12),
+                            shape: const StadiumBorder(),
+                          ),
+                          icon: const Icon(Icons.edit_outlined, size: 18),
+                          label: Semantics(
+                            label: 'Log body metrics manually',
+                            excludeSemantics: true,
+                            child: const Text(
+                              'Log Metrics',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SizedBox(
+                        height: 52,
+                        child: OutlinedButton.icon(
+                          key: const Key('scan-qr-btn'),
+                          onPressed: () =>
+                              showQrBodyScannerSheet(context, store),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 52),
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 12),
+                            backgroundColor:
+                                IronIQPalette.of(context).surfaceCard,
+                            foregroundColor:
+                                IronIQPalette.of(context).inkPrimary,
+                            side: BorderSide(
+                              color: IronIQPalette.of(context).borderStrong,
+                              width: 1.0,
+                            ),
+                            shape: const StadiumBorder(),
+                          ),
+                          icon: Icon(
+                            Icons.qr_code_scanner_rounded,
+                            size: 19,
+                            color: IronIQPalette.of(context).inkPrimary,
+                          ),
+                          label: Semantics(
+                            label: 'Scan equipment QR code',
+                            excludeSemantics: true,
+                            child: const Text(
+                              'InBody QR',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // 5. Lift Progression Chart Card
+                if (trainedExercises.isNotEmpty && activeLiftId != null) ...[
+                  _buildLiftProgressionCard(
+                    store,
+                    trainedExercises,
+                    activeLiftId,
+                    unit,
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
+                // 6. Body Metrics History Ledger
+                Text(
+                  'Measurement History',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: IronIQPalette.of(context).inkSecondary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (store.bodyMetrics.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: IronIQPalette.of(context).cardDecoration(),
+                    child: Text(
+                      'No body measurements logged yet. Tap Log Metrics or InBody QR.',
+                      style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                    ),
+                  )
+                else
+                  ...store.bodyMetrics.reversed.take(10).map((entry) {
+                    final d = entry.recordedAt;
+                    final dateStr =
+                        '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+                    final device = entry.sourceDevice;
+                    return Container(
+                      key: Key('body-metric-row-${entry.id}'),
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: IronIQPalette.of(context).cardDecoration(),
+                      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                      child: Row(
+                        children: [
+                          IronIQPalette.of(context).iconBadge(
+                            device != null
+                                ? Icons.qr_code_2_rounded
+                                : Icons.monitor_weight_outlined,
+                            size: 36,
+                            iconSize: 18,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 2,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      '${unit.formatWeight(entry.weightKg)} ${unit.label}',
+                                      style: IronIQTheme.tabularNumeric.copyWith(
+                                        fontSize: 16,
+                                      ),
+                                    ),
+                                    if (entry.bodyFatPercent != null)
+                                      Text(
+                                        '${entry.bodyFatPercent!.toStringAsFixed(1)}% BF',
+                                        style: IronIQTheme.tabularNumeric
+                                            .copyWith(
+                                          fontSize: 13.5,
+                                          color: IronIQPalette.of(context).inkSecondary,
+                                        ),
+                                      ),
+                                    if (entry.skeletalMuscleMassKg != null)
+                                      Text(
+                                        '${unit.formatWeight(entry.skeletalMuscleMassKg!)} ${unit.label} SMM',
+                                        style: IronIQTheme.tabularNumeric
+                                            .copyWith(
+                                          fontSize: 13.5,
+                                          color: IronIQPalette.of(context).semanticSuccess,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  '$dateStr · ${device ?? 'Manual'}${entry.visceralFatLevel != null ? ' · VFL ${entry.visceralFatLevel}' : ''}',
+                                  style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary, fontSize: 12.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Delete measurement',
+                            onPressed: () => store.deleteBodyMetric(entry.id),
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 20,
+                              color: IronIQPalette.of(context).inkMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPhysiqueGoalCard(
+    BuildContext context,
+    GymStore store,
+    UserProfile profile,
+    PhysiqueTargets targets,
+    BodyMetricTrend trend,
+  ) {
+    final latest = trend.latest;
+    final unit = store.weightUnit;
+    const quickPresets = [
+      (preset: PhysiqueGoalPreset.healthy, label: 'Healthy'),
+      (preset: PhysiqueGoalPreset.athletic, label: 'Athletic'),
+      (preset: PhysiqueGoalPreset.jacked, label: 'Jacked'),
+    ];
+
+    return Container(
+      key: const Key('physique-goal-card'),
+      decoration: IronIQPalette.of(context).cardDecoration(),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              IronIQPalette.of(context).iconBadge(
+                Icons.track_changes_rounded,
+                size: 34,
+                iconSize: 17,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${profile.goalPreset.label} · ${profile.age}yo ${profile.ethnicity.label.split(' ').first} ${profile.sex.label}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: IronIQPalette.of(context).inkPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      '${profile.heightCm.round()} cm · Target ${unit.formatWeight(targets.targetWeightKg)} ${unit.label} · ${targets.targetBodyFatPercent.toStringAsFixed(1)}% BF · ${unit.formatWeight(targets.targetSmmKg)} ${unit.label} SMM',
+                      key: const Key('physique-headline-summary'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary, fontSize: 11.5,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              InkWell(
+                key: const Key('edit-profile-btn'),
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => _showProfileEditorSheet(context, store),
+                child: Semantics(
+                  button: true,
+                  label: 'Edit physique profile',
+                  excludeSemantics: true,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    child: Text(
+                      'Edit',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: IronIQPalette.of(context).accentSignal,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // Equal-width 3-segment preset track (zero horizontal clipping!)
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: IronIQPalette.of(context).surfaceSubtle,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: quickPresets.map((item) {
+                final selected = profile.goalPreset == item.preset;
+                return Expanded(
+                  child: InkWell(
+                    key: Key('goal-preset-${item.preset.name}'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => store.updateUserProfile(
+                      profile.copyWith(goalPreset: item.preset),
+                    ),
+                    child: Container(
+                      height: 32,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? IronIQPalette.of(context).selectedPillBg
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        item.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: selected
+                              ? IronIQPalette.of(context).selectedPillFg
+                              : IronIQPalette.of(context).inkSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+
+          // Compact 3-column tabular Current → Target stat-diff strip
+          if (latest != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: IronIQPalette.of(context).bgCanvas,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _CompactGoalDiffCell(
+                      label: 'Weight',
+                      current: unit.formatWeight(latest.weightKg),
+                      target: '${unit.formatWeight(targets.targetWeightKg)} ${unit.label}',
+                    ),
+                  ),
+                  if (latest.bodyFatPercent != null) ...[
+                    Container(
+                      width: 1,
+                      height: 24,
+                      color: IronIQPalette.of(context).borderHairline,
+                    ),
+                    Expanded(
+                      child: _CompactGoalDiffCell(
+                        label: 'Body Fat',
+                        current: latest.bodyFatPercent!.toStringAsFixed(1),
+                        target: '${targets.targetBodyFatPercent.toStringAsFixed(1)}%',
+                      ),
+                    ),
+                  ],
+                  if (latest.skeletalMuscleMassKg != null) ...[
+                    Container(
+                      width: 1,
+                      height: 24,
+                      color: IronIQPalette.of(context).borderHairline,
+                    ),
+                    Expanded(
+                      child: _CompactGoalDiffCell(
+                        label: 'SMM',
+                        current: unit.formatWeight(latest.skeletalMuscleMassKg!),
+                        target: '${unit.formatWeight(targets.targetSmmKg)} ${unit.label}',
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKpiGrid(
+    UserProfile profile,
+    PhysiqueTargets targets,
+    BodyMetricTrend trend,
+    WeightUnit unit,
+  ) {
+    final latest = trend.latest;
+    final heightM = profile.heightCm / 100.0;
+    double? currentFfmi;
+    if (latest != null && latest.leanBodyMassKg != null && heightM > 0) {
+      currentFfmi = latest.leanBodyMassKg! / (heightM * heightM);
+    }
+
+    final weightDelta = trend.weightDeltaKg;
+    final bfDelta = trend.bodyFatDeltaPercent;
+    final smmDelta = trend.muscleMassDeltaKg;
+
+    return Column(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _KpiTile(
+                icon: Icons.monitor_weight_outlined,
+                label: 'Weight',
+                value: latest != null
+                    ? '${unit.formatWeight(latest.weightKg)} ${unit.label}'
+                    : '--',
+                delta: weightDelta != null
+                    ? '${weightDelta >= 0 ? '+' : ''}${unit.formatWeight(weightDelta)} ${unit.label}'
+                    : null,
+                deltaPositive: weightDelta != null && weightDelta <= 0,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _KpiTile(
+                icon: Icons.water_drop_outlined,
+                label: 'Body Fat',
+                value: latest?.bodyFatPercent != null
+                    ? '${latest!.bodyFatPercent!.toStringAsFixed(1)}%'
+                    : '--',
+                delta: bfDelta != null
+                    ? '${bfDelta >= 0 ? '+' : ''}${bfDelta.toStringAsFixed(1)}%'
+                    : null,
+                deltaPositive: bfDelta != null && bfDelta <= 0,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: _KpiTile(
+                icon: Icons.fitness_center_rounded,
+                label: 'Muscle Mass',
+                value: latest?.skeletalMuscleMassKg != null
+                    ? '${unit.formatWeight(latest!.skeletalMuscleMassKg!)} ${unit.label}'
+                    : '--',
+                delta: smmDelta != null
+                    ? '${smmDelta >= 0 ? '+' : ''}${unit.formatWeight(smmDelta)} ${unit.label}'
+                    : null,
+                deltaPositive: smmDelta != null && smmDelta >= 0,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _KpiTile(
+                icon: Icons.analytics_outlined,
+                label: 'FFMI',
+                value: currentFfmi != null
+                    ? currentFfmi.toStringAsFixed(1)
+                    : targets.targetFfmi.toStringAsFixed(1),
+                delta: currentFfmi != null
+                    ? (currentFfmi >= targets.targetFfmi - 1.0
+                        ? 'Optimal'
+                        : 'Target ${targets.targetFfmi.toStringAsFixed(1)}')
+                    : 'Target',
+                deltaPositive: true,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBodyMetricsChartCard(
+    List<BodyMetricEntry> metrics,
+    PhysiqueTargets targets,
+    WeightUnit unit,
+  ) {
+    final spots = <FlSpot>[];
+    for (var i = 0; i < metrics.length; i++) {
+      final m = metrics[i];
+      double? y;
+      switch (_selectedMetric) {
+        case _BodyChartMetric.weight:
+          y = unit.fromKg(m.weightKg);
+        case _BodyChartMetric.bodyFat:
+          y = m.bodyFatPercent;
+        case _BodyChartMetric.smm:
+          y = m.skeletalMuscleMassKg != null
+              ? unit.fromKg(m.skeletalMuscleMassKg!)
+              : null;
+        case _BodyChartMetric.leanMass:
+          y = m.leanBodyMassKg != null ? unit.fromKg(m.leanBodyMassKg!) : null;
+      }
+      if (y != null && y.isFinite) {
+        spots.add(FlSpot(i.toDouble(), double.parse(y.toStringAsFixed(2))));
+      }
+    }
+
+    double targetLineY;
+    String goalSuffix;
+    Color lineColor = IronIQPalette.of(context).inkPrimary;
+    switch (_selectedMetric) {
+      case _BodyChartMetric.weight:
+        targetLineY = unit.fromKg(targets.targetWeightKg);
+        goalSuffix = ' ${unit.label}';
+        lineColor = IronIQPalette.of(context).inkPrimary;
+      case _BodyChartMetric.bodyFat:
+        targetLineY = targets.targetBodyFatPercent;
+        goalSuffix = '%';
+        lineColor = IronIQPalette.of(context).accentSignal;
+      case _BodyChartMetric.smm:
+        targetLineY = unit.fromKg(targets.targetSmmKg);
+        goalSuffix = ' ${unit.label}';
+        lineColor = IronIQPalette.of(context).semanticSuccess;
+      case _BodyChartMetric.leanMass:
+        targetLineY = unit.fromKg(targets.targetLeanMassKg);
+        goalSuffix = ' ${unit.label}';
+        lineColor = IronIQPalette.of(context).semanticInfo;
+    }
+
+    double minY = 0;
+    double maxY = 100;
+    double yInterval = 20;
+    if (spots.isNotEmpty) {
+      final allY = <double>[...spots.map((s) => s.y), targetLineY];
+      final rawMin = allY.reduce(math.min) - 1.5;
+      final rawMax = allY.reduce(math.max) + 1.5;
+      yInterval = _niceYInterval(math.max(4.0, rawMax - rawMin));
+      minY = (rawMin / yInterval).floorToDouble() * yInterval;
+      maxY = (rawMax / yInterval).ceilToDouble() * yInterval;
+      if (maxY - minY < yInterval * 2) {
+        minY = math.max(0.0, minY - yInterval);
+        maxY += yInterval;
+      }
+    }
+
+    const metricSegments = [
+      (metric: _BodyChartMetric.weight, label: 'Weight'),
+      (metric: _BodyChartMetric.bodyFat, label: 'Body Fat'),
+      (metric: _BodyChartMetric.smm, label: 'Muscle'),
+      (metric: _BodyChartMetric.leanMass, label: 'Lean'),
+    ];
+
+    return Container(
+      key: const Key('body-metrics-chart-card'),
+      decoration: IronIQPalette.of(context).cardDecoration(),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text('Trend', style: IronIQTheme.cardTitle),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: IronIQPalette.of(context).semanticSuccessTint,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Goal ${targetLineY.toStringAsFixed(1)}$goalSuffix',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: IronIQTheme.tabularNumeric.copyWith(
+                        fontSize: 11,
+                        color: IronIQPalette.of(context).semanticSuccess,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              ..._TimeRange.values.map((r) {
+                final sel = _timeRange == r;
+                return Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(7),
+                    onTap: () => setState(() => _timeRange = r),
+                    child: Container(
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 28,
+                      ),
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(horizontal: 7),
+                      decoration: BoxDecoration(
+                        color: sel
+                            ? IronIQPalette.of(context).selectedPillBg
+                            : IronIQPalette.of(context).surfaceSubtle,
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: Text(
+                        r.label,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: sel
+                              ? IronIQPalette.of(context).selectedPillFg
+                              : IronIQPalette.of(context).inkSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // 4 equal-width non-clipping metric tabs (Weight | Body Fat | Muscle | Lean)
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: IronIQPalette.of(context).surfaceSubtle,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: metricSegments.map((item) {
+                final sel = _selectedMetric == item.metric;
+                return Expanded(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => setState(() => _selectedMetric = item.metric),
+                    child: Container(
+                      height: 30,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: sel
+                            ? IronIQPalette.of(context).surfaceCard
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        item.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
+                          color: sel
+                              ? IronIQPalette.of(context).inkPrimary
+                              : IronIQPalette.of(context).inkSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 132,
+            child: spots.isEmpty
+                ? Center(
+                    child: Text(
+                      'Log measurements to see your trend line.',
+                      style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                    ),
+                  )
+                : LineChart(
+                    LineChartData(
+                      minX: spots.length == 1 ? -0.5 : null,
+                      maxX: spots.length == 1 ? 0.5 : null,
+                      minY: minY,
+                      maxY: maxY,
+                      gridData: FlGridData(
+                        show: true,
+                        drawVerticalLine: false,
+                        horizontalInterval: yInterval,
+                        getDrawingHorizontalLine: (_) => FlLine(
+                          color: IronIQPalette.of(context).borderHairline,
+                          strokeWidth: 1,
+                        ),
+                      ),
+                      titlesData: FlTitlesData(
+                        topTitles: const AxisTitles(
+                          sideTitles: SideTitles(showTitles: false),
+                        ),
+                        rightTitles: const AxisTitles(
+                          sideTitles: SideTitles(showTitles: false),
+                        ),
+                        bottomTitles: const AxisTitles(
+                          sideTitles: SideTitles(showTitles: false),
+                        ),
+                        leftTitles: AxisTitles(
+                          sideTitles: SideTitles(
+                            showTitles: true,
+                            reservedSize: 34,
+                            interval: yInterval,
+                            getTitlesWidget: (val, meta) {
+                              final remainder = (val - minY) % yInterval;
+                              if (remainder.abs() > 0.01 &&
+                                  (yInterval - remainder).abs() > 0.01) {
+                                return const SizedBox.shrink();
+                              }
+                              return Text(
+                                val.round().toString(),
+                                style: IronIQTheme.tabularNumeric.copyWith(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                  color: IronIQPalette.of(context).inkMuted,
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                      borderData: FlBorderData(show: false),
+                      extraLinesData: ExtraLinesData(
+                        horizontalLines: [
+                          HorizontalLine(
+                            y: targetLineY,
+                            color: IronIQPalette.of(context).semanticSuccess,
+                            strokeWidth: 1.2,
+                            dashArray: [5, 4],
+                          ),
+                        ],
+                      ),
+                      lineBarsData: [
+                        LineChartBarData(
+                          spots: spots,
+                          isCurved: spots.length > 2,
+                          preventCurveOverShooting: true,
+                          color: lineColor,
+                          barWidth: 2.2,
+                          dotData: FlDotData(
+                            show: true,
+                            getDotPainter: (spot, percent, bar, idx) =>
+                                FlDotCirclePainter(
+                              radius: 3.0,
+                              color: IronIQPalette.of(context).surfaceCard,
+                              strokeWidth: 2.0,
+                              strokeColor: lineColor,
+                            ),
+                          ),
+                          belowBarData: BarAreaData(
+                            show: true,
+                            color: lineColor.withValues(alpha: 0.08),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLiftProgressionCard(
+    GymStore store,
+    List<Exercise> trainedExercises,
+    String activeLiftId,
+    WeightUnit unit,
+  ) {
+    final history = store.historyForExercise(activeLiftId).reversed.toList();
+    final spots = <FlSpot>[];
+    for (var i = 0; i < history.length; i++) {
+      final log = history[i].exercises.firstWhere(
+            (e) => e.exerciseId == activeLiftId,
+          );
+      final completed = log.sets.where((s) => s.completed && !s.isWarmup);
+      if (completed.isEmpty) continue;
+      final topWeight = completed.map((s) => s.weightKg).reduce(math.max);
+      spots.add(
+        FlSpot(
+          i.toDouble(),
+          double.parse(unit.fromKg(topWeight).toStringAsFixed(1)),
+        ),
+      );
+    }
+
+    double liftMinY = 0;
+    double liftMaxY = 100;
+    double liftInterval = 20;
+    if (spots.isNotEmpty) {
+      final ys = spots.map((s) => s.y);
+      final rawMin = math.max(0.0, ys.reduce(math.min) - 4.0);
+      final rawMax = ys.reduce(math.max) + 4.0;
+      liftInterval = _niceYInterval(math.max(4.0, rawMax - rawMin));
+      liftMinY =
+          math.max(0.0, (rawMin / liftInterval).floorToDouble() * liftInterval);
+      liftMaxY = (rawMax / liftInterval).ceilToDouble() * liftInterval;
+      if (liftMaxY - liftMinY < liftInterval * 2) {
+        liftMinY = math.max(0.0, liftMinY - liftInterval);
+        liftMaxY += liftInterval;
+      }
+    }
+
+    return Container(
+      key: const Key('lift-progression-card'),
+      decoration: IronIQPalette.of(context).cardDecoration(),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              IronIQPalette.of(context).iconBadge(
+                Icons.show_chart_rounded,
+                size: 36,
+                iconSize: 18,
+              ),
+              const SizedBox(width: 10),
+              const Text('Lift Progression', style: IronIQTheme.cardTitle),
+            ],
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: activeLiftId,
+            isExpanded: true,
+            decoration: const InputDecoration(isDense: true),
+            items: trainedExercises
+                .map(
+                  (e) => DropdownMenuItem(
+                    value: e.id,
+                    child: Text(
+                      e.name,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                )
+                .toList(),
+            onChanged: (v) => setState(() => _selectedLiftId = v),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 165,
+            child: spots.isEmpty
+                ? Center(
+                    child: Text(
+                      'Complete working sets to chart progression.',
+                      style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                    ),
+                  )
+                : LineChart(
+                    LineChartData(
+                      minX: spots.length == 1 ? -0.5 : null,
+                      maxX: spots.length == 1 ? 0.5 : null,
+                      minY: liftMinY,
+                      maxY: liftMaxY,
+                      gridData: FlGridData(
+                        show: true,
+                        drawVerticalLine: false,
+                        horizontalInterval: liftInterval,
+                        getDrawingHorizontalLine: (_) => FlLine(
+                          color: IronIQPalette.of(context).borderHairline,
+                          strokeWidth: 1,
+                        ),
+                      ),
+                      titlesData: FlTitlesData(
+                        topTitles: const AxisTitles(
+                          sideTitles: SideTitles(showTitles: false),
+                        ),
+                        rightTitles: const AxisTitles(
+                          sideTitles: SideTitles(showTitles: false),
+                        ),
+                        bottomTitles: const AxisTitles(
+                          sideTitles: SideTitles(showTitles: false),
+                        ),
+                        leftTitles: AxisTitles(
+                          sideTitles: SideTitles(
+                            showTitles: true,
+                            reservedSize: 38,
+                            interval: liftInterval,
+                            getTitlesWidget: (val, meta) {
+                              final remainder = (val - liftMinY) % liftInterval;
+                              if (remainder.abs() > 0.01 &&
+                                  (liftInterval - remainder).abs() > 0.01) {
+                                return const SizedBox.shrink();
+                              }
+                              return Text(
+                                val.round().toString(),
+                                style: IronIQTheme.tabularNumeric.copyWith(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: IronIQPalette.of(context).inkMuted,
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                      borderData: FlBorderData(show: false),
+                      lineBarsData: [
+                        LineChartBarData(
+                          spots: spots,
+                          isCurved: spots.length > 2,
+                          preventCurveOverShooting: true,
+                          color: IronIQPalette.of(context).accentSignal,
+                          barWidth: 2.2,
+                          dotData: FlDotData(
+                            show: true,
+                            getDotPainter: (spot, percent, bar, idx) =>
+                                FlDotCirclePainter(
+                              radius: 3.2,
+                              color: IronIQPalette.of(context).surfaceCard,
+                              strokeWidth: 2.0,
+                              strokeColor: IronIQPalette.of(context).accentSignal,
+                            ),
+                          ),
+                          belowBarData: BarAreaData(
+                            show: true,
+                            color:
+                                IronIQPalette.of(context).accentSignal.withValues(alpha: 0.08),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  double _niceYInterval(double span) {
+    final raw = span / 4.0;
+    const steps = [1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 25.0, 50.0, 100.0];
+    for (final s in steps) {
+      if (raw <= s) return s;
+    }
+    return (raw / 50.0).ceilToDouble() * 50.0;
+  }
+}
+
+class _CompactGoalDiffCell extends StatelessWidget {
+  const _CompactGoalDiffCell({
+    required this.label,
+    required this.current,
+    required this.target,
+  });
+
+  final String label;
+  final String current;
+  final String target;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w500,
+              color: IronIQPalette.of(context).inkMuted,
+            ),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  current,
+                  style: IronIQTheme.tabularNumeric.copyWith(
+                    fontSize: 12,
+                    color: IronIQPalette.of(context).inkSecondary,
+                  ),
+                ),
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 3),
+                  child: Icon(
+                    Icons.arrow_forward_rounded,
+                    size: 11,
+                    color: IronIQPalette.of(context).inkMuted,
+                  ),
+                ),
+                Text(
+                  target,
+                  style: IronIQTheme.tabularNumeric.copyWith(
+                    fontSize: 12,
+                    color: IronIQPalette.of(context).inkPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _KpiTile extends StatelessWidget {
+  const _KpiTile({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.delta,
+    required this.deltaPositive,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final String? delta;
+  final bool deltaPositive;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(13, 11, 13, 11),
+      decoration: IronIQPalette.of(context).cardDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: IronIQPalette.of(context).inkSecondary,
+                  ),
+                ),
+              ),
+              Icon(icon, size: 15, color: IronIQPalette.of(context).inkMuted),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: IronIQTheme.tabularNumeric.copyWith(
+              fontSize: 22,
+              letterSpacing: -0.4,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            delta ?? '—',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: IronIQTheme.tabularNumeric.copyWith(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: delta == null
+                  ? IronIQPalette.of(context).inkMuted
+                  : (deltaPositive
+                      ? IronIQPalette.of(context).semanticSuccess
+                      : IronIQPalette.of(context).semanticDanger),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProfileEditorSheet extends StatefulWidget {
+  const _ProfileEditorSheet({required this.store, this.initialPreset});
+
+  final GymStore store;
+  final PhysiqueGoalPreset? initialPreset;
+
+  @override
+  State<_ProfileEditorSheet> createState() => _ProfileEditorSheetState();
+}
+
+class _ProfileEditorSheetState extends State<_ProfileEditorSheet> {
+  late final TextEditingController _ageCtrl;
+  late final TextEditingController _heightCtrl;
+  late final TextEditingController _customWeightCtrl;
+  late final TextEditingController _customBfCtrl;
+  late final TextEditingController _customSmmCtrl;
+  late BiologicalSex _sex;
+  late EthnicGroup _ethnicity;
+  late PhysiqueGoalPreset _preset;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final p = widget.store.userProfile;
+    final unit = widget.store.weightUnit;
+    _ageCtrl = TextEditingController(text: p.age.toString());
+    _heightCtrl = TextEditingController(text: p.heightCm.toStringAsFixed(0));
+    _customWeightCtrl = TextEditingController(
+      text: p.customTargetWeightKg != null
+          ? unit.formatWeight(p.customTargetWeightKg!)
+          : '',
+    );
+    _customBfCtrl = TextEditingController(
+      text: p.customTargetBodyFatPercent?.toStringAsFixed(1) ?? '',
+    );
+    _customSmmCtrl = TextEditingController(
+      text: p.customTargetSmmKg != null
+          ? unit.formatWeight(p.customTargetSmmKg!)
+          : '',
+    );
+    _sex = p.sex;
+    _ethnicity = p.ethnicity;
+    _preset = widget.initialPreset ?? p.goalPreset;
+  }
+
+  @override
+  void dispose() {
+    _ageCtrl.dispose();
+    _heightCtrl.dispose();
+    _customWeightCtrl.dispose();
+    _customBfCtrl.dispose();
+    _customSmmCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final unit = widget.store.weightUnit;
+    final age = int.tryParse(_ageCtrl.text.trim());
+    if (age == null || age < 16 || age > 95) {
+      setState(() => _error = 'Age must be between 16 and 95 years.');
+      return;
+    }
+    final height = double.tryParse(_heightCtrl.text.trim());
+    if (height == null || !height.isFinite || height < 120.0 || height > 230.0) {
+      setState(() => _error = 'Height must be between 120 and 230 cm.');
+      return;
+    }
+
+    double? cwKg;
+    double? cbf;
+    double? csmmKg;
+
+    if (_preset == PhysiqueGoalPreset.custom) {
+      final wText = _customWeightCtrl.text.trim();
+      if (wText.isNotEmpty) {
+        final parsed = double.tryParse(wText);
+        if (parsed == null || !parsed.isFinite) {
+          setState(() => _error = 'Enter a valid target weight.');
+          return;
+        }
+        final kg = unit.toKg(parsed);
+        if (kg < 30.0 || kg > 250.0) {
+          setState(
+            () => _error = 'Target weight must be between 30 and 250 kg.',
+          );
+          return;
+        }
+        cwKg = kg;
+      }
+
+      final bfText = _customBfCtrl.text.trim();
+      if (bfText.isNotEmpty) {
+        final parsed = double.tryParse(bfText);
+        if (parsed == null ||
+            !parsed.isFinite ||
+            parsed < 4.0 ||
+            parsed > 50.0) {
+          setState(
+            () => _error = 'Target body fat must be between 4% and 50%.',
+          );
+          return;
+        }
+        cbf = parsed;
+      }
+
+      final smmText = _customSmmCtrl.text.trim();
+      if (smmText.isNotEmpty) {
+        final parsed = double.tryParse(smmText);
+        if (parsed == null || !parsed.isFinite) {
+          setState(() => _error = 'Enter a valid target skeletal muscle mass.');
+          return;
+        }
+        final kg = unit.toKg(parsed);
+        if (kg < 10.0 || kg > 100.0) {
+          setState(() => _error = 'Target SMM must be between 10 and 100 kg.');
+          return;
+        }
+        if (cwKg != null && kg > cwKg * 0.75) {
+          setState(
+            () => _error = 'Target SMM cannot exceed 75% of target body weight.',
+          );
+          return;
+        }
+        csmmKg = kg;
+      }
+    }
+
+    final next = widget.store.userProfile.copyWith(
+      age: age,
+      sex: _sex,
+      ethnicity: _ethnicity,
+      heightCm: height,
+      goalPreset: _preset,
+      customTargetWeightKg: cwKg,
+      clearCustomWeight: _preset != PhysiqueGoalPreset.custom || cwKg == null,
+      customTargetBodyFatPercent: cbf,
+      clearCustomBodyFat: _preset != PhysiqueGoalPreset.custom || cbf == null,
+      customTargetSmmKg: csmmKg,
+      clearCustomSmm: _preset != PhysiqueGoalPreset.custom || csmmKg == null,
+    );
+    await widget.store.updateUserProfile(next);
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final unit = widget.store.weightUnit;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        14,
+        20,
+        MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: IronIQPalette.of(context).borderStrong,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Physique Profile & Goal',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                color: IronIQPalette.of(context).inkPrimary,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('profile-age-input'),
+                    controller: _ageCtrl,
+                    keyboardType: TextInputType.number,
+                    style: IronIQTheme.tabularNumeric.copyWith(fontSize: 17),
+                    decoration: const InputDecoration(labelText: 'Age (years)'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    key: const Key('profile-height-input'),
+                    controller: _heightCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    style: IronIQTheme.tabularNumeric.copyWith(fontSize: 17),
+                    decoration: const InputDecoration(labelText: 'Height (cm)'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<BiologicalSex>(
+              key: const Key('profile-sex-dropdown'),
+              initialValue: _sex,
+              decoration: const InputDecoration(labelText: 'Biological Sex'),
+              items: BiologicalSex.values
+                  .map((s) => DropdownMenuItem(value: s, child: Text(s.label)))
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _sex = v);
+              },
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<EthnicGroup>(
+              key: const Key('profile-ethnicity-dropdown'),
+              initialValue: _ethnicity,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Ethnic Group (WHO BMI/BF% calibration)',
+              ),
+              items: EthnicGroup.values
+                  .map(
+                    (e) => DropdownMenuItem(
+                      value: e,
+                      child: Text(e.label, overflow: TextOverflow.ellipsis),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _ethnicity = v);
+              },
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<PhysiqueGoalPreset>(
+              key: const Key('profile-goal-dropdown'),
+              initialValue: _preset,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Goal Preset'),
+              items: PhysiqueGoalPreset.values
+                  .map(
+                    (g) => DropdownMenuItem(
+                      value: g,
+                      child: Text(g.label, overflow: TextOverflow.ellipsis),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _preset = v);
+              },
+            ),
+            if (_preset == PhysiqueGoalPreset.custom) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('profile-custom-weight-input'),
+                      controller: _customWeightCtrl,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      style: IronIQTheme.tabularNumeric.copyWith(fontSize: 15),
+                      decoration: InputDecoration(
+                        labelText: 'Target (${unit.label})',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      key: const Key('profile-custom-bf-input'),
+                      controller: _customBfCtrl,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      style: IronIQTheme.tabularNumeric.copyWith(fontSize: 15),
+                      decoration: const InputDecoration(
+                        labelText: 'Target BF%',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      key: const Key('profile-custom-smm-input'),
+                      controller: _customSmmCtrl,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      style: IronIQTheme.tabularNumeric.copyWith(fontSize: 15),
+                      decoration: InputDecoration(
+                        labelText: 'SMM (${unit.label})',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _error!,
+                key: const Key('profile-editor-error'),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: IronIQPalette.of(context).semanticDanger,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                key: const Key('save-profile-btn'),
+                onPressed: _save,
+                child: Semantics(
+                  label: 'Save physique profile',
+                  excludeSemantics: true,
+                  child: const Text('Update Targets'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LogBodyMetricSheet extends StatefulWidget {
+  const _LogBodyMetricSheet({required this.store});
+
+  final GymStore store;
+
+  @override
+  State<_LogBodyMetricSheet> createState() => _LogBodyMetricSheetState();
+}
+
+class _LogBodyMetricSheetState extends State<_LogBodyMetricSheet> {
+  final TextEditingController _weightCtrl = TextEditingController();
+  final TextEditingController _bfCtrl = TextEditingController();
+  final TextEditingController _smmCtrl = TextEditingController();
+  final TextEditingController _notesCtrl = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _weightCtrl.dispose();
+    _bfCtrl.dispose();
+    _smmCtrl.dispose();
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final unit = widget.store.weightUnit;
+    final rawW = double.tryParse(_weightCtrl.text.trim());
+    if (rawW == null || !rawW.isFinite) {
+      setState(() => _error = 'Enter a valid weight.');
+      return;
+    }
+    final weightKg = unit.toKg(rawW);
+    if (weightKg < 20.0 || weightKg > 350.0) {
+      setState(() => _error = 'Weight must be between 20 and 350 kg.');
+      return;
+    }
+
+    double? bf;
+    if (_bfCtrl.text.trim().isNotEmpty) {
+      final parsed = double.tryParse(_bfCtrl.text.trim());
+      if (parsed == null ||
+          !parsed.isFinite ||
+          parsed < 2.0 ||
+          parsed > 70.0) {
+        setState(() => _error = 'Body fat must be between 2% and 70%.');
+        return;
+      }
+      bf = parsed;
+    }
+
+    double? smmKg;
+    if (_smmCtrl.text.trim().isNotEmpty) {
+      final parsed = double.tryParse(_smmCtrl.text.trim());
+      if (parsed == null || !parsed.isFinite) {
+        setState(() => _error = 'Enter a valid skeletal muscle mass.');
+        return;
+      }
+      final kg = unit.toKg(parsed);
+      if (kg < 5.0 || kg > 120.0 || kg > weightKg * 0.75) {
+        setState(
+          () => _error = 'SMM must be 5–120 kg and at most 75% of body weight.',
+        );
+        return;
+      }
+      smmKg = kg;
+    }
+
+    await widget.store.addBodyMetric(
+      weightKg: weightKg,
+      bodyFatPercent: bf,
+      skeletalMuscleMassKg: smmKg,
+      notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
+    );
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final unit = widget.store.weightUnit;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        14,
+        20,
+        MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: IronIQPalette.of(context).borderStrong,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Log Body Metrics',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                color: IronIQPalette.of(context).inkPrimary,
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              key: const Key('log-metric-weight-input'),
+              controller: _weightCtrl,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              style: IronIQTheme.tabularNumeric.copyWith(fontSize: 18),
+              decoration: InputDecoration(
+                labelText: 'Weight (${unit.label})',
+                hintText: 'e.g. 74.5',
+                errorText: _error,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('log-metric-bf-input'),
+                    controller: _bfCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    style: IronIQTheme.tabularNumeric.copyWith(fontSize: 17),
+                    decoration: const InputDecoration(
+                      labelText: 'Body Fat (%)',
+                      hintText: 'e.g. 15.2',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    key: const Key('log-metric-smm-input'),
+                    controller: _smmCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    style: IronIQTheme.tabularNumeric.copyWith(fontSize: 17),
+                    decoration: InputDecoration(
+                      labelText: 'SMM (${unit.label})',
+                      hintText: 'e.g. 35.4',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _notesCtrl,
+              style: const TextStyle(fontSize: 15),
+              decoration: const InputDecoration(
+                labelText: 'Notes (optional)',
+              ),
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                key: const Key('save-metric-btn'),
+                onPressed: _save,
+                child: Semantics(
+                  label: 'Save body metrics entry',
+                  excludeSemantics: true,
+                  child: const Text('Save Measurement'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

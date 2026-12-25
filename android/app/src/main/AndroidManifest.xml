@@ -1,0 +1,71 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Internet permission for optional YouTube exercise form tutorials -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Camera permission for optional Equipment QR Code body measurement scanner (InBody & smart scales) -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+
+    <!-- Signature-protected permission for background agent broadcast commands -->
+    <permission
+        android:name="com.ironiq.ironiq_gym_app.permission.AGENT_COMMAND"
+        android:protectionLevel="signature"/>
+
+    <application
+        android:label="IDGAF"
+        android:name="${applicationName}"
+        android:icon="@mipmap/ic_launcher">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/NormalTheme"
+              />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+
+            <!-- Deep-link entry point for mobile agents: idgaf://agent/<command>?... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data
+                    android:scheme="idgaf"
+                    android:host="agent"/>
+            </intent-filter>
+        </activity>
+
+        <!-- Signature-protected broadcast receiver for local/adb/trusted mobile agents -->
+        <receiver
+            android:name=".AgentIntentReceiver"
+            android:exported="true"
+            android:permission="com.ironiq.ironiq_gym_app.permission.AGENT_COMMAND">
+            <intent-filter>
+                <action android:name="com.ironiq.ironiq_gym_app.AGENT_COMMAND"/>
+            </intent-filter>
+        </receiver>
+
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT"/>
+            <data android:mimeType="text/plain"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
+    </queries>
+</manifest>

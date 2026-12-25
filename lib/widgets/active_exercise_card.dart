@@ -1,0 +1,1560 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../models/models.dart';
+import '../state/gym_store.dart';
+import '../storage/app_storage.dart';
+import '../theme/ironiq_theme.dart';
+import 'youtube_form_sheet.dart';
+
+/// Storyboard A Braun Paper Ledger Active Exercise Card.
+/// Flat `#FFFFFF` card (`16dp` radius, `1px` `#E5E3DC` hairline), minimalist
+/// equipment vector icon badge, calm Things 3 `56dp` set rows, per-exercise AI
+/// toggle, science-backed warm-up ramp rows, and a One-Thumb Adjust Weight &
+/// Reps bottom sheet with live AI stat-diff arrows.
+class ActiveExerciseCard extends StatefulWidget {
+  const ActiveExerciseCard({
+    super.key,
+    required this.store,
+    required this.exercise,
+    required this.log,
+    required this.restRemainingSeconds,
+    required this.restTotalSeconds,
+    required this.restRunning,
+    required this.onStartRest,
+    required this.onResetRest,
+    required this.onSetCompleted,
+  });
+
+  final GymStore store;
+  final Exercise exercise;
+  final WorkoutExerciseLog log;
+  final int restRemainingSeconds;
+  final int restTotalSeconds;
+  final bool restRunning;
+  final VoidCallback onStartRest;
+  final VoidCallback onResetRest;
+  final ValueChanged<SetEntry> onSetCompleted;
+
+  @override
+  State<ActiveExerciseCard> createState() => _ActiveExerciseCardState();
+}
+
+class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
+  bool _showBackups = false;
+
+  int get _activeDesiredReps {
+    final pendingWorking =
+        widget.log.sets.where((s) => !s.isWarmup && !s.completed);
+    if (pendingWorking.isNotEmpty) return pendingWorking.first.targetReps;
+    final working = widget.log.sets.where((s) => !s.isWarmup);
+    if (working.isNotEmpty) return working.last.targetReps;
+    if (widget.log.sets.isNotEmpty) return widget.log.sets.last.targetReps;
+    return widget.exercise.defaultRepRangeMin;
+  }
+
+  Future<void> _showAdjustSetSheet(
+    BuildContext context,
+    SetEntry setEntry, {
+    required int displayNumber,
+    required bool isAiActive,
+  }) async {
+    final unit = widget.store.weightUnit;
+    final result = await showModalBottomSheet<_EditSetResult>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => _OneThumbAdjustSheet(
+        store: widget.store,
+        exercise: widget.exercise,
+        setEntry: setEntry,
+        unit: unit,
+        displayNumber: displayNumber,
+        isAiActive: isAiActive,
+      ),
+    );
+
+    if (result == null || !mounted) return;
+
+    final parsedWeight = double.tryParse(result.weightText);
+    final newWeightKg = parsedWeight != null && parsedWeight.isFinite
+        ? unit.toKg(parsedWeight).clamp(0.0, 1000.0)
+        : setEntry.weightKg;
+    final parsedReps = int.tryParse(result.repsText)?.clamp(1, 100) ??
+        (setEntry.actualReps ?? setEntry.targetReps);
+
+    final weightWasEdited = (newWeightKg - setEntry.weightKg).abs() > 0.01;
+    final repsChanged = parsedReps != setEntry.targetReps;
+    final allowAiRepScaling = isAiActive && !setEntry.isWarmup;
+
+    if (allowAiRepScaling &&
+        result.applyToAllPending &&
+        repsChanged &&
+        !setEntry.completed) {
+      await widget.store.updateDesiredRepsInActiveSession(
+        widget.log.exerciseId,
+        parsedReps,
+      );
+    }
+
+    if (allowAiRepScaling &&
+        !setEntry.completed &&
+        repsChanged &&
+        !weightWasEdited) {
+      await widget.store.updateSetDesiredReps(
+        exerciseId: widget.log.exerciseId,
+        setId: setEntry.id,
+        desiredReps: parsedReps,
+      );
+      if (result.rpe != setEntry.rpe ||
+          result.comment != (setEntry.comment ?? '')) {
+        await widget.store.updateActiveSet(
+          exerciseId: widget.log.exerciseId,
+          setId: setEntry.id,
+          rpe: result.rpe,
+          clearRpe: result.rpe == null,
+          comment: result.comment,
+        );
+      }
+    } else {
+      await widget.store.updateActiveSet(
+        exerciseId: widget.log.exerciseId,
+        setId: setEntry.id,
+        weightKg: newWeightKg,
+        targetReps: setEntry.completed ? null : parsedReps,
+        actualReps: setEntry.completed ? parsedReps : null,
+        rpe: result.rpe,
+        clearRpe: result.rpe == null,
+        comment: result.comment,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = IronIQPalette.of(context);
+    final store = widget.store;
+    final unit = store.weightUnit;
+    final desiredReps = _activeDesiredReps;
+    final prediction = store.predictForExercise(
+      widget.log.exerciseId,
+      desiredReps: desiredReps,
+    );
+    final agentOverride = store.agentOverrides[widget.log.exerciseId];
+    final globalAiOn = store.aiRecommendationsEnabled;
+    final isExerciseAiDisabled =
+        store.activeSessionAiDisabledExerciseIds.contains(widget.exercise.id);
+    final isAiActive = globalAiOn && !isExerciseAiDisabled;
+    final completedSets = widget.log.completedWorkingSets;
+    final totalWorkingSets = widget.log.totalWorkingSets;
+    final allComplete = totalWorkingSets > 0 && completedSets == totalWorkingSets;
+    final swappedFromEx = widget.log.swappedFromExerciseId != null
+        ? store.exerciseById(widget.log.swappedFromExerciseId!)
+        : null;
+    final warmupRationale =
+        store.activeSessionWarmupRationales[widget.exercise.id];
+    final hasWarmups = widget.log.sets.any((s) => s.isWarmup);
+
+    final prevNumbers = store.previousWorkoutNumbersFor(
+      widget.log.exerciseId,
+      fallbackReps: desiredReps,
+    );
+
+    String? badgeForWorkingSet(SetEntry setEntry) {
+      if (!isAiActive) return null;
+      if (agentOverride != null) return 'Agent';
+      if (widget.exercise.isBodyweight || setEntry.weightKg <= 0) return null;
+      if (prevNumbers.hasHistory && prevNumbers.weightKg > 0) {
+        final delta = setEntry.weightKg - prevNumbers.weightKg;
+        if (delta >= 0.25) {
+          return 'AI +${unit.formatWeight(delta)}';
+        }
+        if (delta <= -0.25) {
+          return 'AI -${unit.formatWeight(delta.abs())}';
+        }
+      }
+      return 'AI';
+    }
+
+    final backups = _showBackups
+        ? store.getBusyGymAlternatives(
+            widget.log.exerciseId,
+            limit: 4,
+            desiredReps: desiredReps,
+          )
+        : const <ExerciseAlternative>[];
+
+    var warmupCounter = 0;
+    var workingCounter = 0;
+    final indexedSets = widget.log.sets.map((s) {
+      if (s.isWarmup) {
+        warmupCounter += 1;
+        return (set: s, displayNumber: warmupCounter);
+      }
+      workingCounter += 1;
+      return (set: s, displayNumber: workingCounter);
+    }).toList();
+
+    return Container(
+      key: Key('exercise-card-${widget.log.exerciseId}'),
+      margin: const EdgeInsets.only(bottom: 14),
+      decoration: palette.cardDecoration(
+        borderColor: allComplete
+            ? palette.semanticSuccess.withValues(alpha: 0.4)
+            : palette.borderHairline,
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 1. Clean Exercise Header: Vector Icon Badge + Title + Target + Swap + Form Video
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  key: Key('video-btn-${widget.log.exerciseId}'),
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => showYoutubeFormSheet(context, widget.exercise),
+                  child: Semantics(
+                    button: true,
+                    label: 'Watch form video for ${widget.exercise.name}',
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          IronIQPalette.of(context).equipmentBadge(
+                            widget.exercise.equipment,
+                            size: 38,
+                            backgroundColor: allComplete
+                                ? IronIQPalette.of(context).semanticSuccessTint
+                                : IronIQPalette.of(context).iconContainer,
+                            strokeColor: allComplete
+                                ? IronIQPalette.of(context).semanticSuccess
+                                : IronIQPalette.of(context).inkPrimary,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.exercise.name,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: IronIQTheme.cardTitle,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Target: $totalWorkingSets × $desiredReps · ${widget.exercise.equipment.label}',
+                                  key: Key('ml-target-${widget.log.exerciseId}'),
+                                  style: IronIQTheme.bodySecondary.copyWith(
+                                    color: palette.inkSecondary,
+                                    fontSize: 13,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              // Per-Exercise AI Toggle pill (Braun hairline style)
+              Tooltip(
+                message: !globalAiOn
+                    ? 'Global AI recommendations are off'
+                    : (isAiActive
+                        ? 'Turn off AI for ${widget.exercise.name} (revert to previous workout)'
+                        : 'Turn on AI for ${widget.exercise.name}'),
+                child: Semantics(
+                  button: true,
+                  toggled: isAiActive,
+                  enabled: globalAiOn,
+                  label: !globalAiOn
+                      ? 'AI Off for ${widget.exercise.name}'
+                      : (isAiActive
+                          ? 'AI On for ${widget.exercise.name}'
+                          : 'Previous workout numbers for ${widget.exercise.name}'),
+                  child: InkWell(
+                    key: Key('toggle-exercise-ai-${widget.exercise.id}'),
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: globalAiOn
+                        ? () => store.toggleActiveExerciseAi(
+                              widget.exercise.id,
+                              isExerciseAiDisabled,
+                            )
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 32),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isAiActive
+                              ? palette.accentSignalTint
+                              : palette.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: isAiActive
+                                ? palette.accentSignal.withValues(alpha: 0.35)
+                                : palette.borderHairline,
+                            width: 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              !globalAiOn
+                                  ? Icons.auto_awesome_outlined
+                                  : (isAiActive
+                                      ? Icons.auto_awesome_rounded
+                                      : Icons.history_rounded),
+                              size: 13,
+                              color: !globalAiOn
+                                  ? palette.inkMuted
+                                  : (isAiActive
+                                      ? palette.accentSignal
+                                      : palette.inkSecondary),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              !globalAiOn
+                                  ? 'AI Off'
+                                  : (isAiActive ? 'AI On' : 'Prev'),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: !globalAiOn
+                                    ? palette.inkMuted
+                                    : (isAiActive
+                                        ? palette.accentSignal
+                                        : palette.inkSecondary),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              // Busy Gym / Equipment Taken Swap button
+              IconButton(
+                key: Key('swap-btn-${widget.log.exerciseId}'),
+                tooltip:
+                    'Equipment taken? Swap ${widget.exercise.name} for today',
+                onPressed: () => setState(() => _showBackups = !_showBackups),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(42, 42),
+                  padding: EdgeInsets.zero,
+                  backgroundColor: _showBackups
+                      ? palette.accentSignalTint
+                      : Colors.transparent,
+                  foregroundColor: _showBackups
+                      ? palette.accentSignal
+                      : palette.inkSecondary,
+                ),
+                icon: const Icon(Icons.swap_horiz_rounded, size: 22),
+              ),
+            ],
+          ),
+
+          // Quiet "Swapped for today · Restore" pill + AI Coach rationale
+          if (widget.log.isSwappedForToday) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: Key('swapped-banner-${widget.log.exerciseId}'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: IronIQPalette.of(context).bgCanvas,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: IronIQPalette.of(context).borderHairline,
+                  width: 1.0,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.swap_horiz_rounded,
+                        size: 15,
+                        color: IronIQPalette.of(context).inkSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          swappedFromEx != null
+                              ? 'Swapped for today · replaces ${swappedFromEx.name}'
+                              : 'Swapped for today',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: IronIQPalette.of(context).inkSecondary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      InkWell(
+                        key: Key('restore-swap-${widget.log.exerciseId}'),
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => store.restoreSwappedExercise(
+                          widget.log.exerciseId,
+                        ),
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            'Restore',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: IronIQPalette.of(context).accentSignal,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    prediction.rationale,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: IronIQPalette.of(context).inkMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          // Expandable "Equipment Taken? Backups for Today" Panel
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeInOutCubic,
+            alignment: Alignment.topCenter,
+            child: _showBackups
+                ? Container(
+                    key: Key('busy-gym-backups-${widget.log.exerciseId}'),
+                    margin: const EdgeInsets.only(top: 10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: IronIQPalette.of(context).bgCanvas,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: IronIQPalette.of(context).borderHairline,
+                        width: 1.0,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Equipment taken? Backups for today',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: IronIQPalette.of(context).inkPrimary,
+                                    ),
+                                  ),
+                                  SizedBox(height: 1),
+                                  Text(
+                                    'Swaps today only · AI Coach load pre-calculated',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: IronIQPalette.of(context).inkSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () =>
+                                  setState(() => _showBackups = false),
+                              child: Padding(
+                                padding: EdgeInsets.all(6),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 17,
+                                  color: IronIQPalette.of(context).inkMuted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        if (backups.isEmpty)
+                          Padding(
+                            padding: EdgeInsets.symmetric(vertical: 8),
+                            child: Text(
+                              'No unused backups available for this muscle group.',
+                              style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                            ),
+                          )
+                        else
+                          ...backups.asMap().entries.map((entry) {
+                            final idx = entry.key;
+                            final alt = entry.value;
+                            final isLastAlt = idx == backups.length - 1;
+                            final altPred = alt.prediction;
+                            final loadText = alt.exercise.isBodyweight &&
+                                    altPred.recommendedWeightKg == 0
+                                ? 'BW × ${altPred.recommendedReps}'
+                                : '${unit.formatWeight(altPred.recommendedWeightKg)} ${unit.label} × ${altPred.recommendedReps}';
+
+                            return Padding(
+                              padding: EdgeInsets.only(
+                                bottom: isLastAlt ? 0 : 8,
+                              ),
+                              child: Material(
+                                color: IronIQPalette.of(context).surfaceCard,
+                                borderRadius: BorderRadius.circular(12),
+                                child: InkWell(
+                                  key: Key(
+                                    'swap-alt-${widget.log.exerciseId}-${alt.exercise.id}',
+                                  ),
+                                  borderRadius: BorderRadius.circular(12),
+                                  onTap: () async {
+                                    setState(() => _showBackups = false);
+                                    await store.swapExerciseForToday(
+                                      fromExerciseId: widget.log.exerciseId,
+                                      toExerciseId: alt.exercise.id,
+                                    );
+                                  },
+                                  child: Container(
+                                    constraints: const BoxConstraints(
+                                      minHeight: 56,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 9,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: IronIQPalette.of(context).borderHairline,
+                                        width: 1.0,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        IronIQPalette.of(context).equipmentBadge(
+                                          alt.exercise.equipment,
+                                          size: 34,
+                                          radius: 9,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                alt.exercise.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color:
+                                                      IronIQPalette.of(context).inkPrimary,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 1),
+                                              Text(
+                                                alt.tag,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w500,
+                                                  color: IronIQPalette.of(context)
+                                                      .inkSecondary,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 1),
+                                              Text(
+                                                altPred.rationale,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: IronIQPalette.of(context).inkMuted,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: IronIQPalette.of(context).accentSignalTint,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            loadText,
+                                            style: IronIQTheme.tabularNumeric
+                                                .copyWith(
+                                              fontSize: 12,
+                                              color: IronIQPalette.of(context).accentSignal,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }),
+                      ],
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+
+          if (warmupRationale != null && warmupRationale.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: Key('warmup-rationale-${widget.exercise.id}'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: hasWarmups
+                    ? palette.semanticWarningTint
+                        .withValues(alpha: palette.isDark ? 0.45 : 0.65)
+                    : palette.surfaceSubtle,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: hasWarmups
+                      ? palette.semanticWarning.withValues(alpha: 0.25)
+                      : palette.borderHairline,
+                  width: 1.0,
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1.5),
+                    child: Icon(
+                      hasWarmups
+                          ? Icons.local_fire_department_outlined
+                          : Icons.check_circle_outline_rounded,
+                      size: 13.5,
+                      color: hasWarmups
+                          ? palette.semanticWarning
+                          : palette.inkMuted,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      warmupRationale,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.3,
+                        color: hasWarmups
+                            ? palette.inkPrimary
+                            : palette.inkSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 10),
+          const Divider(),
+
+          // 2. Calm Things 3 Set Rows (56dp min height, inset hairline dividers)
+          ...indexedSets.asMap().entries.map((entry) {
+            final idx = entry.key;
+            final item = entry.value;
+            final setEntry = item.set;
+            final displayNum = item.displayNumber;
+            final isWarmup = setEntry.isWarmup;
+            final isLast = idx == indexedSets.length - 1;
+            final isDone = setEntry.completed;
+            final weightText =
+                widget.exercise.isBodyweight && setEntry.weightKg == 0
+                    ? 'BW'
+                    : '${unit.formatWeight(setEntry.weightKg)} ${unit.label}';
+            final displayReps = isDone
+                ? (setEntry.actualReps ?? setEntry.targetReps)
+                : setEntry.targetReps;
+            final warmupRestSec = setEntry.restSeconds ?? 60;
+
+            return Column(
+              children: [
+                Container(
+                  key: Key(
+                    'set-row-${widget.log.exerciseId}-${setEntry.setNumber}',
+                  ),
+                  constraints: const BoxConstraints(minHeight: 56),
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      // Set number or warm-up W1/W2 badge
+                      SizedBox(
+                        width: 34,
+                        child: isWarmup
+                            ? Align(
+                                alignment: Alignment.centerLeft,
+                                child: Container(
+                                  key: Key(
+                                    'warmup-badge-${widget.log.exerciseId}-$displayNum',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isDone
+                                        ? palette.semanticSuccessTint
+                                        : palette.semanticWarningTint,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: (isDone
+                                              ? palette.semanticSuccess
+                                              : palette.semanticWarning)
+                                          .withValues(alpha: 0.35),
+                                      width: 0.8,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'W$displayNum',
+                                    style: IronIQTheme.tabularNumeric.copyWith(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: isDone
+                                          ? palette.semanticSuccess
+                                          : palette.semanticWarning,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : Text(
+                                '$displayNum',
+                                style: IronIQTheme.tabularNumeric.copyWith(
+                                  fontSize: 14,
+                                  color: isDone
+                                      ? palette.semanticSuccess
+                                      : palette.inkMuted,
+                                ),
+                              ),
+                      ),
+
+                      // Tappable load × reps + soft AI or Warm-up badge
+                      Expanded(
+                        child: Semantics(
+                          button: true,
+                          label: isWarmup
+                              ? 'Adjust warm-up set $displayNum: $weightText by $displayReps reps'
+                              : 'Adjust set $displayNum: $weightText by $displayReps reps',
+                          child: InkWell(
+                            key: Key(
+                              'set-weight-btn-${widget.log.exerciseId}-${setEntry.setNumber}',
+                            ),
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () => _showAdjustSetSheet(
+                              context,
+                              setEntry,
+                              displayNumber: displayNum,
+                              isAiActive: isAiActive,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 10,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        '$weightText × $displayReps',
+                                        key: Key(
+                                          'set-weight-${widget.log.exerciseId}-${setEntry.setNumber}',
+                                        ),
+                                        style: IronIQTheme.tabularNumeric
+                                            .copyWith(
+                                          fontSize: isWarmup ? 15 : 16,
+                                          color: isWarmup
+                                              ? palette.inkSecondary
+                                              : palette.inkPrimary,
+                                        ),
+                                      ),
+                                      if (isWarmup)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: palette.surfaceSubtle,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            'Warm-up · ${warmupRestSec}s',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                              color: palette.semanticWarning,
+                                            ),
+                                          ),
+                                        )
+                                      else if (badgeForWorkingSet(setEntry)
+                                          case final setBadge?)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 7,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: agentOverride != null
+                                                ? palette.semanticInfoTint
+                                                : palette.accentSignalTint,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            setBadge,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                              color: agentOverride != null
+                                                  ? palette.semanticInfo
+                                                  : palette.accentSignal,
+                                            ),
+                                          ),
+                                        ),
+                                      if (setEntry.rpe != null)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: palette.surfaceSubtle,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            'RPE ${setEntry.rpe!.toStringAsFixed(1)}',
+                                            style: IronIQTheme.tabularNumeric
+                                                .copyWith(
+                                              fontSize: 11,
+                                              color: palette.inkSecondary,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                  if (setEntry.comment?.isNotEmpty ?? false)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 3),
+                                      child: Text(
+                                        setEntry.comment!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          color: palette.inkMuted,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                      // 48x48dp touch target with calm rounded-square #1F7A4D checkbox
+                      InkWell(
+                        key: Key(
+                          'set-check-${widget.log.exerciseId}-${setEntry.setNumber}',
+                        ),
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () async {
+                          final next = !isDone;
+                          await store.updateActiveSet(
+                            exerciseId: widget.log.exerciseId,
+                            setId: setEntry.id,
+                            actualReps: next ? setEntry.targetReps : null,
+                            completed: next,
+                          );
+                          if (next) {
+                            widget.onSetCompleted(setEntry);
+                          }
+                        },
+                        child: Semantics(
+                          checked: isDone,
+                          button: true,
+                          label: isWarmup
+                              ? 'Complete warm-up set $displayNum of ${widget.exercise.name}'
+                              : 'Complete set $displayNum of ${widget.exercise.name}',
+                          excludeSemantics: true,
+                          child: SizedBox(
+                            width: 48,
+                            height: 48,
+                            child: Center(
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 140),
+                                width: 26,
+                                height: 26,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: isDone
+                                      ? palette.semanticSuccess
+                                      : palette.surfaceCard,
+                                  borderRadius: BorderRadius.circular(7),
+                                  border: Border.all(
+                                    color: isDone
+                                        ? palette.semanticSuccess
+                                        : palette.borderStrong,
+                                    width: 1.5,
+                                  ),
+                                ),
+                                child: isDone
+                                    ? const Icon(
+                                        Icons.check_rounded,
+                                        size: 17,
+                                        color: Colors.white,
+                                      )
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (!isLast) const Divider(),
+              ],
+            );
+          }),
+
+          const SizedBox(height: 10),
+
+          // 3. Calm Footer: + Add Set subtle recessed row
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  key: Key('add-set-${widget.log.exerciseId}'),
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () =>
+                      store.addSetToActiveExercise(widget.log.exerciseId),
+                  child: Container(
+                    height: 44,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: IronIQPalette.of(context).surfaceSubtle,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.add_rounded,
+                          size: 18,
+                          color: IronIQPalette.of(context).inkPrimary,
+                        ),
+                        SizedBox(width: 5),
+                        Text(
+                          'Add Set',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: IronIQPalette.of(context).inkPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              if (widget.log.totalWorkingSets > 1) ...[
+                const SizedBox(width: 8),
+                InkWell(
+                  key: Key('remove-set-${widget.log.exerciseId}'),
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => store.removeSetFromActiveExercise(
+                    widget.log.exerciseId,
+                    widget.log.sets.lastWhere((s) => !s.isWarmup).id,
+                  ),
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: IronIQPalette.of(context).surfaceSubtle,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.remove_rounded,
+                      size: 18,
+                      color: IronIQPalette.of(context).inkSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EditSetResult {
+  const _EditSetResult({
+    required this.weightText,
+    required this.repsText,
+    required this.rpe,
+    required this.comment,
+    required this.applyToAllPending,
+  });
+
+  final String weightText;
+  final String repsText;
+  final double? rpe;
+  final String comment;
+  final bool applyToAllPending;
+}
+
+/// One-Thumb Adjust Weight & Reps bottom sheet with desired rep `- / +` stepper,
+/// `5 / 8 / 10 / 12 / 15` presets, live AI weight prediction + tabular
+/// `Current → Proposed` stat-diff arrow, RPE chips, and notes.
+class _OneThumbAdjustSheet extends StatefulWidget {
+  const _OneThumbAdjustSheet({
+    required this.store,
+    required this.exercise,
+    required this.setEntry,
+    required this.unit,
+    required this.displayNumber,
+    required this.isAiActive,
+  });
+
+  final GymStore store;
+  final Exercise exercise;
+  final SetEntry setEntry;
+  final WeightUnit unit;
+  final int displayNumber;
+  final bool isAiActive;
+
+  @override
+  State<_OneThumbAdjustSheet> createState() => _OneThumbAdjustSheetState();
+}
+
+class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
+  static const List<int> _repPresets = [5, 8, 10, 12, 15];
+
+  late final TextEditingController _weightCtrl;
+  late final TextEditingController _commentCtrl;
+  late int _reps;
+  double? _rpe;
+  bool _manualWeightEdited = false;
+
+  bool get _useAiWeightScaling =>
+      !widget.setEntry.isWarmup && widget.isAiActive;
+
+  @override
+  void initState() {
+    super.initState();
+    _reps = widget.setEntry.completed
+        ? (widget.setEntry.actualReps ?? widget.setEntry.targetReps)
+        : widget.setEntry.targetReps;
+    _weightCtrl = TextEditingController(
+      text: widget.unit.formatWeight(widget.setEntry.weightKg),
+    );
+    _commentCtrl = TextEditingController(text: widget.setEntry.comment ?? '');
+    _rpe = widget.setEntry.rpe;
+  }
+
+  @override
+  void dispose() {
+    _weightCtrl.dispose();
+    _commentCtrl.dispose();
+    super.dispose();
+  }
+
+  void _setDesiredReps(int nextReps) {
+    final clamped = nextReps.clamp(1, 50);
+    final pred = _useAiWeightScaling
+        ? widget.store.predictForExercise(
+            widget.exercise.id,
+            desiredReps: clamped,
+          )
+        : null;
+    setState(() {
+      _reps = clamped;
+      if (_useAiWeightScaling &&
+          pred != null &&
+          !widget.setEntry.completed &&
+          !_manualWeightEdited &&
+          !widget.exercise.isBodyweight) {
+        _weightCtrl.text = widget.unit.formatWeight(pred.recommendedWeightKg);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final unit = widget.unit;
+    final useAi = _useAiWeightScaling;
+    final pred = useAi
+        ? widget.store.predictForExercise(
+            widget.exercise.id,
+            desiredReps: _reps,
+          )
+        : null;
+    final currentKg = widget.setEntry.weightKg;
+    final parsedWeight = double.tryParse(_weightCtrl.text.trim());
+    final proposedKg = parsedWeight != null && parsedWeight.isFinite
+        ? unit.toKg(parsedWeight)
+        : (pred?.recommendedWeightKg ?? currentKg);
+    final deltaKg = proposedKg - currentKg;
+    final completionProb = pred == null
+        ? 0.0
+        : (!widget.exercise.isBodyweight && pred.estimated1RmKg > 0)
+            ? widget.store.engine.completionProbabilityFor(
+                proposedWeightKg: proposedKg,
+                desiredReps: _reps,
+                estimated1RmKg: pred.estimated1RmKg,
+                slope: pred.personalizedSlope,
+                fatigueScore: pred.fatigueScore,
+              )
+            : pred.completionProbability;
+    final confidencePct =
+        pred != null ? (completionProb * 100).round().clamp(5, 99) : 0;
+    final subtitleLabel = widget.setEntry.isWarmup
+        ? 'Warm-up W${widget.displayNumber} · ${widget.exercise.name}'
+        : 'Set ${widget.displayNumber} · ${widget.exercise.name}';
+
+    return Container(
+      decoration: BoxDecoration(
+        color: IronIQPalette.of(context).surfaceCard,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        12,
+        20,
+        MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: IronIQPalette.of(context).borderStrong,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Adjust Weight & Reps',
+              textAlign: TextAlign.center,
+              style: IronIQTheme.cardTitle.copyWith(fontSize: 19),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              subtitleLabel,
+              textAlign: TextAlign.center,
+              style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+            ),
+            const SizedBox(height: 18),
+
+            // One-Thumb Rep Stepper (- 8 +)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                _CircleStepButton(
+                  key: Key('rep-dec-${widget.exercise.id}'),
+                  icon: Icons.remove_rounded,
+                  semanticLabel: 'Decrease reps',
+                  onTap: _reps > 1 ? () => _setDesiredReps(_reps - 1) : null,
+                ),
+                SizedBox(
+                  width: 84,
+                  child: Column(
+                    children: [
+                      Text(
+                        '$_reps',
+                        key: Key('desired-reps-${widget.exercise.id}'),
+                        textAlign: TextAlign.center,
+                        style: IronIQTheme.displayMetric.copyWith(fontSize: 36),
+                      ),
+                      Text(
+                        'reps',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: IronIQPalette.of(context).inkMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                _CircleStepButton(
+                  key: Key('rep-inc-${widget.exercise.id}'),
+                  icon: Icons.add_rounded,
+                  semanticLabel: 'Increase reps',
+                  onTap: _reps < 50 ? () => _setDesiredReps(_reps + 1) : null,
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+
+            // Clean Before → After Tabular Stat-Diff Banner (AI prediction when enabled)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: IronIQPalette.of(context).bgCanvas,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: IronIQPalette.of(context).borderHairline,
+                  width: 1.0,
+                ),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        '${unit.formatWeight(currentKg)} ${unit.label}',
+                        style: IronIQTheme.tabularNumeric.copyWith(
+                          fontSize: 15,
+                          color: IronIQPalette.of(context).inkSecondary,
+                        ),
+                      ),
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 8),
+                        child: Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 16,
+                          color: IronIQPalette.of(context).inkMuted,
+                        ),
+                      ),
+                      Text(
+                        '${unit.formatWeight(proposedKg)} ${unit.label}',
+                        style: IronIQTheme.tabularNumeric.copyWith(
+                          fontSize: 16,
+                          color: IronIQPalette.of(context).inkPrimary,
+                        ),
+                      ),
+                      if (deltaKg.abs() >= 0.25) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: deltaKg > 0
+                                ? IronIQPalette.of(context).semanticSuccessTint
+                                : IronIQPalette.of(context).accentSignalTint,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${deltaKg > 0 ? '+' : ''}${unit.formatWeight(deltaKg)} ${unit.label}',
+                            style: IronIQTheme.tabularNumeric.copyWith(
+                              fontSize: 12,
+                              color: deltaKg > 0
+                                  ? IronIQPalette.of(context).semanticSuccess
+                                  : IronIQPalette.of(context).accentSignal,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    useAi && pred != null
+                        ? 'AI estimate · $confidencePct% confidence · ${pred.rationale}'
+                        : (widget.setEntry.isWarmup
+                            ? 'Warm-up ramp · weight preserved unless edited'
+                            : 'AI off · previous workout weight preserved'),
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: IronIQPalette.of(context).inkSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // 5 / 8 / 10 / 12 / 15 Rep Presets
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: _repPresets.map((preset) {
+                final selected = _reps == preset;
+                return Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: InkWell(
+                      key: Key('rep-preset-${widget.exercise.id}-$preset'),
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => _setDesiredReps(preset),
+                      child: Container(
+                        height: 44,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? IronIQPalette.of(context).selectedPillBg
+                              : IronIQPalette.of(context).surfaceSubtle,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '$preset',
+                          style: IronIQTheme.tabularNumeric.copyWith(
+                            fontSize: 14,
+                            color: selected
+                                ? IronIQPalette.of(context).selectedPillFg
+                                : IronIQPalette.of(context).inkPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 16),
+
+            // Direct Weight input + +/- 2.5 fine adjustment
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('edit-set-weight-input'),
+                    controller: _weightCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    style: IronIQTheme.tabularNumeric.copyWith(fontSize: 18),
+                    decoration: InputDecoration(
+                      labelText: 'Weight (${unit.label})',
+                    ),
+                    onChanged: (_) =>
+                        setState(() => _manualWeightEdited = true),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _WeightNudgeButton(
+                  label: '-2.5',
+                  onTap: () {
+                    final cur = double.tryParse(_weightCtrl.text.trim()) ?? 0;
+                    final next = (cur - 2.5).clamp(0.0, 1000.0);
+                    setState(() {
+                      _manualWeightEdited = true;
+                      _weightCtrl.text = next == next.roundToDouble()
+                          ? next.round().toString()
+                          : next.toStringAsFixed(1);
+                    });
+                  },
+                ),
+                const SizedBox(width: 6),
+                _WeightNudgeButton(
+                  label: '+2.5',
+                  onTap: () {
+                    final cur = double.tryParse(_weightCtrl.text.trim()) ?? 0;
+                    final next = (cur + 2.5).clamp(0.0, 1000.0);
+                    setState(() {
+                      _manualWeightEdited = true;
+                      _weightCtrl.text = next == next.roundToDouble()
+                          ? next.round().toString()
+                          : next.toStringAsFixed(1);
+                    });
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+
+            // RPE Selector
+            Text('RPE (Effort)', style: IronIQTheme.eyebrowLabel.copyWith(color: IronIQPalette.of(context).inkMuted)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [6.0, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0].map((v) {
+                final selected = _rpe == v;
+                return ChoiceChip(
+                  label: Text(v.toStringAsFixed(1)),
+                  selected: selected,
+                  onSelected: (sel) => setState(() => _rpe = sel ? v : null),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 14),
+
+            TextField(
+              key: const Key('edit-set-comment-input'),
+              controller: _commentCtrl,
+              style: const TextStyle(fontSize: 14.5),
+              decoration: const InputDecoration(
+                labelText: 'Set note (optional)',
+                hintText: 'e.g. Pause reps, felt strong',
+              ),
+            ),
+            const SizedBox(height: 18),
+
+            FilledButton(
+              key: const Key('save-set-btn'),
+              onPressed: () {
+                Navigator.of(context).pop(
+                  _EditSetResult(
+                    weightText: _weightCtrl.text.trim(),
+                    repsText: '$_reps',
+                    rpe: _rpe,
+                    comment: _commentCtrl.text.trim(),
+                    applyToAllPending: !_manualWeightEdited,
+                  ),
+                );
+              },
+              child: Text(
+                'Confirm Set · ${_weightCtrl.text.trim()} ${unit.label} × $_reps',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CircleStepButton extends StatelessWidget {
+  const _CircleStepButton({
+    super.key,
+    required this.icon,
+    required this.semanticLabel,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String semanticLabel;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: onTap,
+      child: Semantics(
+        button: true,
+        enabled: enabled,
+        label: semanticLabel,
+        excludeSemantics: true,
+        child: Container(
+          width: 48,
+          height: 48,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: IronIQPalette.of(context).surfaceSubtle,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: IronIQPalette.of(context).borderHairline,
+              width: 1.0,
+            ),
+          ),
+          child: Icon(
+            icon,
+            size: 22,
+            color: enabled
+                ? IronIQPalette.of(context).inkPrimary
+                : IronIQPalette.of(context).inkMuted,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WeightNudgeButton extends StatelessWidget {
+  const _WeightNudgeButton({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Container(
+        height: 52,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: IronIQPalette.of(context).surfaceSubtle,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          style: IronIQTheme.tabularNumeric.copyWith(fontSize: 13.5),
+        ),
+      ),
+    );
+  }
+}

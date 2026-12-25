@@ -1,0 +1,2488 @@
+import 'dart:async';
+
+import 'package:collection/collection.dart';
+import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
+
+import '../agent/agent_controller.dart';
+import '../agent/agent_safety.dart';
+import '../data/exercise_catalog.dart';
+import '../data/preset_templates.dart';
+import '../data/seed_data.dart';
+import '../engine/body_metrics_analyzer.dart';
+import '../engine/fuzzy_search.dart';
+import '../engine/physique_goal_engine.dart';
+import '../engine/progression_engine.dart';
+import '../engine/qr_equipment_parser.dart';
+import '../engine/routine_evolution_engine.dart';
+import '../models/models.dart';
+import '../storage/app_storage.dart';
+import '../storage/fitnotes_csv.dart';
+
+/// Central reactive state store for IronIQ.
+///
+/// Manages built-in + custom exercises, switchable routines (preserving
+/// cross-routine exercise history), active & historical workout sessions,
+/// cardio blocks, body metrics, adaptive physique goals, on-device ML
+/// progression predictions, and agentic recommendation overrides + audit log.
+class GymStore extends ChangeNotifier {
+  GymStore({
+    AppStorage? storage,
+    ProgressionEngine? engine,
+    RoutineEvolutionEngine? routineEvolutionEngine,
+    BodyMetricsAnalyzer? metricsAnalyzer,
+    PhysiqueGoalCalculator? goalCalculator,
+    BodyScannerQrRegistry? qrRegistry,
+    this.seedInitialData = true,
+  })  : _storage = storage ?? SharedPreferencesStorage(),
+        _engine = engine ?? const ProgressionEngine(),
+        _routineEvolutionEngine = routineEvolutionEngine ??
+            RoutineEvolutionEngine(
+              progressionEngine: engine ?? const ProgressionEngine(),
+            ),
+        _metricsAnalyzer = metricsAnalyzer ?? const BodyMetricsAnalyzer(),
+        _goalCalculator = goalCalculator ?? const PhysiqueGoalCalculator(),
+        _qrRegistry = qrRegistry ?? BodyScannerQrRegistry() {
+    _routines = PresetTemplates.builtInRoutines();
+    _activeRoutineId = _routines.first.id;
+    agentController = AgentController(this);
+  }
+
+  final AppStorage _storage;
+  final ProgressionEngine _engine;
+  final RoutineEvolutionEngine _routineEvolutionEngine;
+  final BodyMetricsAnalyzer _metricsAnalyzer;
+  final PhysiqueGoalCalculator _goalCalculator;
+  final BodyScannerQrRegistry _qrRegistry;
+  final bool seedInitialData;
+  final Uuid _uuid = const Uuid();
+
+  late final AgentController agentController;
+
+  bool _initialized = false;
+  List<Exercise> _customExercises = [];
+  List<Routine> _routines = [];
+  late String _activeRoutineId;
+  List<WorkoutSession> _sessions = [];
+  List<BodyMetricEntry> _bodyMetrics = [];
+  ProgressionAggressiveness _aggressiveness =
+      ProgressionAggressiveness.balanced;
+  Map<String, AgentRecommendationOverride> _agentOverrides = {};
+  List<AgentAuditEntry> _agentAuditLog = [];
+  WorkoutSession? _activeSession;
+  DayWorkoutAdjustmentPlan? _activeDayAdjustmentPlan;
+  bool _activeDayAdjustmentsApplied = false;
+  Map<String, ({double weightKg, int reps})> _activeSessionAnchors = {};
+  Map<String, String> _activeSessionWarmupRationales = {};
+  Set<String> _activeSessionAiDisabledExerciseIds = {};
+  bool _aiRecommendationsEnabled = true;
+  WeightUnit _weightUnit = WeightUnit.kg;
+  AppThemeMode _themeMode = AppThemeMode.light;
+  String _trainingPhase = 'Cut Phase';
+  UserProfile _userProfile = const UserProfile();
+
+  bool get isInitialized => _initialized;
+  ProgressionEngine get engine => _engine;
+  RoutineEvolutionEngine get routineEvolutionEngine => _routineEvolutionEngine;
+  WeightUnit get weightUnit => _weightUnit;
+  AppThemeMode get themeMode => _themeMode;
+  String get trainingPhase => _trainingPhase;
+  UserProfile get userProfile => _userProfile;
+  PhysiqueTargets get physiqueTargets => _goalCalculator.calculate(_userProfile);
+  ProgressionAggressiveness get aggressiveness => _aggressiveness;
+  WorkoutSession? get activeSession => _activeSession;
+  DayWorkoutAdjustmentPlan? get activeDayAdjustmentPlan =>
+      _activeDayAdjustmentPlan;
+  bool get activeDayAdjustmentsApplied => _activeDayAdjustmentsApplied;
+  bool get aiRecommendationsEnabled => _aiRecommendationsEnabled;
+  Set<String> get activeSessionAiDisabledExerciseIds =>
+      Set.unmodifiable(_activeSessionAiDisabledExerciseIds);
+  Map<String, String> get activeSessionWarmupRationales =>
+      Map.unmodifiable(_activeSessionWarmupRationales);
+
+  List<Exercise> get customExercises => List.unmodifiable(_customExercises);
+
+  List<Exercise> get allExercises => List.unmodifiable([
+        ...ExerciseCatalog.builtInExercises,
+        ..._customExercises,
+      ]);
+
+  List<Routine> get routines => List.unmodifiable(_routines);
+
+  String get activeRoutineId => _activeRoutineId;
+
+  Routine get activeRoutine =>
+      _routines.firstWhereOrNull((r) => r.id == _activeRoutineId) ??
+      _routines.first;
+
+  List<WorkoutSession> get sessions => List.unmodifiable(_sessions);
+
+  List<BodyMetricEntry> get bodyMetrics => List.unmodifiable(_bodyMetrics);
+
+  BodyMetricTrend get bodyMetricTrend => _metricsAnalyzer.analyze(_bodyMetrics);
+
+  Map<String, AgentRecommendationOverride> get agentOverrides =>
+      Map.unmodifiable(_agentOverrides);
+
+  List<AgentAuditEntry> get agentAuditLog => List.unmodifiable(_agentAuditLog);
+
+  static List<T> _retainTail<T>(List<T> list, int max) =>
+      list.length > max ? list.sublist(list.length - max) : list;
+
+  /// Loads persisted state from [AppStorage], or seeds realistic starter data
+  /// on first launch (when [seedInitialData] is true and no persisted payload
+  /// exists — never clobbering non-empty persisted storage if decode fails).
+  Future<void> init({DateTime? now}) async {
+    final snapshot = await _storage.load();
+    if (snapshot != null) {
+      _applySnapshot(snapshot);
+      if (snapshot.schemaVersion < AppStateSnapshot.currentSchemaVersion) {
+        await _persist();
+      }
+    } else {
+      final hasExisting = await _storage.hasPersistedData();
+      _routines = PresetTemplates.builtInRoutines();
+      _activeRoutineId = _routines.first.id;
+      if (seedInitialData && !hasExisting) {
+        _sessions = SeedData.initialSessions(now: now);
+        _bodyMetrics = SeedData.initialBodyMetrics(now: now);
+        await _persist();
+      }
+    }
+    _initialized = true;
+    notifyListeners();
+  }
+
+  void _applySnapshot(AppStateSnapshot snapshot) {
+    _customExercises = [...snapshot.customExercises];
+    _routines = snapshot.routines.isNotEmpty
+        ? [...snapshot.routines]
+        : PresetTemplates.builtInRoutines();
+    _activeRoutineId = _routines.any((r) => r.id == snapshot.activeRoutineId)
+        ? snapshot.activeRoutineId
+        : _routines.first.id;
+    _sessions = [...snapshot.sessions];
+    _bodyMetrics = [...snapshot.bodyMetrics];
+    _aggressiveness = snapshot.aggressiveness;
+    _agentOverrides = Map.of(snapshot.agentOverrides);
+    _agentAuditLog =
+        snapshot.agentAuditLog.take(AppStateSnapshot.maxAuditLogEntries).toList();
+    _activeSession = snapshot.activeSession;
+    _activeDayAdjustmentPlan = null;
+    _activeDayAdjustmentsApplied = false;
+    _activeSessionAnchors = {};
+    _activeSessionWarmupRationales = {};
+    _activeSessionAiDisabledExerciseIds = {};
+    _aiRecommendationsEnabled = snapshot.aiRecommendationsEnabled;
+    _weightUnit = snapshot.weightUnit;
+    _themeMode = snapshot.themeMode;
+    _trainingPhase = snapshot.trainingPhase;
+    _userProfile = snapshot.userProfile;
+  }
+
+  AppStateSnapshot createSnapshot() => AppStateSnapshot(
+        customExercises: _customExercises,
+        routines: _routines,
+        activeRoutineId: _activeRoutineId,
+        sessions: _sessions,
+        bodyMetrics: _bodyMetrics,
+        aggressiveness: _aggressiveness,
+        agentOverrides: _agentOverrides,
+        agentAuditLog: _agentAuditLog,
+        activeSession: _activeSession,
+        weightUnit: _weightUnit,
+        themeMode: _themeMode,
+        trainingPhase: _trainingPhase,
+        userProfile: _userProfile,
+        aiRecommendationsEnabled: _aiRecommendationsEnabled,
+      );
+
+  Future<void> _persist() async {
+    await _storage.save(createSnapshot());
+  }
+
+  String exportStateJson() => createSnapshot().encode();
+
+  Future<bool> importStateJson(String rawJson) async {
+    final snapshot = AppStateSnapshot.tryDecode(rawJson);
+    if (snapshot == null) return false;
+    _applySnapshot(snapshot);
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Clears all logged workout history (and active session / overrides) so the
+  /// user can start clean or import fresh history from FitNotes.
+  Future<void> clearWorkoutHistory() async {
+    _sessions = [];
+    _activeSession = null;
+    _activeDayAdjustmentPlan = null;
+    _activeDayAdjustmentsApplied = false;
+    _activeSessionAnchors = {};
+    _activeSessionWarmupRationales = {};
+    _activeSessionAiDisabledExerciseIds = {};
+    _agentOverrides = {};
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Clears all logged body composition measurements.
+  Future<void> clearBodyMetrics() async {
+    _bodyMetrics = [];
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Imports workout history from a FitNotes CSV export idempotently:
+  /// re-importing the same dates replaces prior `fitnotes_import` sessions for
+  /// those dates instead of duplicating sets in ML history. When
+  /// [replaceExisting] is true, existing workout history is cleared first.
+  Future<FitNotesImportResult> importFitNotesCsv(
+    String csvContent, {
+    bool replaceExisting = false,
+  }) async {
+    final result = FitNotesCsvCodec.importCsv(
+      csvContent,
+      existingExercises: allExercises,
+      routineId: _activeRoutineId,
+    );
+    if (result.sessions.isNotEmpty || result.newCustomExercises.isNotEmpty) {
+      String dayKey(DateTime d) =>
+          '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+      final importedDates = {
+        for (final s in result.sessions) dayKey(s.startedAt),
+      };
+      final retainedSessions = replaceExisting
+          ? <WorkoutSession>[]
+          : _sessions.where((s) {
+              if (s.trainingDayId != 'fitnotes_import') return true;
+              return !importedDates.contains(dayKey(s.startedAt));
+            }).toList();
+
+      _customExercises = _retainTail(
+        [..._customExercises, ...result.newCustomExercises],
+        AppStateSnapshot.maxImportedCustomExercises,
+      );
+      final mergedSessions = [...retainedSessions, ...result.sessions]
+        ..sort((a, b) => a.startedAt.compareTo(b.startedAt));
+      _sessions = _retainTail(
+        mergedSessions,
+        AppStateSnapshot.maxImportedSessions,
+      );
+      if (replaceExisting) {
+        _activeSession = null;
+        _activeDayAdjustmentPlan = null;
+        _activeDayAdjustmentsApplied = false;
+        _activeSessionAnchors = {};
+        _agentOverrides = {};
+      }
+      notifyListeners();
+      await _persist();
+    }
+    return result;
+  }
+
+  /// Exports all completed workout sessions to FitNotes-compatible CSV.
+  String exportFitNotesCsv() {
+    final lookup = {for (final ex in allExercises) ex.id: ex};
+    return FitNotesCsvCodec.exportCsv(
+      _sessions,
+      lookup,
+      unit: _weightUnit,
+    );
+  }
+
+  Future<void> setThemeMode(AppThemeMode mode) async {
+    if (_themeMode == mode) return;
+    _themeMode = mode;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setTrainingPhase(String phase) async {
+    final clean = AgentSafety.sanitizeText(phase, fallback: 'Cut Phase');
+    if (_trainingPhase == clean) return;
+    _trainingPhase = clean;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<PhysiqueTargets> updateUserProfile(UserProfile profile) async {
+    _userProfile = profile;
+    notifyListeners();
+    await _persist();
+    return physiqueTargets;
+  }
+
+  // ==================== EXERCISES ====================
+
+  Exercise? exerciseById(String id) {
+    return ExerciseCatalog.byId[id] ??
+        _customExercises.firstWhereOrNull((e) => e.id == id);
+  }
+
+  List<Exercise> searchExercises({
+    String query = '',
+    MuscleGroup? muscle,
+    EquipmentType? equipment,
+    Set<MuscleGroup>? muscles,
+    Set<EquipmentType>? equipments,
+  }) {
+    final effectiveMuscles = <MuscleGroup>{
+      ...?muscles,
+      ?muscle,
+    };
+    final effectiveEquipments = <EquipmentType>{
+      ...?equipments,
+      ?equipment,
+    };
+    final trimmed = query.trim();
+
+    final filtered = allExercises.where((ex) {
+      if (effectiveMuscles.isNotEmpty) {
+        final matchesMuscle = effectiveMuscles.contains(ex.primaryMuscle) ||
+            ex.secondaryMuscles.any(effectiveMuscles.contains);
+        if (!matchesMuscle) return false;
+      }
+      if (effectiveEquipments.isNotEmpty &&
+          !effectiveEquipments.contains(ex.equipment)) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    if (trimmed.isEmpty) return filtered;
+
+    final scored = <({Exercise ex, double score})>[];
+    for (final ex in filtered) {
+      final nameMatch = FuzzySearch.match(trimmed, ex.name);
+      if (nameMatch != null) {
+        scored.add((ex: ex, score: nameMatch.score + 50.0));
+        continue;
+      }
+      final metaHay = '${ex.primaryMuscle.label} ${ex.equipment.label}';
+      final metaMatch = FuzzySearch.match(trimmed, metaHay);
+      if (metaMatch != null) {
+        scored.add((ex: ex, score: metaMatch.score));
+      }
+    }
+    scored.sort((a, b) => b.score.compareTo(a.score));
+    return scored.map((e) => e.ex).toList();
+  }
+
+  Future<Exercise> addCustomExercise({
+    required String name,
+    required MuscleGroup primaryMuscle,
+    List<MuscleGroup> secondaryMuscles = const [],
+    required EquipmentType equipment,
+    List<String> instructions = const [],
+    List<String> formCues = const [],
+    String? youtubeVideoInput,
+    int defaultRepRangeMin = 8,
+    int defaultRepRangeMax = 12,
+    bool isUnilateral = false,
+    bool isBodyweight = false,
+  }) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) {
+      throw ArgumentError('Exercise name cannot be empty.');
+    }
+    final sanitizedVideoId = sanitizeYoutubeVideoId(youtubeVideoInput);
+    final exercise = Exercise(
+      id: 'ex_custom_${_uuid.v4().substring(0, 8)}',
+      name: cleanName,
+      primaryMuscle: primaryMuscle,
+      secondaryMuscles: secondaryMuscles,
+      equipment: equipment,
+      instructions: instructions,
+      formCues: formCues,
+      youtubeVideoId: sanitizedVideoId,
+      isCustom: true,
+      defaultRepRangeMin: defaultRepRangeMin.clamp(1, 50),
+      defaultRepRangeMax:
+          defaultRepRangeMax.clamp(defaultRepRangeMin.clamp(1, 50), 50),
+      isUnilateral: isUnilateral,
+      isBodyweight: isBodyweight || equipment == EquipmentType.bodyweight,
+    );
+    _customExercises = _retainTail(
+      [..._customExercises, exercise],
+      AppStateSnapshot.maxImportedCustomExercises,
+    );
+    notifyListeners();
+    await _persist();
+    return exercise;
+  }
+
+  Future<bool> updateCustomExercise(
+    Exercise updated, {
+    String? youtubeVideoInput,
+  }) async {
+    final idx = _customExercises.indexWhere((e) => e.id == updated.id);
+    if (idx < 0) return false;
+    final cleanName = updated.name.trim();
+    if (cleanName.isEmpty) return false;
+    final sanitizedVideo = youtubeVideoInput != null
+        ? sanitizeYoutubeVideoId(youtubeVideoInput)
+        : updated.youtubeVideoId;
+    final normalized = updated.copyWith(
+      name: cleanName,
+      youtubeVideoId: sanitizedVideo,
+      clearYoutubeVideoId: sanitizedVideo == null,
+      isCustom: true,
+    );
+    _customExercises = [
+      ..._customExercises.sublist(0, idx),
+      normalized,
+      ..._customExercises.sublist(idx + 1),
+    ];
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  Future<bool> deleteCustomExercise(String exerciseId) async {
+    final before = _customExercises.length;
+    _customExercises =
+        _customExercises.where((e) => e.id != exerciseId).toList();
+    if (_customExercises.length == before) return false;
+    if (_agentOverrides.containsKey(exerciseId)) {
+      final next = Map<String, AgentRecommendationOverride>.of(_agentOverrides)
+        ..remove(exerciseId);
+      _agentOverrides = next;
+    }
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  // ==================== ROUTINES & TEMPLATES ====================
+
+  /// Switches the active training routine (e.g., Commercial Gym -> Hotel) while
+  /// preserving 100% of historical exercise logs across all routines.
+  Future<bool> switchRoutine(String routineId) async {
+    if (!_routines.any((r) => r.id == routineId)) return false;
+    if (_activeRoutineId == routineId) return true;
+    _activeRoutineId = routineId;
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  Future<Routine> addCustomRoutine({
+    required String name,
+    required String description,
+    RoutineEnvironment environment = RoutineEnvironment.custom,
+    required List<TrainingDayTemplate> days,
+  }) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) {
+      throw ArgumentError('Routine name cannot be empty.');
+    }
+    final routine = Routine(
+      id: 'routine_custom_${_uuid.v4().substring(0, 8)}',
+      name: cleanName,
+      description: description.trim(),
+      environment: environment,
+      days: days,
+      isCustom: true,
+      createdAt: DateTime.now(),
+    );
+    final nextRoutines = [..._routines, routine];
+    if (nextRoutines.length > AppStateSnapshot.maxImportedRoutines) {
+      final builtIn = nextRoutines.where((r) => !r.isCustom).toList();
+      final customBudget =
+          (AppStateSnapshot.maxImportedRoutines - builtIn.length).clamp(0, 200);
+      final custom = _retainTail(
+        nextRoutines.where((r) => r.isCustom).toList(),
+        customBudget,
+      );
+      _routines = [...builtIn, ...custom];
+    } else {
+      _routines = nextRoutines;
+    }
+    notifyListeners();
+    await _persist();
+    return routine;
+  }
+
+  Future<bool> updateRoutine(Routine updated) async {
+    final idx = _routines.indexWhere((r) => r.id == updated.id);
+    if (idx < 0) return false;
+    final cleanName = updated.name.trim();
+    if (cleanName.isEmpty) return false;
+    _routines = [
+      ..._routines.sublist(0, idx),
+      updated.copyWith(name: cleanName, description: updated.description.trim()),
+      ..._routines.sublist(idx + 1),
+    ];
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  Future<bool> addTrainingDayToRoutine(
+    String routineId,
+    TrainingDayTemplate template,
+  ) async {
+    final idx = _routines.indexWhere((r) => r.id == routineId);
+    if (idx < 0) return false;
+    final current = _routines[idx];
+    final updated = current.copyWith(days: [...current.days, template]);
+    _routines = [
+      ..._routines.sublist(0, idx),
+      updated,
+      ..._routines.sublist(idx + 1),
+    ];
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  Future<bool> updateTrainingDayInRoutine(
+    String routineId,
+    TrainingDayTemplate updatedDay,
+  ) async {
+    final rIdx = _routines.indexWhere((r) => r.id == routineId);
+    if (rIdx < 0) return false;
+    final routine = _routines[rIdx];
+    final dIdx = routine.days.indexWhere((d) => d.id == updatedDay.id);
+    if (dIdx < 0) return false;
+    final nextDays = [
+      ...routine.days.sublist(0, dIdx),
+      updatedDay,
+      ...routine.days.sublist(dIdx + 1),
+    ];
+    _routines = [
+      ..._routines.sublist(0, rIdx),
+      routine.copyWith(days: nextDays),
+      ..._routines.sublist(rIdx + 1),
+    ];
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  Future<bool> removeTrainingDayFromRoutine(
+    String routineId,
+    String dayId,
+  ) async {
+    final rIdx = _routines.indexWhere((r) => r.id == routineId);
+    if (rIdx < 0) return false;
+    final routine = _routines[rIdx];
+    final nextDays = routine.days.where((d) => d.id != dayId).toList();
+    if (nextDays.length == routine.days.length) return false;
+    _routines = [
+      ..._routines.sublist(0, rIdx),
+      routine.copyWith(days: nextDays),
+      ..._routines.sublist(rIdx + 1),
+    ];
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Swaps [fromExerciseId] with [toExerciseId] in a saved routine day template
+  /// at the exact same slot index, preserving target sets, reps, rest, and notes.
+  Future<bool> applyRoutineExerciseSwap({
+    required String routineId,
+    required String dayId,
+    required String fromExerciseId,
+    required String toExerciseId,
+  }) async {
+    if (fromExerciseId == toExerciseId) return false;
+    if (exerciseById(toExerciseId) == null) return false;
+
+    final rIdx = _routines.indexWhere((r) => r.id == routineId);
+    if (rIdx < 0) return false;
+    final routine = _routines[rIdx];
+    final dIdx = routine.days.indexWhere((d) => d.id == dayId);
+    if (dIdx < 0) return false;
+    final day = routine.days[dIdx];
+    final eIdx = day.exercises.indexWhere((e) => e.exerciseId == fromExerciseId);
+    if (eIdx < 0) return false;
+    if (day.exercises.any((e) => e.exerciseId == toExerciseId)) return false;
+
+    final nextExercises = [...day.exercises];
+    nextExercises[eIdx] = day.exercises[eIdx].copyWith(exerciseId: toExerciseId);
+    final nextDays = [...routine.days];
+    nextDays[dIdx] = day.copyWith(exercises: nextExercises);
+
+    _routines = [
+      ..._routines.sublist(0, rIdx),
+      routine.copyWith(days: nextDays),
+      ..._routines.sublist(rIdx + 1),
+    ];
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  bool get hasMissingBuiltInRoutines {
+    final existingIds = _routines.map((r) => r.id).toSet();
+    return PresetTemplates.builtInRoutines()
+        .any((b) => !existingIds.contains(b.id));
+  }
+
+  Future<bool> deleteRoutine(String routineId) async {
+    if (_routines.length <= 1) return false;
+    final target = _routines.firstWhereOrNull((r) => r.id == routineId);
+    if (target == null) return false;
+    _routines = _routines.where((r) => r.id != routineId).toList();
+    if (_activeRoutineId == routineId) {
+      _activeRoutineId = _routines.first.id;
+    }
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  Future<bool> deleteCustomRoutine(String routineId) =>
+      deleteRoutine(routineId);
+
+  Future<int> restoreDefaultRoutines() async {
+    final existingIds = _routines.map((r) => r.id).toSet();
+    final missing = PresetTemplates.builtInRoutines()
+        .where((b) => !existingIds.contains(b.id))
+        .toList();
+    if (missing.isEmpty) return 0;
+    _routines = [..._routines, ...missing];
+    notifyListeners();
+    await _persist();
+    return missing.length;
+  }
+
+  // ==================== ML PREDICTIONS & HISTORY ====================
+
+  /// Returns all historical workout sessions that included [exerciseId],
+  /// across ALL routines (sorted newest first).
+  List<WorkoutSession> historyForExercise(String exerciseId) {
+    final matching = _sessions
+        .where((s) => s.exercises.any((e) => e.exerciseId == exerciseId))
+        .toList()
+      ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
+    return matching;
+  }
+
+  double? get _currentUserBodyWeightKg =>
+      bodyMetricTrend.latest?.weightKg ?? physiqueTargets.targetWeightKg;
+
+  /// Computes the underlying ML/historical baseline prediction ignoring any
+  /// active agent override (used by [AgentController] for ±25% safety checks).
+  SetPrediction predictBaselineForExercise(
+    String exerciseId, {
+    int? desiredReps,
+    DateTime? now,
+  }) {
+    final exercise = exerciseById(exerciseId);
+    if (exercise == null) {
+      return SetPrediction(
+        exerciseId: exerciseId,
+        recommendedWeightKg: 0.0,
+        recommendedReps: desiredReps ?? 8,
+        desiredReps: desiredReps ?? 8,
+        estimated1RmKg: 0.0,
+        completionProbability: 0.5,
+        fatigueScore: 0.0,
+        deloadRecommended: false,
+        modelConfidence: 0.0,
+        dataPointsUsed: 0,
+        rationale: 'Unknown exercise "$exerciseId".',
+        source: PredictionSource.coldStart,
+      );
+    }
+    return _engine.predict(
+      exercise: exercise,
+      sessions: _sessions,
+      desiredReps: desiredReps,
+      aggressiveness: _aggressiveness,
+      activeOverride: null,
+      userBodyWeightKg: _currentUserBodyWeightKg,
+      now: now,
+    );
+  }
+
+  SetPrediction predictForExercise(
+    String exerciseId, {
+    int? desiredReps,
+    DateTime? now,
+  }) {
+    final exercise = exerciseById(exerciseId);
+    if (exercise == null) {
+      return SetPrediction(
+        exerciseId: exerciseId,
+        recommendedWeightKg: 0.0,
+        recommendedReps: desiredReps ?? 8,
+        desiredReps: desiredReps ?? 8,
+        estimated1RmKg: 0.0,
+        completionProbability: 0.5,
+        fatigueScore: 0.0,
+        deloadRecommended: false,
+        modelConfidence: 0.0,
+        dataPointsUsed: 0,
+        rationale: 'Unknown exercise "$exerciseId".',
+        source: PredictionSource.coldStart,
+      );
+    }
+    final basePrediction = _engine.predict(
+      exercise: exercise,
+      sessions: _sessions,
+      desiredReps: desiredReps,
+      aggressiveness: _aggressiveness,
+      activeOverride: _agentOverrides[exerciseId],
+      userBodyWeightKg: _currentUserBodyWeightKg,
+      now: now,
+    );
+    if (basePrediction.dataPointsUsed == 0 &&
+        basePrediction.source == PredictionSource.coldStart) {
+      final activeLog = _activeSession?.exercises
+          .firstWhereOrNull((e) => e.exerciseId == exerciseId);
+      final swappedFromId = activeLog?.swappedFromExerciseId;
+      if (swappedFromId != null && swappedFromId.isNotEmpty) {
+        return predictBackupForExercise(
+          fromExerciseId: swappedFromId,
+          toExerciseId: exerciseId,
+          desiredReps: desiredReps,
+          now: now,
+        );
+      }
+    }
+    return basePrediction;
+  }
+
+  /// Evaluates a busy-gym backup exercise using its full historical ML
+  /// progression when history exists, or a conservative cross-exercise
+  /// equipment-ratio transfer from [fromExerciseId] when the backup has zero
+  /// logged sessions yet.
+  SetPrediction predictBackupForExercise({
+    required String fromExerciseId,
+    required String toExerciseId,
+    int? desiredReps,
+    DateTime? now,
+  }) {
+    final target = exerciseById(toExerciseId);
+    if (target == null) {
+      return predictForExercise(
+        toExerciseId,
+        desiredReps: desiredReps,
+        now: now,
+      );
+    }
+
+    final bwKg = _currentUserBodyWeightKg;
+    final direct = _engine.predict(
+      exercise: target,
+      sessions: _sessions,
+      desiredReps: desiredReps,
+      aggressiveness: _aggressiveness,
+      activeOverride: _agentOverrides[toExerciseId],
+      userBodyWeightKg: bwKg,
+      now: now,
+    );
+    if (direct.dataPointsUsed > 0 ||
+        direct.source == PredictionSource.agentOverride) {
+      return direct;
+    }
+
+    final source = exerciseById(fromExerciseId);
+    if (source == null ||
+        source.isBodyweight ||
+        target.isBodyweight ||
+        target.equipment == EquipmentType.band ||
+        target.equipment == EquipmentType.cardioMachine ||
+        source.equipment == EquipmentType.band ||
+        source.equipment == EquipmentType.cardioMachine) {
+      return direct;
+    }
+
+    final sourcePred = _engine.predict(
+      exercise: source,
+      sessions: _sessions,
+      desiredReps: desiredReps,
+      aggressiveness: _aggressiveness,
+      activeOverride: _agentOverrides[fromExerciseId],
+      userBodyWeightKg: bwKg,
+      now: now,
+    );
+    if (sourcePred.dataPointsUsed == 0 || sourcePred.estimated1RmKg <= 0) {
+      return direct;
+    }
+
+    final ratio =
+        _equipmentTransferRatio(source.equipment, target.equipment);
+    final transferred1Rm =
+        (sourcePred.estimated1RmKg * ratio).clamp(0.0, 600.0);
+    final reps = (desiredReps ?? target.defaultRepRangeMin).clamp(1, 50);
+    final rawWeight = transferred1Rm / (1.0 + reps / 30.0);
+    final inc = target.weightIncrementKg > 0 ? target.weightIncrementKg : 2.5;
+    final snappedWeight = rawWeight <= 0
+        ? 0.0
+        : ((rawWeight / inc).round() * inc).clamp(inc, 500.0).toDouble();
+
+    return SetPrediction(
+      exerciseId: target.id,
+      recommendedWeightKg: snappedWeight,
+      recommendedReps: reps,
+      desiredReps: reps,
+      estimated1RmKg: double.parse(transferred1Rm.toStringAsFixed(1)),
+      completionProbability: 0.84,
+      fatigueScore: sourcePred.fatigueScore,
+      deloadRecommended: sourcePred.deloadRecommended,
+      modelConfidence: (sourcePred.modelConfidence * 0.65).clamp(0.35, 0.72),
+      dataPointsUsed: 0,
+      rationale: 'AI Coach: estimated from ${source.name} history',
+      source: PredictionSource.priorBlend,
+    );
+  }
+
+  static double _equipmentTransferRatio(
+    EquipmentType from,
+    EquipmentType to,
+  ) {
+    if (from == to) return 0.85;
+    if (from == EquipmentType.barbell && to == EquipmentType.dumbbell) {
+      return 0.40;
+    }
+    if (from == EquipmentType.barbell && to == EquipmentType.machine) {
+      return 0.85;
+    }
+    if (from == EquipmentType.barbell && to == EquipmentType.cable) {
+      return 0.70;
+    }
+    if (from == EquipmentType.barbell && to == EquipmentType.kettlebell) {
+      return 0.35;
+    }
+    if (from == EquipmentType.dumbbell && to == EquipmentType.barbell) {
+      return 2.20;
+    }
+    const factor = <EquipmentType, double>{
+      EquipmentType.barbell: 1.0,
+      EquipmentType.machine: 0.85,
+      EquipmentType.cable: 0.70,
+      EquipmentType.dumbbell: 0.40,
+      EquipmentType.kettlebell: 0.35,
+    };
+    final srcF = factor[from] ?? 0.75;
+    final dstF = factor[to] ?? 0.75;
+    return ((dstF / srcF) * 0.90).clamp(0.25, 2.5);
+  }
+
+  RepAdjustmentPreview previewRepChange({
+    required String exerciseId,
+    required int fromReps,
+    required int toReps,
+    double? currentWeightKg,
+    DateTime? now,
+  }) {
+    final exercise = exerciseById(exerciseId);
+    if (exercise == null) {
+      return RepAdjustmentPreview(
+        exerciseId: exerciseId,
+        fromReps: fromReps,
+        toReps: toReps,
+        fromWeightKg: currentWeightKg ?? 0.0,
+        toWeightKg: currentWeightKg ?? 0.0,
+        weightDeltaKg: 0.0,
+        percentChange: 0.0,
+        completionProbability: 0.5,
+        rationale: 'Unknown exercise "$exerciseId".',
+      );
+    }
+    final bwKg = _currentUserBodyWeightKg;
+    final activeLog = _activeSession?.exercises
+        .firstWhereOrNull((e) => e.exerciseId == exerciseId);
+    final swappedFromId = activeLog?.swappedFromExerciseId;
+    if (swappedFromId != null && swappedFromId.isNotEmpty) {
+      final directCheck = _engine.predict(
+        exercise: exercise,
+        sessions: _sessions,
+        desiredReps: fromReps,
+        aggressiveness: _aggressiveness,
+        activeOverride: _agentOverrides[exerciseId],
+        userBodyWeightKg: bwKg,
+        now: now,
+      );
+      if (directCheck.dataPointsUsed == 0 &&
+          directCheck.source == PredictionSource.coldStart) {
+        final fromPred = predictBackupForExercise(
+          fromExerciseId: swappedFromId,
+          toExerciseId: exerciseId,
+          desiredReps: fromReps,
+          now: now,
+        );
+        final toPred = predictBackupForExercise(
+          fromExerciseId: swappedFromId,
+          toExerciseId: exerciseId,
+          desiredReps: toReps,
+          now: now,
+        );
+        final baseW = currentWeightKg ?? fromPred.recommendedWeightKg;
+        final delta =
+            double.parse((toPred.recommendedWeightKg - baseW).toStringAsFixed(2));
+        final pct = baseW > 0
+            ? double.parse(((delta / baseW) * 100.0).toStringAsFixed(1))
+            : 0.0;
+        return RepAdjustmentPreview(
+          exerciseId: exerciseId,
+          fromReps: fromReps,
+          toReps: toReps,
+          fromWeightKg: baseW,
+          toWeightKg: toPred.recommendedWeightKg,
+          weightDeltaKg: delta,
+          percentChange: pct,
+          completionProbability: toPred.completionProbability,
+          rationale: toPred.rationale,
+        );
+      }
+    }
+    return _engine.previewRepAdjustment(
+      exercise: exercise,
+      sessions: _sessions,
+      fromReps: fromReps,
+      toReps: toReps,
+      currentWeightKg: currentWeightKg,
+      aggressiveness: _aggressiveness,
+      activeOverride: _agentOverrides[exerciseId],
+      userBodyWeightKg: bwKg,
+      now: now,
+    );
+  }
+
+  /// Stability-first ML audit of [routine] against all logged workout history.
+  RoutineEvolutionReport evaluateRoutineEvolution(
+    Routine routine, {
+    DateTime? now,
+    int minTenureDays = 105,
+  }) {
+    return _routineEvolutionEngine.evaluateRoutine(
+      routine: routine,
+      sessions: _sessions,
+      catalog: allExercises,
+      minTenureDays: minTenureDays,
+      now: now,
+    );
+  }
+
+  /// Stability-first ML audit of [activeRoutine] against all logged workout history.
+  RoutineEvolutionReport evaluateActiveRoutineEvolution({
+    DateTime? now,
+    int minTenureDays = 105,
+  }) {
+    return evaluateRoutineEvolution(
+      activeRoutine,
+      now: now,
+      minTenureDays: minTenureDays,
+    );
+  }
+
+  /// Consistency-first 90-day ML readiness plan for [day] at workout start.
+  DayWorkoutAdjustmentPlan planDayAdjustments(
+    TrainingDayTemplate day, {
+    DateTime? now,
+    int recentWindowDays = 90,
+  }) {
+    return _routineEvolutionEngine.planDayAdjustments(
+      dayTemplate: day,
+      sessions: _sessions,
+      catalog: allExercises,
+      recentWindowDays: recentWindowDays,
+      userBodyWeightKg: _currentUserBodyWeightKg,
+      now: now,
+    );
+  }
+
+  /// Returns the user's exact last completed working session weight & reps for
+  /// [exerciseId] (ignoring warm-up sets), or `(0.0, fallbackReps, false)` when
+  /// no completed working history exists.
+  ({double weightKg, int reps, bool hasHistory}) previousWorkoutNumbersFor(
+    String exerciseId, {
+    int fallbackReps = 10,
+  }) {
+    final safeFallbackReps = fallbackReps.clamp(1, 50);
+    final history = historyForExercise(exerciseId); // sorted newest first
+    for (final session in history) {
+      final log = session.exercises
+          .firstWhereOrNull((e) => e.exerciseId == exerciseId);
+      if (log == null) continue;
+      final working = log.sets
+          .where((s) => !s.isWarmup && s.completed)
+          .toList(growable: false);
+      if (working.isEmpty) continue;
+
+      final repCounts = <int, int>{};
+      for (final s in working) {
+        final r = s.effectiveReps.clamp(1, 50);
+        repCounts[r] = (repCounts[r] ?? 0) + 1;
+      }
+      final modalReps = repCounts.entries
+          .reduce((a, b) => a.value >= b.value ? a : b)
+          .key;
+      var topWeight = 0.0;
+      for (final s in working) {
+        if (s.effectiveReps.clamp(1, 50) == modalReps &&
+            s.weightKg.isFinite &&
+            s.weightKg > topWeight) {
+          topWeight = s.weightKg;
+        }
+      }
+      if (topWeight <= 0) {
+        for (final s in working) {
+          if (s.weightKg.isFinite && s.weightKg > topWeight) {
+            topWeight = s.weightKg;
+          }
+        }
+      }
+      return (
+        weightKg: topWeight.isFinite ? topWeight.clamp(0.0, 500.0) : 0.0,
+        reps: modalReps,
+        hasHistory: true,
+      );
+    }
+    return (weightKg: 0.0, reps: safeFallbackReps, hasHistory: false);
+  }
+
+  TrainingDayTemplate? _findDayTemplateForSession(WorkoutSession session) {
+    final routine = _routines.firstWhereOrNull((r) => r.id == session.routineId);
+    final day = routine?.days
+        .firstWhereOrNull((d) => d.id == session.trainingDayId);
+    if (day != null) return day;
+    for (final r in _routines) {
+      final match =
+          r.days.firstWhereOrNull((d) => d.id == session.trainingDayId);
+      if (match != null) return match;
+    }
+    return null;
+  }
+
+  /// Globally enables or disables AI recommendations (persisted).
+  ///
+  /// When disabled during an active workout, immediately reverts all
+  /// uncompleted working sets to exact previous workout numbers (leaving
+  /// completed sets and warm-up sets untouched) and hides the AI adjustment
+  /// plan. When re-enabled, refreshes uncompleted working sets back to AI
+  /// baseline and recomputes [activeDayAdjustmentPlan].
+  Future<void> setAiRecommendationsEnabled(bool enabled) async {
+    if (_aiRecommendationsEnabled == enabled && _activeSession == null) {
+      return;
+    }
+    _aiRecommendationsEnabled = enabled;
+
+    final session = _activeSession;
+    if (session != null) {
+      final dayTemplate = _findDayTemplateForSession(session);
+      final nextAnchors = Map<String, ({double weightKg, int reps})>.of(
+        _activeSessionAnchors,
+      );
+
+      if (!enabled) {
+        final updatedLogs = <WorkoutExerciseLog>[];
+        for (final log in session.exercises) {
+          final prev = previousWorkoutNumbersFor(
+            log.exerciseId,
+            fallbackReps: log.desiredReps,
+          );
+          final targetWeight = prev.weightKg;
+          final targetReps = prev.reps;
+          final updatedSets = log.sets.map((s) {
+            if (s.completed || s.isWarmup) return s;
+            return s.copyWith(
+              weightKg: targetWeight,
+              targetReps: targetReps,
+              predictedWeightKg: targetWeight,
+              predictedReps: targetReps,
+            );
+          }).toList();
+          updatedLogs.add(
+            log.copyWith(
+              desiredReps: targetReps,
+              sets: updatedSets,
+            ),
+          );
+          nextAnchors[log.exerciseId] =
+              (weightKg: targetWeight, reps: targetReps);
+        }
+        _activeSession = session.copyWith(exercises: updatedLogs);
+        _activeSessionAnchors = nextAnchors;
+        _activeDayAdjustmentPlan = null;
+        _activeDayAdjustmentsApplied = false;
+      } else {
+        _activeSessionAiDisabledExerciseIds = {};
+        final dayPlan = dayTemplate != null
+            ? planDayAdjustments(dayTemplate, now: session.startedAt)
+            : null;
+        final adjById = {
+          for (final a in dayPlan?.adjustments ?? const <ExerciseDayAdjustment>[])
+            a.exerciseId: a,
+        };
+        final updatedLogs = <WorkoutExerciseLog>[];
+        for (final log in session.exercises) {
+          final hasOverride = _agentOverrides.containsKey(log.exerciseId);
+          final adj = adjById[log.exerciseId];
+          final double targetWeight;
+          final int targetReps;
+          if (hasOverride || adj == null) {
+            final pred = predictForExercise(
+              log.exerciseId,
+              desiredReps: log.desiredReps,
+              now: session.startedAt,
+            );
+            targetWeight = pred.recommendedWeightKg;
+            targetReps = pred.recommendedReps;
+          } else {
+            targetWeight = adj.currentWeightKg.isFinite
+                ? adj.currentWeightKg.clamp(0.0, 500.0)
+                : 0.0;
+            targetReps = adj.currentReps.clamp(1, 50);
+          }
+          final updatedSets = log.sets.map((s) {
+            if (s.completed || s.isWarmup) return s;
+            return s.copyWith(
+              weightKg: targetWeight,
+              targetReps: targetReps,
+              predictedWeightKg: targetWeight,
+              predictedReps: targetReps,
+            );
+          }).toList();
+          updatedLogs.add(
+            log.copyWith(
+              desiredReps: targetReps,
+              sets: updatedSets,
+            ),
+          );
+          nextAnchors[log.exerciseId] =
+              (weightKg: targetWeight, reps: targetReps);
+        }
+        _activeSession = session.copyWith(exercises: updatedLogs);
+        _activeSessionAnchors = nextAnchors;
+        _activeDayAdjustmentPlan = dayPlan;
+        _activeDayAdjustmentsApplied = false;
+      }
+    }
+
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Toggles AI recommendations on or off for a single [exerciseId] inside the
+  /// active workout, reverting uncompleted working sets to exact previous
+  /// workout numbers when disabled or restoring AI baseline when enabled.
+  Future<void> toggleActiveExerciseAi(String exerciseId, bool enabled) async {
+    final session = _activeSession;
+    if (session == null) return;
+    final idx =
+        session.exercises.indexWhere((e) => e.exerciseId == exerciseId);
+    if (idx < 0) return;
+
+    final nextDisabled = Set<String>.of(_activeSessionAiDisabledExerciseIds);
+    if (enabled) {
+      nextDisabled.remove(exerciseId);
+    } else {
+      nextDisabled.add(exerciseId);
+    }
+    _activeSessionAiDisabledExerciseIds = nextDisabled;
+
+    final log = session.exercises[idx];
+    final double targetWeight;
+    final int targetReps;
+
+    if (!enabled) {
+      final prev = previousWorkoutNumbersFor(
+        exerciseId,
+        fallbackReps: log.desiredReps,
+      );
+      targetWeight = prev.weightKg;
+      targetReps = prev.reps;
+    } else {
+      final templateSlot = _findDayTemplateForSession(session)
+          ?.exercises
+          .firstWhereOrNull((e) => e.exerciseId == exerciseId);
+      final adj = _activeDayAdjustmentPlan?.adjustments
+          .firstWhereOrNull((a) => a.exerciseId == exerciseId);
+      if (!_agentOverrides.containsKey(exerciseId) && adj != null) {
+        final rawWeight = _activeDayAdjustmentsApplied && adj.hasChange
+            ? adj.recommendedWeightKg
+            : adj.currentWeightKg;
+        final rawReps = _activeDayAdjustmentsApplied && adj.hasChange
+            ? adj.recommendedReps
+            : adj.currentReps;
+        targetWeight = rawWeight.isFinite ? rawWeight.clamp(0.0, 500.0) : 0.0;
+        targetReps = rawReps.clamp(1, 50);
+      } else {
+        final desiredReps = templateSlot?.targetReps ?? log.desiredReps;
+        final pred = predictForExercise(
+          exerciseId,
+          desiredReps: desiredReps,
+          now: session.startedAt,
+        );
+        targetWeight = pred.recommendedWeightKg;
+        targetReps = pred.recommendedReps;
+      }
+    }
+
+    final updatedSets = log.sets.map((s) {
+      if (s.completed || s.isWarmup) return s;
+      return s.copyWith(
+        weightKg: targetWeight,
+        targetReps: targetReps,
+        predictedWeightKg: targetWeight,
+        predictedReps: targetReps,
+      );
+    }).toList();
+
+    final updatedLogs = [...session.exercises];
+    updatedLogs[idx] = log.copyWith(
+      desiredReps: targetReps,
+      sets: updatedSets,
+    );
+    _activeSession = session.copyWith(exercises: updatedLogs);
+    _activeSessionAnchors = {
+      ..._activeSessionAnchors,
+      exerciseId: (weightKg: targetWeight, reps: targetReps),
+    };
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Preserves any completed warm-up sets and proportionally re-scales
+  /// uncompleted warm-up sets when working weight/reps change, ensuring every
+  /// uncompleted warm-up load stays strictly below [nextWorkingWeightKg] and
+  /// respects equipment increments / barbell 20 kg floor.
+  List<SetEntry> _rescaleUncompletedWarmups(
+    List<SetEntry> sets, {
+    required Exercise? exercise,
+    required double oldWorkingWeightKg,
+    required double nextWorkingWeightKg,
+    required int nextWorkingReps,
+  }) {
+    if (exercise == null) return sets;
+    final hasUncompletedWarmup = sets.any((s) => s.isWarmup && !s.completed);
+    if (!hasUncompletedWarmup) return sets;
+
+    final out = <SetEntry>[];
+    var lastUncompletedWarmupWeight = -1.0;
+
+    for (final s in sets) {
+      if (!s.isWarmup || s.completed) {
+        out.add(s);
+        continue;
+      }
+      if (exercise.isBodyweight) {
+        final scaledReps = (nextWorkingReps * 0.45).round().clamp(4, 50);
+        out.add(
+          s.copyWith(
+            targetReps: scaledReps,
+            predictedReps: scaledReps,
+          ),
+        );
+        continue;
+      }
+      if (nextWorkingWeightKg <= 0 ||
+          (exercise.equipment == EquipmentType.barbell &&
+              nextWorkingWeightKg <= 20.0)) {
+        continue;
+      }
+      final ratio = oldWorkingWeightKg > 0
+          ? (s.weightKg / oldWorkingWeightKg).clamp(0.30, 0.90)
+          : 0.60;
+      var raw = nextWorkingWeightKg * ratio;
+      if (exercise.equipment == EquipmentType.barbell) {
+        raw = raw < 20.0 ? 20.0 : raw;
+      }
+      var snapped = _engine.snapWeightKg(raw, exercise);
+      if (snapped >= nextWorkingWeightKg) {
+        final inc = exercise.weightIncrementKg;
+        final steppedDown = inc > 0
+            ? _engine.snapDownWeightKg(nextWorkingWeightKg - inc, exercise)
+            : double.parse((nextWorkingWeightKg * 0.75).toStringAsFixed(1));
+        if (steppedDown <= 0 ||
+            steppedDown >= nextWorkingWeightKg ||
+            (exercise.equipment == EquipmentType.barbell &&
+                steppedDown < 20.0)) {
+          continue;
+        }
+        snapped = steppedDown;
+      }
+      if (snapped <= lastUncompletedWarmupWeight) continue;
+      lastUncompletedWarmupWeight = snapped;
+      out.add(
+        s.copyWith(
+          weightKg: snapped,
+          predictedWeightKg: snapped,
+        ),
+      );
+    }
+
+    return [
+      for (var i = 0; i < out.length; i++) out[i].copyWith(setNumber: i + 1),
+    ];
+  }
+
+  // ==================== ACTIVE WORKOUT SESSION ====================
+
+  /// Starts a new live workout session from a [TrainingDayTemplate],
+  /// seeding non-overridden exercises at their 90-day consistent baseline (or
+  /// exact previous workout numbers when [aiRecommendationsEnabled] is false),
+  /// prepending science- and AI-prescribed warm-up ramp sets with rest
+  /// intervals, and computing [activeDayAdjustmentPlan] when AI is enabled.
+  Future<WorkoutSession> startWorkout(
+    TrainingDayTemplate dayTemplate, {
+    String? routineId,
+    DateTime? now,
+  }) async {
+    final clock = now ?? DateTime.now();
+    final dayPlan = _aiRecommendationsEnabled
+        ? planDayAdjustments(
+            dayTemplate,
+            now: clock,
+          )
+        : null;
+    final adjById = {
+      for (final a in dayPlan?.adjustments ?? const <ExerciseDayAdjustment>[])
+        a.exerciseId: a,
+    };
+    final anchors = <String, ({double weightKg, int reps})>{};
+    final warmupRationales = <String, String>{};
+    final warmedPrimaryMuscles = <MuscleGroup>{};
+    final warmedSynergistMuscles = <MuscleGroup>{};
+    final logs = <WorkoutExerciseLog>[];
+
+    for (var stepIndex = 0; stepIndex < dayTemplate.exercises.length; stepIndex++) {
+      final item = dayTemplate.exercises[stepIndex];
+      final exercise = exerciseById(item.exerciseId);
+      final hasOverride = _agentOverrides.containsKey(item.exerciseId);
+      final adj = adjById[item.exerciseId];
+      final double seedWeight;
+      final int seedReps;
+      final int seedSets;
+      SetPrediction? aiPred;
+
+      if (!_aiRecommendationsEnabled) {
+        final prev = previousWorkoutNumbersFor(
+          item.exerciseId,
+          fallbackReps: item.targetReps,
+        );
+        seedWeight = prev.weightKg;
+        seedReps = prev.reps;
+        seedSets = item.targetSets;
+        anchors[item.exerciseId] = (weightKg: seedWeight, reps: seedReps);
+      } else if (hasOverride || adj == null) {
+        aiPred = predictForExercise(
+          item.exerciseId,
+          desiredReps: item.targetReps,
+          now: clock,
+        );
+        seedWeight = aiPred.recommendedWeightKg;
+        seedReps = aiPred.recommendedReps;
+        seedSets = item.targetSets;
+      } else {
+        seedWeight = adj.currentWeightKg.isFinite
+            ? adj.currentWeightKg.clamp(0.0, 500.0)
+            : 0.0;
+        seedReps = adj.currentReps.clamp(1, 50);
+        seedSets = adj.currentSets.clamp(1, 10);
+        anchors[item.exerciseId] = (weightKg: seedWeight, reps: seedReps);
+      }
+
+      final sets = <SetEntry>[];
+      if (exercise != null) {
+        aiPred ??= predictForExercise(
+          item.exerciseId,
+          desiredReps: seedReps,
+          now: clock,
+        );
+        final firstSetLag = _engine.detectFirstSetLag(
+          item.exerciseId,
+          _sessions,
+        );
+        final warmupPlan = _engine.planWarmupSets(
+          exercise: exercise,
+          workingWeightKg: seedWeight,
+          workingReps: seedReps,
+          stepIndex: stepIndex,
+          warmedPrimaryMuscles: warmedPrimaryMuscles,
+          warmedSynergistMuscles: warmedSynergistMuscles,
+          estimated1RmKg:
+              aiPred.estimated1RmKg > 0 ? aiPred.estimated1RmKg : null,
+          fatigueScore: aiPred.fatigueScore,
+          firstSetLagDetected: firstSetLag,
+        );
+        warmupRationales[item.exerciseId] = warmupPlan.rationale;
+        for (final w in warmupPlan.sets) {
+          sets.add(
+            SetEntry(
+              id: _uuid.v4(),
+              setNumber: sets.length + 1,
+              weightKg: w.weightKg,
+              targetReps: w.reps,
+              isWarmup: true,
+              predictedWeightKg: w.weightKg,
+              predictedReps: w.reps,
+              restSeconds: w.restSeconds,
+            ),
+          );
+        }
+        warmedPrimaryMuscles.add(exercise.primaryMuscle);
+        warmedSynergistMuscles.addAll(exercise.secondaryMuscles);
+      }
+
+      for (var index = 0; index < seedSets; index++) {
+        sets.add(
+          SetEntry(
+            id: _uuid.v4(),
+            setNumber: sets.length + 1,
+            weightKg: seedWeight,
+            targetReps: seedReps,
+            predictedWeightKg: seedWeight,
+            predictedReps: seedReps,
+            restSeconds: item.restSeconds,
+          ),
+        );
+      }
+      logs.add(
+        WorkoutExerciseLog(
+          id: _uuid.v4(),
+          exerciseId: item.exerciseId,
+          sets: sets,
+          desiredReps: seedReps,
+          notes: item.notes,
+        ),
+      );
+    }
+
+    _activeSession = WorkoutSession(
+      id: _uuid.v4(),
+      routineId: routineId ?? _activeRoutineId,
+      trainingDayId: dayTemplate.id,
+      dayName: dayTemplate.name,
+      startedAt: clock,
+      warmupCardio: dayTemplate.warmupCardio?.copyWith(
+        id: _uuid.v4(),
+        completed: false,
+        clearActualMinutes: true,
+      ),
+      postCardio: dayTemplate.postCardio?.copyWith(
+        id: _uuid.v4(),
+        completed: false,
+        clearActualMinutes: true,
+      ),
+      exercises: logs,
+    );
+    _activeSessionAnchors = anchors;
+    _activeSessionWarmupRationales = warmupRationales;
+    _activeSessionAiDisabledExerciseIds = {};
+    _activeDayAdjustmentPlan = dayPlan;
+    _activeDayAdjustmentsApplied = false;
+    notifyListeners();
+    await _persist();
+    return _activeSession!;
+  }
+
+  /// Applies all recommended set/rep/weight changes from [activeDayAdjustmentPlan]
+  /// to uncompleted working sets in [_activeSession] (preserving completed and
+  /// warmup sets, re-scaling uncompleted warm-up sets when working weight changes,
+  /// and skipping exercises where AI is disabled) and persists cleanly.
+  Future<bool> applyActiveDayAdjustments() async {
+    final session = _activeSession;
+    final plan = _activeDayAdjustmentPlan;
+    if (!_aiRecommendationsEnabled ||
+        session == null ||
+        plan == null ||
+        _activeDayAdjustmentsApplied ||
+        !plan.hasRecommendedChanges) {
+      return false;
+    }
+
+    final byExerciseId = {
+      for (final adj in plan.recommendedChanges) adj.exerciseId: adj,
+    };
+
+    var mutated = false;
+    final nextAnchors = Map<String, ({double weightKg, int reps})>.of(
+      _activeSessionAnchors,
+    );
+    final updatedLogs = <WorkoutExerciseLog>[];
+
+    for (final log in session.exercises) {
+      final adj = byExerciseId[log.exerciseId];
+      if (adj == null ||
+          _activeSessionAiDisabledExerciseIds.contains(log.exerciseId)) {
+        updatedLogs.add(log);
+        continue;
+      }
+
+      final nextWeight = adj.recommendedWeightKg.isFinite
+          ? adj.recommendedWeightKg.clamp(0.0, 500.0)
+          : 0.0;
+      final nextReps = adj.recommendedReps.clamp(1, 50);
+      final targetWorkingSets = adj.recommendedSets.clamp(1, 10);
+      final oldWorkingWeight = log.sets
+              .firstWhereOrNull((s) => !s.isWarmup)
+              ?.weightKg ??
+          adj.currentWeightKg;
+
+      var logChanged = log.desiredReps != nextReps;
+      final updatedSets = <SetEntry>[];
+      for (final s in log.sets) {
+        if (s.completed || s.isWarmup) {
+          updatedSets.add(s);
+        } else {
+          if ((s.weightKg - nextWeight).abs() >= 0.001 ||
+              s.targetReps != nextReps ||
+              s.predictedWeightKg != nextWeight ||
+              s.predictedReps != nextReps) {
+            logChanged = true;
+          }
+          updatedSets.add(
+            s.copyWith(
+              weightKg: nextWeight,
+              targetReps: nextReps,
+              predictedWeightKg: nextWeight,
+              predictedReps: nextReps,
+            ),
+          );
+        }
+      }
+
+      var currentWorkingCount = updatedSets.where((s) => !s.isWarmup).length;
+      if (targetWorkingSets > currentWorkingCount) {
+        final templateRest = updatedSets
+            .firstWhereOrNull((s) => !s.isWarmup)
+            ?.restSeconds;
+        while (currentWorkingCount < targetWorkingSets) {
+          updatedSets.add(
+            SetEntry(
+              id: _uuid.v4(),
+              setNumber: updatedSets.length + 1,
+              weightKg: nextWeight,
+              targetReps: nextReps,
+              predictedWeightKg: nextWeight,
+              predictedReps: nextReps,
+              restSeconds: templateRest,
+            ),
+          );
+          currentWorkingCount++;
+          logChanged = true;
+        }
+      } else if (targetWorkingSets < currentWorkingCount) {
+        for (var i = updatedSets.length - 1;
+            i >= 0 && currentWorkingCount > targetWorkingSets;
+            i--) {
+          if (!updatedSets[i].completed && !updatedSets[i].isWarmup) {
+            updatedSets.removeAt(i);
+            currentWorkingCount--;
+            logChanged = true;
+          }
+        }
+      }
+
+      if (!logChanged) {
+        updatedLogs.add(log);
+        continue;
+      }
+
+      final rescaled = (oldWorkingWeight - nextWeight).abs() >= 0.01
+          ? _rescaleUncompletedWarmups(
+              updatedSets,
+              exercise: exerciseById(log.exerciseId),
+              oldWorkingWeightKg: oldWorkingWeight,
+              nextWorkingWeightKg: nextWeight,
+              nextWorkingReps: nextReps,
+            )
+          : updatedSets;
+
+      final renumbered = [
+        for (var i = 0; i < rescaled.length; i++)
+          rescaled[i].copyWith(setNumber: i + 1),
+      ];
+
+      updatedLogs.add(
+        log.copyWith(
+          desiredReps: nextReps,
+          sets: renumbered,
+        ),
+      );
+      nextAnchors[log.exerciseId] = (weightKg: nextWeight, reps: nextReps);
+      mutated = true;
+    }
+
+    if (!mutated) return false;
+    _activeSession = session.copyWith(exercises: updatedLogs);
+    _activeSessionAnchors = nextAnchors;
+    _activeDayAdjustmentsApplied = true;
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Dismisses the current start-of-workout day adjustment banner without
+  /// modifying any sets.
+  void dismissActiveDayAdjustments() {
+    if (_activeDayAdjustmentPlan == null && !_activeDayAdjustmentsApplied) {
+      return;
+    }
+    _activeDayAdjustmentPlan = null;
+    _activeDayAdjustmentsApplied = false;
+    notifyListeners();
+  }
+
+  /// Scales [anchorWeightKg] from [anchorReps] to [targetReps] monotonically
+  /// without rounding lock, returning exact [anchorWeightKg] when reps match.
+  double _scaleAnchoredWeight({
+    required Exercise exercise,
+    required double anchorWeightKg,
+    required int anchorReps,
+    required int targetReps,
+  }) {
+    if (exercise.isBodyweight || anchorWeightKg <= 0) return 0.0;
+    if (targetReps == anchorReps) return anchorWeightKg;
+    final ratio = _engine.priorIntensityForReps(targetReps) /
+        _engine.priorIntensityForReps(anchorReps);
+    var scaled = _engine.snapWeightKg(anchorWeightKg * ratio, exercise);
+    if (targetReps > anchorReps && scaled > anchorWeightKg) {
+      scaled = anchorWeightKg;
+    } else if (targetReps < anchorReps && scaled < anchorWeightKg) {
+      scaled = anchorWeightKg;
+    }
+    return scaled;
+  }
+
+  RepAdjustmentPreview _previewActiveSessionRepChange({
+    required String exerciseId,
+    required int fromReps,
+    required int toReps,
+    DateTime? now,
+  }) {
+    final anchor = _activeSessionAnchors[exerciseId];
+    final exercise = exerciseById(exerciseId);
+    if (anchor != null &&
+        exercise != null &&
+        !_agentOverrides.containsKey(exerciseId)) {
+      final fromW = _scaleAnchoredWeight(
+        exercise: exercise,
+        anchorWeightKg: anchor.weightKg,
+        anchorReps: anchor.reps,
+        targetReps: fromReps,
+      );
+      final toW = _scaleAnchoredWeight(
+        exercise: exercise,
+        anchorWeightKg: anchor.weightKg,
+        anchorReps: anchor.reps,
+        targetReps: toReps,
+      );
+      final delta = double.parse((toW - fromW).toStringAsFixed(2));
+      final pct = fromW > 0
+          ? double.parse(((delta / fromW) * 100.0).toStringAsFixed(1))
+          : 0.0;
+      return RepAdjustmentPreview(
+        exerciseId: exerciseId,
+        fromReps: fromReps,
+        toReps: toReps,
+        fromWeightKg: fromW,
+        toWeightKg: toW,
+        weightDeltaKg: delta,
+        percentChange: pct,
+        completionProbability: 0.88,
+        rationale:
+            'Scaled from active session baseline (${anchor.weightKg.toStringAsFixed(1)} kg × ${anchor.reps}).',
+      );
+    }
+    return previewRepChange(
+      exerciseId: exerciseId,
+      fromReps: fromReps,
+      toReps: toReps,
+      now: now,
+    );
+  }
+
+  /// Dynamically recalculates weight for all uncompleted working sets of
+  /// [exerciseId] in the active workout when the user changes desired reps per
+  /// set (preserving completed sets and re-scaling uncompleted warm-up sets).
+  ///
+  /// Anchors directly to the active session baseline / AI curve (never reading
+  /// completed sets and avoiding +1 stepper rounding hysteresis).
+  Future<RepAdjustmentPreview?> updateDesiredRepsInActiveSession(
+    String exerciseId,
+    int newDesiredReps, {
+    DateTime? now,
+  }) async {
+    final session = _activeSession;
+    if (session == null) return null;
+    final idx =
+        session.exercises.indexWhere((e) => e.exerciseId == exerciseId);
+    if (idx < 0) return null;
+
+    final log = session.exercises[idx];
+    final safeNewReps = newDesiredReps.clamp(1, 50);
+    final oldWorkingWeight =
+        log.sets.firstWhereOrNull((s) => !s.isWarmup)?.weightKg ?? 0.0;
+
+    final preview = _previewActiveSessionRepChange(
+      exerciseId: exerciseId,
+      fromReps: log.desiredReps,
+      toReps: safeNewReps,
+      now: now ?? session.startedAt,
+    );
+
+    final updatedSets = log.sets.map((set) {
+      if (set.completed || set.isWarmup) return set;
+      return set.copyWith(
+        weightKg: preview.toWeightKg,
+        targetReps: safeNewReps,
+        predictedWeightKg: preview.toWeightKg,
+        predictedReps: safeNewReps,
+      );
+    }).toList();
+
+    final rescaledSets = (oldWorkingWeight - preview.toWeightKg).abs() >= 0.01
+        ? _rescaleUncompletedWarmups(
+            updatedSets,
+            exercise: exerciseById(exerciseId),
+            oldWorkingWeightKg: oldWorkingWeight,
+            nextWorkingWeightKg: preview.toWeightKg,
+            nextWorkingReps: safeNewReps,
+          )
+        : updatedSets;
+
+    final updatedLogs = [...session.exercises];
+    updatedLogs[idx] = log.copyWith(
+      desiredReps: safeNewReps,
+      sets: rescaledSets,
+    );
+    _activeSession = session.copyWith(exercises: updatedLogs);
+    notifyListeners();
+    await _persist();
+    return preview;
+  }
+
+  /// Updates desired reps for a single uncompleted set and recalculates its
+  /// recommended weight directly from the active session baseline / ML curve.
+  Future<RepAdjustmentPreview?> updateSetDesiredReps({
+    required String exerciseId,
+    required String setId,
+    required int desiredReps,
+    DateTime? now,
+  }) async {
+    final session = _activeSession;
+    if (session == null) return null;
+    final exIdx =
+        session.exercises.indexWhere((e) => e.exerciseId == exerciseId);
+    if (exIdx < 0) return null;
+
+    final log = session.exercises[exIdx];
+    final targetSet = log.sets.firstWhereOrNull((s) => s.id == setId);
+    if (targetSet == null || targetSet.completed || targetSet.isWarmup) {
+      return null;
+    }
+
+    final safeReps = desiredReps.clamp(1, 50);
+    final preview = _previewActiveSessionRepChange(
+      exerciseId: exerciseId,
+      fromReps: targetSet.targetReps,
+      toReps: safeReps,
+      now: now ?? session.startedAt,
+    );
+
+    final updatedSets = log.sets.map((s) {
+      if (s.id != setId) return s;
+      return s.copyWith(
+        weightKg: preview.toWeightKg,
+        targetReps: safeReps,
+        predictedWeightKg: preview.toWeightKg,
+        predictedReps: safeReps,
+      );
+    }).toList();
+
+    final updatedLogs = [...session.exercises];
+    updatedLogs[exIdx] = log.copyWith(sets: updatedSets);
+    _activeSession = session.copyWith(exercises: updatedLogs);
+    notifyListeners();
+    await _persist();
+    return preview;
+  }
+
+  Future<void> updateActiveSet({
+    required String exerciseId,
+    required String setId,
+    double? weightKg,
+    int? targetReps,
+    int? actualReps,
+    double? rpe,
+    bool clearRpe = false,
+    bool? completed,
+    String? comment,
+  }) async {
+    final session = _activeSession;
+    if (session == null) return;
+    final exIdx =
+        session.exercises.indexWhere((e) => e.exerciseId == exerciseId);
+    if (exIdx < 0) return;
+
+    final log = session.exercises[exIdx];
+    final updatedSets = log.sets.map((s) {
+      if (s.id != setId) return s;
+      final nextCompleted = completed ?? s.completed;
+      final nextTarget = targetReps ?? s.targetReps;
+      final shouldClearActual = completed == false && actualReps == null;
+      return s.copyWith(
+        weightKg: weightKg,
+        targetReps: targetReps,
+        actualReps: shouldClearActual
+            ? null
+            : (actualReps ??
+                (nextCompleted ? (s.actualReps ?? nextTarget) : s.actualReps)),
+        clearActualReps: shouldClearActual,
+        rpe: rpe,
+        clearRpe: clearRpe,
+        completed: nextCompleted,
+        comment: comment,
+      );
+    }).toList();
+
+    final updatedLogs = [...session.exercises];
+    updatedLogs[exIdx] = log.copyWith(sets: updatedSets);
+    _activeSession = session.copyWith(exercises: updatedLogs);
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> addSetToActiveExercise(String exerciseId) async {
+    final session = _activeSession;
+    if (session == null) return;
+    final exIdx =
+        session.exercises.indexWhere((e) => e.exerciseId == exerciseId);
+    if (exIdx < 0) return;
+
+    final log = session.exercises[exIdx];
+    final template = log.sets.lastWhereOrNull((s) => !s.isWarmup) ??
+        (log.sets.isNotEmpty ? log.sets.last : null);
+    final prediction = predictForExercise(
+      exerciseId,
+      desiredReps: log.desiredReps,
+    );
+    final nextSet = SetEntry(
+      id: _uuid.v4(),
+      setNumber: log.sets.length + 1,
+      weightKg: template?.weightKg ?? prediction.recommendedWeightKg,
+      targetReps: template?.targetReps ?? log.desiredReps,
+      predictedWeightKg: prediction.recommendedWeightKg,
+      predictedReps: log.desiredReps,
+      restSeconds: template?.restSeconds,
+    );
+
+    final updatedLogs = [...session.exercises];
+    updatedLogs[exIdx] = log.copyWith(sets: [...log.sets, nextSet]);
+    _activeSession = session.copyWith(exercises: updatedLogs);
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> removeSetFromActiveExercise(
+    String exerciseId,
+    String setId,
+  ) async {
+    final session = _activeSession;
+    if (session == null) return;
+    final exIdx =
+        session.exercises.indexWhere((e) => e.exerciseId == exerciseId);
+    if (exIdx < 0) return;
+
+    final log = session.exercises[exIdx];
+    final remaining = log.sets.where((s) => s.id != setId).toList();
+    final renumbered = [
+      for (var i = 0; i < remaining.length; i++)
+        remaining[i].copyWith(setNumber: i + 1),
+    ];
+
+    final updatedLogs = [...session.exercises];
+    updatedLogs[exIdx] = log.copyWith(sets: renumbered);
+    _activeSession = session.copyWith(exercises: updatedLogs);
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> addExerciseToActiveSession(
+    String exerciseId, {
+    int setsCount = 3,
+    int? desiredReps,
+  }) async {
+    final session = _activeSession;
+    final exercise = exerciseById(exerciseId);
+    if (session == null || exercise == null) return;
+    if (session.exercises.any((e) => e.exerciseId == exerciseId)) return;
+
+    final reps = desiredReps ?? exercise.defaultRepRangeMin;
+    final prediction = predictForExercise(exerciseId, desiredReps: reps);
+    final sets = List.generate(setsCount.clamp(1, 10), (i) {
+      return SetEntry(
+        id: _uuid.v4(),
+        setNumber: i + 1,
+        weightKg: prediction.recommendedWeightKg,
+        targetReps: prediction.recommendedReps,
+        predictedWeightKg: prediction.recommendedWeightKg,
+        predictedReps: prediction.recommendedReps,
+      );
+    });
+
+    final newLog = WorkoutExerciseLog(
+      id: _uuid.v4(),
+      exerciseId: exerciseId,
+      sets: sets,
+      desiredReps: reps,
+    );
+    _activeSession = session.copyWith(
+      exercises: [...session.exercises, newLog],
+    );
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Ranks "busy gym / equipment taken" backup exercises for [exerciseId].
+  ///
+  /// Prioritizes exercises targeting the same primary muscle group (boosting
+  /// compound multi-muscle movements and shared secondary muscles) while using
+  /// a different [EquipmentType]. Excludes exercises already in [_activeSession]
+  /// and attaches live ML-predicted starting weight/reps for [desiredReps].
+  List<ExerciseAlternative> getBusyGymAlternatives(
+    String exerciseId, {
+    int limit = 5,
+    int? desiredReps,
+    DateTime? now,
+  }) {
+    final source = exerciseById(exerciseId);
+    if (source == null || limit <= 0) return const [];
+
+    final session = _activeSession;
+    final activeLog =
+        session?.exercises.firstWhereOrNull((e) => e.exerciseId == exerciseId);
+    final targetReps =
+        (desiredReps ?? activeLog?.desiredReps ?? source.defaultRepRangeMin)
+            .clamp(1, 50);
+    final clock = now ?? session?.startedAt;
+
+    final activeIds = session != null
+        ? session.exercises.map((e) => e.exerciseId).toSet()
+        : const <String>{};
+    final sourceMuscles = <MuscleGroup>{
+      source.primaryMuscle,
+      ...source.secondaryMuscles,
+    };
+
+    final ranked = <ExerciseAlternative>[];
+    final fallbackPool = <ExerciseAlternative>[];
+
+    for (final candidate in allExercises) {
+      if (candidate.id == exerciseId || activeIds.contains(candidate.id)) {
+        continue;
+      }
+
+      final samePrimary = candidate.primaryMuscle == source.primaryMuscle;
+      final candidateHitsSourcePrimary =
+          candidate.secondaryMuscles.contains(source.primaryMuscle);
+      final sourceHitsCandidatePrimary =
+          source.secondaryMuscles.contains(candidate.primaryMuscle);
+      final candidateMuscles = <MuscleGroup>{
+        candidate.primaryMuscle,
+        ...candidate.secondaryMuscles,
+      };
+      final overlapCount = sourceMuscles.intersection(candidateMuscles).length;
+      final isCompound = candidate.secondaryMuscles.isNotEmpty ||
+          candidate.primaryMuscle == MuscleGroup.fullBody;
+      final differentEquipment = candidate.equipment != source.equipment;
+
+      var score = 0.0;
+      if (samePrimary) score += 100.0;
+      if (differentEquipment) score += 45.0;
+      if (isCompound) score += 20.0;
+      if (!samePrimary && candidateHitsSourcePrimary) score += 55.0;
+      if (!samePrimary && sourceHitsCandidatePrimary) score += 30.0;
+      score += overlapCount * 8.0;
+
+      final String tag;
+      if (samePrimary && isCompound) {
+        tag = 'Compound · ${candidate.equipment.label}';
+      } else if (samePrimary) {
+        tag = 'Same Muscle · ${candidate.equipment.label}';
+      } else if (isCompound) {
+        tag = 'Compound · ${candidate.equipment.label}';
+      } else {
+        tag = '${candidate.primaryMuscle.label} · ${candidate.equipment.label}';
+      }
+
+      final prediction = predictBackupForExercise(
+        fromExerciseId: activeLog?.swappedFromExerciseId ?? exerciseId,
+        toExerciseId: candidate.id,
+        desiredReps: targetReps,
+        now: clock,
+      );
+
+      final alt = ExerciseAlternative(
+        exercise: candidate,
+        tag: tag,
+        isCompound: isCompound,
+        isDifferentEquipment: differentEquipment,
+        isSamePrimaryMuscle: samePrimary,
+        prediction: prediction,
+        score: score,
+      );
+
+      if (samePrimary ||
+          candidateHitsSourcePrimary ||
+          sourceHitsCandidatePrimary ||
+          overlapCount > 0) {
+        ranked.add(alt);
+      } else if (isCompound) {
+        fallbackPool.add(alt);
+      }
+    }
+
+    int compareAlt(ExerciseAlternative a, ExerciseAlternative b) {
+      final scoreCmp = b.score.compareTo(a.score);
+      if (scoreCmp != 0) return scoreCmp;
+      return a.exercise.name.compareTo(b.exercise.name);
+    }
+
+    ranked.sort(compareAlt);
+    if (ranked.length < limit && fallbackPool.isNotEmpty) {
+      fallbackPool.sort(compareAlt);
+      ranked.addAll(fallbackPool.take(limit - ranked.length));
+    }
+
+    return ranked.take(limit).toList(growable: false);
+  }
+
+  /// Replaces [fromExerciseId] with [toExerciseId] in [_activeSession] ONLY at
+  /// the exact same list index, leaving the saved [Routine] / [TrainingDayTemplate]
+  /// untouched.
+  ///
+  /// Seeds fresh uncompleted sets for [toExerciseId] using [ProgressionEngine]
+  /// with the current slot's target reps & set count, tracks
+  /// [WorkoutExerciseLog.swappedFromExerciseId] (preserving the original routine
+  /// exercise across chained swaps), persists, and notifies listeners.
+  Future<bool> swapExerciseForToday({
+    required String fromExerciseId,
+    required String toExerciseId,
+    DateTime? now,
+  }) async {
+    final session = _activeSession;
+    if (session == null) return false;
+    if (fromExerciseId == toExerciseId) return false;
+    if (exerciseById(toExerciseId) == null) return false;
+
+    final idx =
+        session.exercises.indexWhere((e) => e.exerciseId == fromExerciseId);
+    if (idx < 0) return false;
+    if (session.exercises.any((e) => e.exerciseId == toExerciseId)) {
+      return false;
+    }
+
+    final currentLog = session.exercises[idx];
+    final workingCount = currentLog.sets.where((s) => !s.isWarmup).length;
+    final setCount = (workingCount > 0 ? workingCount : 3).clamp(1, 10);
+    final workingRest = currentLog.sets
+        .firstWhereOrNull((s) => !s.isWarmup)
+        ?.restSeconds;
+    final targetReps = currentLog.desiredReps.clamp(1, 50);
+    final originalId = currentLog.swappedFromExerciseId ?? fromExerciseId;
+    final restoredOriginal = toExerciseId == originalId;
+    final prediction = restoredOriginal
+        ? predictForExercise(
+            toExerciseId,
+            desiredReps: targetReps,
+            now: now ?? session.startedAt,
+          )
+        : predictBackupForExercise(
+            fromExerciseId: originalId,
+            toExerciseId: toExerciseId,
+            desiredReps: targetReps,
+            now: now ?? session.startedAt,
+          );
+
+    final sets = List.generate(setCount, (i) {
+      return SetEntry(
+        id: _uuid.v4(),
+        setNumber: i + 1,
+        weightKg: prediction.recommendedWeightKg,
+        targetReps: prediction.recommendedReps,
+        predictedWeightKg: prediction.recommendedWeightKg,
+        predictedReps: prediction.recommendedReps,
+        restSeconds: workingRest,
+      );
+    });
+
+    final replacementLog = WorkoutExerciseLog(
+      id: _uuid.v4(),
+      exerciseId: toExerciseId,
+      sets: sets,
+      desiredReps: targetReps,
+      notes: currentLog.notes,
+      swappedFromExerciseId: restoredOriginal ? null : originalId,
+    );
+
+    final updatedLogs = [...session.exercises];
+    updatedLogs[idx] = replacementLog;
+    _activeSession = session.copyWith(exercises: updatedLogs);
+    _activeSessionAnchors.remove(fromExerciseId);
+    _activeSessionAiDisabledExerciseIds.remove(fromExerciseId);
+    _activeSessionWarmupRationales.remove(fromExerciseId);
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Restores a day-only swapped exercise back to its original routine exercise
+  /// in [_activeSession] at the exact same slot index.
+  Future<bool> restoreSwappedExercise(
+    String currentExerciseId, {
+    DateTime? now,
+  }) async {
+    final session = _activeSession;
+    if (session == null) return false;
+    final log = session.exercises
+        .firstWhereOrNull((e) => e.exerciseId == currentExerciseId);
+    final originalId = log?.swappedFromExerciseId;
+    if (originalId == null || originalId.isEmpty) return false;
+    return swapExerciseForToday(
+      fromExerciseId: currentExerciseId,
+      toExerciseId: originalId,
+      now: now,
+    );
+  }
+
+  Future<void> updateActiveCardio({
+    required CardioPhase phase,
+    CardioType? type,
+    int? targetMinutes,
+    int? actualMinutes,
+    double? distanceMeters,
+    int? durationSeconds,
+    bool? completed,
+    String? notes,
+  }) async {
+    final session = _activeSession;
+    if (session == null) return;
+
+    final existing =
+        phase == CardioPhase.warmup ? session.warmupCardio : session.postCardio;
+    final baseBlock = existing ??
+        CardioBlock(
+          id: _uuid.v4(),
+          phase: phase,
+          type: type ?? CardioType.inclineWalk,
+          targetMinutes: targetMinutes ?? 10,
+        );
+
+    final clearActual = completed == false && actualMinutes == null;
+    final nextBlock = baseBlock.copyWith(
+      type: type,
+      targetMinutes: targetMinutes,
+      actualMinutes: actualMinutes ??
+          (completed == true
+              ? (existing?.actualMinutes ??
+                  targetMinutes ??
+                  existing?.targetMinutes ??
+                  10)
+              : null),
+      clearActualMinutes: clearActual,
+      distanceMeters: distanceMeters,
+      durationSeconds: durationSeconds,
+      completed: completed,
+      notes: notes,
+    );
+
+    _activeSession = phase == CardioPhase.warmup
+        ? session.copyWith(warmupCardio: nextBlock)
+        : session.copyWith(postCardio: nextBlock);
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<WorkoutSession?> finishActiveWorkout({
+    String? notes,
+    DateTime? completedAt,
+  }) async {
+    final session = _activeSession;
+    if (session == null) return null;
+
+    final finished = session.copyWith(
+      completedAt: completedAt ?? DateTime.now(),
+      notes: notes ?? session.notes,
+    );
+    _sessions = _retainTail(
+      [..._sessions, finished],
+      AppStateSnapshot.maxImportedSessions,
+    );
+    _activeSession = null;
+    _activeDayAdjustmentPlan = null;
+    _activeDayAdjustmentsApplied = false;
+    _activeSessionAnchors = {};
+    _activeSessionWarmupRationales = {};
+    _activeSessionAiDisabledExerciseIds = {};
+
+    // Decrement or expire single-session agent overrides for trained exercises.
+    final trainedIds = finished.exercises
+        .where((e) => e.completedWorkingSets > 0)
+        .map((e) => e.exerciseId)
+        .toSet();
+    for (final exId in trainedIds) {
+      final override = _agentOverrides[exId];
+      if (override != null) {
+        if (override.expiresAfterSessions <= 1) {
+          _agentOverrides.remove(exId);
+        } else {
+          _agentOverrides[exId] = AgentRecommendationOverride(
+            exerciseId: override.exerciseId,
+            weightKg: override.weightKg,
+            reps: override.reps,
+            reason: override.reason,
+            appliedAt: override.appliedAt,
+            auditId: override.auditId,
+            expiresAfterSessions: override.expiresAfterSessions - 1,
+          );
+        }
+      }
+    }
+
+    notifyListeners();
+    await _persist();
+    return finished;
+  }
+
+  Future<void> cancelActiveWorkout() async {
+    if (_activeSession == null) return;
+    _activeSession = null;
+    _activeDayAdjustmentPlan = null;
+    _activeDayAdjustmentsApplied = false;
+    _activeSessionAnchors = {};
+    _activeSessionWarmupRationales = {};
+    _activeSessionAiDisabledExerciseIds = {};
+    notifyListeners();
+    await _persist();
+  }
+
+  // ==================== BODY METRICS & EQUIPMENT QR ====================
+
+  BodyScannerQrRegistry get qrRegistry => _qrRegistry;
+
+  QrParseResult parseQrMeasurement(String rawQr) => _qrRegistry.parse(rawQr);
+
+  Future<({QrParseResult parseResult, BodyMetricEntry? entry})>
+      logMeasurementFromQr(String rawQr) async {
+    final parsed = _qrRegistry.parse(rawQr);
+    if (!parsed.hasUsableMeasurement) {
+      return (parseResult: parsed, entry: null);
+    }
+    final entry = await addBodyMetric(
+      weightKg: parsed.weightKg!,
+      bodyFatPercent: parsed.bodyFatPercent,
+      skeletalMuscleMassKg: parsed.skeletalMuscleMassKg,
+      visceralFatLevel: parsed.visceralFatLevel,
+      sourceDevice: parsed.displayDevice,
+      recordedAt: parsed.recordedAt ?? DateTime.now(),
+      notes: parsed.notes ?? 'Imported via ${parsed.displayDevice} QR',
+    );
+    return (parseResult: parsed, entry: entry);
+  }
+
+  Future<BodyMetricEntry> addBodyMetric({
+    required double weightKg,
+    double? bodyFatPercent,
+    double? skeletalMuscleMassKg,
+    int? visceralFatLevel,
+    String? sourceDevice,
+    DateTime? recordedAt,
+    String? notes,
+  }) async {
+    if (!weightKg.isFinite || weightKg < 20.0 || weightKg > 350.0) {
+      throw ArgumentError('Body weight must be between 20 and 350 kg.');
+    }
+    final cleanDevice = sourceDevice != null
+        ? AgentSafety.sanitizeText(sourceDevice)
+        : null;
+    final entry = BodyMetricEntry(
+      id: _uuid.v4(),
+      recordedAt: recordedAt ?? DateTime.now(),
+      weightKg: double.parse(weightKg.toStringAsFixed(2)),
+      bodyFatPercent: bodyFatPercent != null && bodyFatPercent.isFinite
+          ? double.parse(bodyFatPercent.clamp(2.0, 70.0).toStringAsFixed(2))
+          : null,
+      skeletalMuscleMassKg:
+          skeletalMuscleMassKg != null && skeletalMuscleMassKg.isFinite
+              ? double.parse(
+                  skeletalMuscleMassKg.clamp(5.0, 150.0).toStringAsFixed(2),
+                )
+              : null,
+      visceralFatLevel: visceralFatLevel?.clamp(1, 30),
+      sourceDevice:
+          cleanDevice != null && cleanDevice.isNotEmpty ? cleanDevice : null,
+      notes: notes?.trim().isEmpty == true ? null : notes?.trim(),
+    );
+    final sortedMetrics = [..._bodyMetrics, entry]
+      ..sort((a, b) => a.recordedAt.compareTo(b.recordedAt));
+    _bodyMetrics = _retainTail(
+      sortedMetrics,
+      AppStateSnapshot.maxImportedBodyMetrics,
+    );
+    notifyListeners();
+    await _persist();
+    return entry;
+  }
+
+  Future<bool> deleteBodyMetric(String entryId) async {
+    final before = _bodyMetrics.length;
+    _bodyMetrics = _bodyMetrics.where((m) => m.id != entryId).toList();
+    if (_bodyMetrics.length == before) return false;
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  // ==================== SETTINGS & AGENT STATE MUTATORS ====================
+
+  Future<void> setAggressiveness(ProgressionAggressiveness value) async {
+    if (_aggressiveness == value) return;
+    _aggressiveness = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setWeightUnit(WeightUnit unit) async {
+    if (_weightUnit == unit) return;
+    _weightUnit = unit;
+    notifyListeners();
+    await _persist();
+  }
+
+  void _syncActiveSessionSetsForExercise(
+    String exerciseId, {
+    double? overrideWeightKg,
+    int? overrideReps,
+  }) {
+    final session = _activeSession;
+    if (session == null) return;
+    final exIdx =
+        session.exercises.indexWhere((e) => e.exerciseId == exerciseId);
+    if (exIdx < 0) return;
+
+    final log = session.exercises[exIdx];
+    final nextReps = overrideReps ?? log.desiredReps;
+    final double nextWeight;
+    if (overrideWeightKg != null) {
+      nextWeight = overrideWeightKg;
+    } else {
+      final anchor = _activeSessionAnchors[exerciseId];
+      final exercise = exerciseById(exerciseId);
+      if (anchor != null &&
+          exercise != null &&
+          !_agentOverrides.containsKey(exerciseId)) {
+        nextWeight = _scaleAnchoredWeight(
+          exercise: exercise,
+          anchorWeightKg: anchor.weightKg,
+          anchorReps: anchor.reps,
+          targetReps: nextReps,
+        );
+      } else {
+        nextWeight = predictForExercise(exerciseId, desiredReps: nextReps)
+            .recommendedWeightKg;
+      }
+    }
+
+    final updatedSets = log.sets.map((s) {
+      if (s.completed || s.isWarmup) return s;
+      return s.copyWith(
+        weightKg: nextWeight,
+        targetReps: nextReps,
+        predictedWeightKg: nextWeight,
+        predictedReps: nextReps,
+      );
+    }).toList();
+
+    final updatedLogs = [...session.exercises];
+    updatedLogs[exIdx] = log.copyWith(
+      desiredReps: nextReps,
+      sets: updatedSets,
+    );
+    _activeSession = session.copyWith(exercises: updatedLogs);
+  }
+
+  List<AgentAuditEntry> _boundedAuditLog(List<AgentAuditEntry> entries) {
+    if (entries.length <= AppStateSnapshot.maxAuditLogEntries) return entries;
+    return entries.sublist(0, AppStateSnapshot.maxAuditLogEntries);
+  }
+
+  /// Internal mutator used by [AgentController] to record an override + audit log.
+  Future<void> recordAgentOverride({
+    required AgentRecommendationOverride override,
+    required AgentAuditEntry auditEntry,
+  }) async {
+    _agentOverrides = {..._agentOverrides, override.exerciseId: override};
+    _agentAuditLog = _boundedAuditLog([auditEntry, ..._agentAuditLog]);
+    _syncActiveSessionSetsForExercise(
+      override.exerciseId,
+      overrideWeightKg: override.weightKg,
+      overrideReps: override.reps,
+    );
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Applies an approved proposal, updates its audit entry, and syncs any
+  /// uncompleted sets in the active workout.
+  Future<void> applyApprovedOverride({
+    required AgentRecommendationOverride override,
+    required AgentAuditEntry updatedAuditEntry,
+  }) async {
+    _agentOverrides = {..._agentOverrides, override.exerciseId: override};
+    _agentAuditLog = _agentAuditLog
+        .map((e) => e.id == updatedAuditEntry.id ? updatedAuditEntry : e)
+        .toList();
+    _syncActiveSessionSetsForExercise(
+      override.exerciseId,
+      overrideWeightKg: override.weightKg,
+      overrideReps: override.reps,
+    );
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> appendAuditEntry(AgentAuditEntry entry) async {
+    _agentAuditLog = _boundedAuditLog([entry, ..._agentAuditLog]);
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> updateAuditEntry(AgentAuditEntry updated) async {
+    _agentAuditLog = _agentAuditLog
+        .map((e) => e.id == updated.id ? updated : e)
+        .toList();
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Restores a previous override (or clears it if null) and immediately syncs
+  /// any uncompleted sets in the active workout back to the restored target.
+  Future<void> restoreAgentOverride(
+    String exerciseId,
+    AgentRecommendationOverride? previous,
+  ) async {
+    final next = Map<String, AgentRecommendationOverride>.of(_agentOverrides);
+    if (previous == null) {
+      next.remove(exerciseId);
+    } else {
+      next[exerciseId] = previous;
+    }
+    _agentOverrides = next;
+    _syncActiveSessionSetsForExercise(
+      exerciseId,
+      overrideWeightKg: previous?.weightKg,
+      overrideReps: previous?.reps,
+    );
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> clearAgentOverride(String exerciseId) async {
+    if (!_agentOverrides.containsKey(exerciseId)) return;
+    await restoreAgentOverride(exerciseId, null);
+  }
+}

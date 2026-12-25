@@ -1,0 +1,2408 @@
+import 'dart:math' as math;
+
+import 'package:collection/collection.dart';
+import 'package:uuid/uuid.dart';
+
+import '../models/models.dart';
+import '../state/gym_store.dart';
+import '../storage/app_storage.dart';
+import 'agent_safety.dart';
+import 'deep_link_parser.dart';
+
+/// Structured agentic controller for IronIQ.
+///
+/// Exposes a discoverable tool schema, read-only inspection commands,
+/// safety-bounded proposal & apply workflows (anchored to the true ML
+/// baseline so iterative ratcheting is impossible), routine switching,
+/// progression aggressiveness tuning, and full audit-log approve/reject/revert.
+class AgentController {
+  AgentController(this._store);
+
+  final GymStore _store;
+  final Uuid _uuid = const Uuid();
+
+  /// Discoverable schema describing all supported commands and safety bounds.
+  List<AgentToolSchema> getToolSchemas() => const [
+        AgentToolSchema(
+          name: 'get_schema',
+          description:
+              'Return all discoverable agent commands and safety bounds.',
+          parameters: {},
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'get_state',
+          description:
+              'Read active routine, active workout summary, aggressiveness, overrides, and latest body metrics.',
+          parameters: {},
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'list_exercises',
+          description:
+              'List exercises with optional muscle/equipment/query filter.',
+          parameters: {
+            'query': 'string (optional)',
+            'muscle': 'MuscleGroup name (optional)',
+            'equipment': 'EquipmentType name (optional)',
+          },
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'get_history',
+          description:
+              'Read historical workout sessions for an exercise across all routines.',
+          parameters: {
+            'exerciseId': 'string (required)',
+            'limit': 'int (optional, default 10)',
+          },
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'get_body_metrics',
+          description:
+              'Read body metric entries and computed lean-mass trends.',
+          parameters: {'limit': 'int (optional, default 20)'},
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'get_prediction',
+          description:
+              'Run on-device ML progression engine for an exercise at desiredReps.',
+          parameters: {
+            'exerciseId': 'string (required)',
+            'desiredReps': 'int 1..50 (optional)',
+          },
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'preview_rep_adjustment',
+          description:
+              'Preview dynamic load adjustment when changing desired reps (e.g. 5 -> 12).',
+          parameters: {
+            'exerciseId': 'string (required)',
+            'fromReps': 'int 1..50 (required)',
+            'toReps': 'int 1..50 (required)',
+            'currentWeightKg': 'double 0..500 (optional)',
+          },
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'propose_adjustment',
+          description:
+              'Create a pending recommendation adjustment proposal in the audit log (requires approval).',
+          parameters: {
+            'exerciseId': 'string (required)',
+            'weightKg': 'double 0..500 (required)',
+            'reps': 'int 1..50 (required)',
+            'reason': 'string (optional)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              '±25% max step from ML baseline, weight 0..500 kg, reps 1..50',
+        ),
+        AgentToolSchema(
+          name: 'apply_adjustment',
+          description:
+              'Directly apply a safety-bounded recommendation override and log an auditable entry.',
+          parameters: {
+            'exerciseId': 'string (required)',
+            'weightKg': 'double 0..500 (required)',
+            'reps': 'int 1..50 (required)',
+            'reason': 'string (optional)',
+            'expiresAfterSessions': 'int 1..10 (optional, default 1)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              '±25% max step from ML baseline, weight 0..500 kg, reps 1..50',
+        ),
+        AgentToolSchema(
+          name: 'approve_proposal',
+          description:
+              'Re-validate and approve a pending proposed audit entry, applying its override.',
+          parameters: {'auditId': 'string (required)'},
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'reject_proposal',
+          description:
+              'Reject a pending proposed audit entry without applying it.',
+          parameters: {'auditId': 'string (required)'},
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'revert_audit_entry',
+          description:
+              'Revert an applied audit entry (override, routine switch, or aggressiveness change).',
+          parameters: {'auditId': 'string (required)'},
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'switch_routine',
+          description:
+              'Switch active training routine while preserving all exercise history.',
+          parameters: {'routineId': 'string (required)'},
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'set_aggressiveness',
+          description:
+              'Set ML progression aggressiveness (conservative | balanced | aggressive).',
+          parameters: {'aggressiveness': 'string (required)'},
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'get_audit_log',
+          description: 'Read agent audit log entries.',
+          parameters: {'limit': 'int (optional, default 25)'},
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'get_profile',
+          description: 'Read user demographic profile (age, sex, ethnicity, heightCm, goalPreset).',
+          parameters: {},
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'update_profile',
+          description:
+              'Update user age, sex, ethnicity, heightCm, or goalPreset (healthy | athletic | jacked | strength | custom) and recalculate physique targets.',
+          parameters: {
+            'age': 'int 16..95 (optional)',
+            'sex': 'male | female (optional)',
+            'ethnicity':
+                'eastSoutheastAsian | southAsian | caucasian | blackAfrican | hispanicLatino | other (optional)',
+            'heightCm': 'double 120..230 (optional)',
+            'goalPreset': 'healthy | athletic | jacked | strength | custom (optional)',
+            'customTargetWeightKg': 'double 30..250 (optional)',
+            'customTargetBodyFatPercent': 'double 4..50 (optional)',
+            'customTargetSmmKg': 'double 10..100 (optional)',
+          },
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'get_physique_targets',
+          description:
+              'Compute evidence-based healthy BMI/BF% bands and target weight, BF%, SMM, and FFMI for the current profile.',
+          parameters: {},
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'import_qr_measurement',
+          description:
+              'Parse an equipment QR payload (InBody, Tanita, Seca, generic scale) and optionally log the body measurement.',
+          parameters: {
+            'rawQr': 'string <= 8 KiB (required)',
+            'dryRun': 'bool (optional, default false)',
+          },
+          mutatesState: true,
+          safetyBounds: 'Weight 20..350 kg, BF 2..70%, SMM 5..120 kg, never fetches URLs',
+        ),
+        AgentToolSchema(
+          name: 'evaluate_routine_evolution',
+          description:
+              'Run stability-first ML routine evolution audit (strictly enforces 90..180 day tenure and multi-session plateau confirmation before suggesting swaps).',
+          parameters: {
+            'routineId': 'string (optional, defaults to active routine)',
+            'minTenureDays': 'int 90..180 (optional, default 105)',
+          },
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'plan_day_adjustments',
+          description:
+              'Run consistency-first 90-day ML readiness planner for a training day template (keeps sets/reps/weight steady unless clear progression or fatigue overload).',
+          parameters: {
+            'dayId': 'string (optional, defaults to first day of routine)',
+            'routineId': 'string (optional, defaults to active routine)',
+            'recentWindowDays': 'int 30..180 (optional, default 90)',
+          },
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'apply_routine_swap',
+          description:
+              'Swap one exercise in a saved routine day template with full audit log and revert support.',
+          parameters: {
+            'routineId': 'string (optional, defaults to active routine)',
+            'dayId': 'string (required)',
+            'fromExerciseId': 'string (required)',
+            'toExerciseId': 'string (required)',
+            'reason': 'string (optional)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              'Target exercise must exist in catalog, differ from source, and not duplicate an exercise already in the day',
+        ),
+        AgentToolSchema(
+          name: 'update_settings',
+          description:
+              'Update app settings (weight unit, theme mode, AI recommendations toggle, training phase) with full audit log and revert support.',
+          parameters: {
+            'weightUnit': 'kg | lb (optional)',
+            'themeMode': 'light | dark | system (optional)',
+            'aiRecommendationsEnabled': 'bool (optional)',
+            'trainingPhase': 'string (optional)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              'Strict enum validation for weightUnit and themeMode; sanitized trainingPhase',
+        ),
+        AgentToolSchema(
+          name: 'update_routine_exercise',
+          description:
+              'Modify sets, reps, or rest interval of an exercise in a saved routine day template with full audit log and revert support.',
+          parameters: {
+            'routineId': 'string (optional, defaults to active routine)',
+            'dayId': 'string (required)',
+            'exerciseId': 'string (required)',
+            'targetSets': 'int 1..10 (optional)',
+            'targetReps': 'int 1..50 (optional)',
+            'restSeconds': 'int 15..300 (optional)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              'targetSets 1..10, targetReps 1..50, restSeconds 15..300; at least one field must be provided',
+        ),
+        AgentToolSchema(
+          name: 'add_routine_exercise',
+          description:
+              'Add an exercise to a saved routine day template with full audit log and revert support.',
+          parameters: {
+            'routineId': 'string (optional, defaults to active routine)',
+            'dayId': 'string (required)',
+            'exerciseId': 'string (required)',
+            'targetSets': 'int 1..10 (optional, default 3)',
+            'targetReps': 'int 1..50 (optional, default 10)',
+            'restSeconds': 'int 15..300 (optional, default 90)',
+            'position': 'int (optional 0-based insert index)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              'Exercise must exist in catalog/custom and not already exist in the target day',
+        ),
+        AgentToolSchema(
+          name: 'remove_routine_exercise',
+          description:
+              'Remove an exercise from a saved routine day template with full audit log and revert support.',
+          parameters: {
+            'routineId': 'string (optional, defaults to active routine)',
+            'dayId': 'string (required)',
+            'exerciseId': 'string (required)',
+          },
+          mutatesState: true,
+          safetyBounds: 'Day must retain at least 1 exercise',
+        ),
+      ];
+
+  /// Executes an `idgaf://agent/...` deep link URI directly.
+  Future<AgentCommandResult> handleDeepLink(
+    String rawUri, {
+    String? actorOverride,
+  }) async {
+    try {
+      final parsed = AgentDeepLinkParser.parseUri(rawUri);
+      return await executeCommand(
+        parsed.command,
+        parsed.args,
+        actor: actorOverride ?? parsed.actor,
+      );
+    } on DeepLinkParseException catch (e) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'deep_link',
+        error: e.message,
+      );
+    }
+  }
+
+  /// Executes an Android Intent extras payload.
+  Future<AgentCommandResult> handleIntentPayload(
+    Map<dynamic, dynamic> payload,
+  ) async {
+    try {
+      final parsed = AgentDeepLinkParser.parseIntentPayload(payload);
+      return await executeCommand(
+        parsed.command,
+        parsed.args,
+        actor: parsed.actor,
+      );
+    } on DeepLinkParseException catch (e) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'android_intent',
+        error: e.message,
+      );
+    }
+  }
+
+  // Safe parameter extractors preventing uncaught TypeError/UnsupportedError.
+  ({String? value, String? error}) _optString(
+    Map<String, dynamic> args,
+    String key,
+  ) {
+    final raw = args[key];
+    if (raw == null) return (value: null, error: null);
+    if (raw is! String) {
+      return (value: null, error: 'Parameter "$key" must be a string.');
+    }
+    return (value: raw, error: null);
+  }
+
+  ({int? value, String? error}) _optInt(
+    Map<String, dynamic> args,
+    String key,
+  ) {
+    final raw = args[key];
+    if (raw == null) return (value: null, error: null);
+    if (raw is int) return (value: raw, error: null);
+    if (raw is double && raw.isFinite && raw == raw.truncateToDouble()) {
+      return (value: raw.toInt(), error: null);
+    }
+    return (value: null, error: 'Parameter "$key" must be an integer.');
+  }
+
+  ({double? value, String? error}) _optDouble(
+    Map<String, dynamic> args,
+    String key,
+  ) {
+    final raw = args[key];
+    if (raw == null) return (value: null, error: null);
+    if (raw is num && raw.isFinite) {
+      return (value: raw.toDouble(), error: null);
+    }
+    return (value: null, error: 'Parameter "$key" must be a finite number.');
+  }
+
+  /// Executes a structured agent command with strict type and safety checks.
+  Future<AgentCommandResult> executeCommand(
+    String command,
+    Map<String, dynamic> args, {
+    String actor = 'agent',
+  }) async {
+    for (final key in args.keys) {
+      if (AgentSafety.forbiddenKeys.contains(key)) {
+        return AgentCommandResult(
+          ok: false,
+          command: command,
+          error: 'Forbidden argument key "$key".',
+        );
+      }
+    }
+
+    final cleanActor = AgentSafety.sanitizeText(actor, fallback: 'agent');
+
+    switch (command) {
+      case 'get_schema':
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: {
+            'version': '1.0',
+            'deepLinkScheme': 'idgaf://agent/<command>',
+            'tools': getToolSchemas().map((t) => t.toJson()).toList(),
+          },
+        );
+
+      case 'get_state':
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: {
+            'activeRoutineId': _store.activeRoutineId,
+            'activeRoutineName': _store.activeRoutine.name,
+            'routines': _store.routines
+                .map(
+                  (r) => {
+                    'id': r.id,
+                    'name': r.name,
+                    'environment': r.environment.name,
+                    'dayCount': r.days.length,
+                  },
+                )
+                .toList(),
+            'aggressiveness': _store.aggressiveness.name,
+            'weightUnit': _store.weightUnit.name,
+            'themeMode': _store.themeMode.name,
+            'sessionCount': _store.sessions.length,
+            'hasActiveWorkout': _store.activeSession != null,
+            'activeWorkoutDay': _store.activeSession?.dayName,
+            'activeOverrides': _store.agentOverrides
+                .map((k, v) => MapEntry(k, v.toJson())),
+            'bodyMetricTrend': _store.bodyMetricTrend.toJson(),
+          },
+        );
+
+      case 'list_exercises':
+        final qRes = _optString(args, 'query');
+        final mRes = _optString(args, 'muscle');
+        final eRes = _optString(args, 'equipment');
+        final err = qRes.error ?? mRes.error ?? eRes.error;
+        if (err != null) {
+          return AgentCommandResult(ok: false, command: command, error: err);
+        }
+        final query = AgentSafety.sanitizeText(qRes.value);
+        final muscle = mRes.value != null && mRes.value!.isNotEmpty
+            ? MuscleGroup.values.firstWhereOrNull((m) => m.name == mRes.value)
+            : null;
+        final equipment = eRes.value != null && eRes.value!.isNotEmpty
+            ? EquipmentType.values.firstWhereOrNull((e) => e.name == eRes.value)
+            : null;
+        final matches = _store.searchExercises(
+          query: query,
+          muscle: muscle,
+          equipment: equipment,
+        );
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: {
+            'count': matches.length,
+            'exercises': matches
+                .map(
+                  (e) => {
+                    'id': e.id,
+                    'name': e.name,
+                    'primaryMuscle': e.primaryMuscle.name,
+                    'equipment': e.equipment.name,
+                    'isBodyweight': e.isBodyweight,
+                  },
+                )
+                .toList(),
+          },
+        );
+
+      case 'get_history':
+        final exRes = _optString(args, 'exerciseId');
+        final limRes = _optInt(args, 'limit');
+        if (exRes.error != null || limRes.error != null) {
+          return AgentCommandResult(
+            ok: false,
+            command: command,
+            error: exRes.error ?? limRes.error,
+          );
+        }
+        final exerciseId = exRes.value;
+        if (!AgentSafety.isValidId(exerciseId) ||
+            _store.exerciseById(exerciseId!) == null) {
+          return AgentCommandResult(
+            ok: false,
+            command: command,
+            error: 'Unknown exerciseId "$exerciseId".',
+          );
+        }
+        final limit = (limRes.value ?? 10).clamp(1, 50);
+        final history = _store.historyForExercise(exerciseId).take(limit);
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: {
+            'exerciseId': exerciseId,
+            'sessions': history.map((s) {
+              final log = s.exercises
+                  .firstWhere((e) => e.exerciseId == exerciseId);
+              return {
+                'sessionId': s.id,
+                'routineId': s.routineId,
+                'dayName': s.dayName,
+                'startedAt': s.startedAt.toIso8601String(),
+                'sets': log.sets.map((st) => st.toJson()).toList(),
+              };
+            }).toList(),
+          },
+        );
+
+      case 'get_body_metrics':
+        final limRes = _optInt(args, 'limit');
+        if (limRes.error != null) {
+          return AgentCommandResult(
+            ok: false,
+            command: command,
+            error: limRes.error,
+          );
+        }
+        final limit = (limRes.value ?? 20).clamp(1, 100);
+        final entries = _store.bodyMetrics.reversed.take(limit).toList();
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: {
+            'trend': _store.bodyMetricTrend.toJson(),
+            'entries': entries.map((e) => e.toJson()).toList(),
+          },
+        );
+
+      case 'get_prediction':
+        final exRes = _optString(args, 'exerciseId');
+        final repRes = _optInt(args, 'desiredReps');
+        if (exRes.error != null || repRes.error != null) {
+          return AgentCommandResult(
+            ok: false,
+            command: command,
+            error: exRes.error ?? repRes.error,
+          );
+        }
+        final exerciseId = exRes.value;
+        if (!AgentSafety.isValidId(exerciseId) ||
+            _store.exerciseById(exerciseId!) == null) {
+          return AgentCommandResult(
+            ok: false,
+            command: command,
+            error: 'Unknown exerciseId "$exerciseId".',
+          );
+        }
+        final desiredReps = repRes.value;
+        if (desiredReps != null &&
+            (desiredReps < AgentSafety.minReps ||
+                desiredReps > AgentSafety.maxReps)) {
+          return AgentCommandResult(
+            ok: false,
+            command: command,
+            error: 'desiredReps must be between 1 and 50.',
+          );
+        }
+        final pred = _store.predictForExercise(
+          exerciseId,
+          desiredReps: desiredReps,
+        );
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: pred.toJson(),
+        );
+
+      case 'preview_rep_adjustment':
+        final exRes = _optString(args, 'exerciseId');
+        final fromRes = _optInt(args, 'fromReps');
+        final toRes = _optInt(args, 'toReps');
+        final wtRes = _optDouble(args, 'currentWeightKg');
+        final err = exRes.error ?? fromRes.error ?? toRes.error ?? wtRes.error;
+        if (err != null) {
+          return AgentCommandResult(ok: false, command: command, error: err);
+        }
+        final exerciseId = exRes.value;
+        final fromReps = fromRes.value;
+        final toReps = toRes.value;
+        final currentWeight = wtRes.value;
+        if (!AgentSafety.isValidId(exerciseId) ||
+            _store.exerciseById(exerciseId!) == null) {
+          return AgentCommandResult(
+            ok: false,
+            command: command,
+            error: 'Unknown exerciseId "$exerciseId".',
+          );
+        }
+        if (fromReps == null ||
+            toReps == null ||
+            fromReps < 1 ||
+            fromReps > 50 ||
+            toReps < 1 ||
+            toReps > 50) {
+          return AgentCommandResult(
+            ok: false,
+            command: command,
+            error: 'fromReps and toReps must be integers between 1 and 50.',
+          );
+        }
+        if (currentWeight != null &&
+            (currentWeight < 0 || currentWeight > AgentSafety.maxWeightKg)) {
+          return AgentCommandResult(
+            ok: false,
+            command: command,
+            error:
+                'currentWeightKg must be between 0 and ${AgentSafety.maxWeightKg}.',
+          );
+        }
+        final preview = _store.previewRepChange(
+          exerciseId: exerciseId,
+          fromReps: fromReps,
+          toReps: toReps,
+          currentWeightKg: currentWeight,
+        );
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: preview.toJson(),
+        );
+
+      case 'propose_adjustment':
+        return _handleAdjustment(
+          args,
+          actor: cleanActor,
+          applyImmediately: false,
+        );
+
+      case 'apply_adjustment':
+        return _handleAdjustment(
+          args,
+          actor: cleanActor,
+          applyImmediately: true,
+        );
+
+      case 'approve_proposal':
+        return _handleApproveProposal(args);
+
+      case 'reject_proposal':
+        return _handleRejectProposal(args);
+
+      case 'revert_audit_entry':
+        return _handleRevertAuditEntry(args);
+
+      case 'switch_routine':
+        return _handleSwitchRoutine(args, actor: cleanActor);
+
+      case 'set_aggressiveness':
+        return _handleSetAggressiveness(args, actor: cleanActor);
+
+      case 'get_audit_log':
+        final limRes = _optInt(args, 'limit');
+        if (limRes.error != null) {
+          return AgentCommandResult(
+            ok: false,
+            command: command,
+            error: limRes.error,
+          );
+        }
+        final limit = (limRes.value ?? 25).clamp(1, 100);
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: {
+            'entries': _store.agentAuditLog
+                .take(limit)
+                .map((e) => e.toJson())
+                .toList(),
+          },
+        );
+
+      case 'get_profile':
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: _store.userProfile.toJson(),
+        );
+
+      case 'get_physique_targets':
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: _store.physiqueTargets.toJson(),
+        );
+
+      case 'update_profile':
+        return _handleUpdateProfile(args, actor: cleanActor);
+
+      case 'import_qr_measurement':
+        return _handleImportQrMeasurement(args, actor: cleanActor);
+
+      case 'evaluate_routine_evolution':
+        return _handleEvaluateRoutineEvolution(args);
+
+      case 'plan_day_adjustments':
+        return _handlePlanDayAdjustments(args);
+
+      case 'apply_routine_swap':
+        return _handleApplyRoutineSwap(args, actor: cleanActor);
+
+      case 'update_settings':
+        return _handleUpdateSettings(args, actor: cleanActor);
+
+      case 'update_routine_exercise':
+        return _handleUpdateRoutineExercise(args, actor: cleanActor);
+
+      case 'add_routine_exercise':
+        return _handleAddRoutineExercise(args, actor: cleanActor);
+
+      case 'remove_routine_exercise':
+        return _handleRemoveRoutineExercise(args, actor: cleanActor);
+
+      default:
+        return AgentCommandResult(
+          ok: false,
+          command: command,
+          error: 'Unknown command "$command".',
+        );
+    }
+  }
+
+  /// Snaps [weightKg] to equipment increments while strictly keeping it inside
+  /// the safety-clamped range `[minAllowed, maxAllowed]` and `<= maxWeightKg`.
+  double _snapWithinSafetyBounds({
+    required double weightKg,
+    required Exercise exercise,
+    required double baselineWeightKg,
+  }) {
+    if (exercise.isBodyweight || weightKg <= 0) return 0.0;
+    final snapped = _store.engine.snapWeightKg(weightKg, exercise);
+    if (baselineWeightKg <= 0) {
+      return snapped.clamp(0.0, AgentSafety.maxWeightKg);
+    }
+    final maxDelta = math.max(
+      baselineWeightKg * AgentSafety.maxRelativeStepChange,
+      AgentSafety.minAbsoluteStepAllowanceKg,
+    );
+    final minAllowed = math.max(0.0, baselineWeightKg - maxDelta);
+    final maxAllowed =
+        math.min(AgentSafety.maxWeightKg, baselineWeightKg + maxDelta);
+    if (snapped <= maxAllowed && snapped >= minAllowed) return snapped;
+
+    final inc = exercise.weightIncrementKg;
+    if (inc <= 0) return snapped.clamp(minAllowed, maxAllowed);
+    if (snapped > maxAllowed) {
+      final floored = (maxAllowed / inc).floor() * inc;
+      return double.parse(floored.clamp(0.0, AgentSafety.maxWeightKg).toStringAsFixed(2));
+    } else {
+      final ceiled = (minAllowed / inc).ceil() * inc;
+      return double.parse(ceiled.clamp(0.0, AgentSafety.maxWeightKg).toStringAsFixed(2));
+    }
+  }
+
+  Future<AgentCommandResult> _handleAdjustment(
+    Map<String, dynamic> args, {
+    required String actor,
+    required bool applyImmediately,
+  }) async {
+    final command =
+        applyImmediately ? 'apply_adjustment' : 'propose_adjustment';
+
+    final exRes = _optString(args, 'exerciseId');
+    final wtRes = _optDouble(args, 'weightKg');
+    final repRes = _optInt(args, 'reps');
+    final reasonRes = _optString(args, 'reason');
+    final expRes = _optInt(args, 'expiresAfterSessions');
+    final err = exRes.error ??
+        wtRes.error ??
+        repRes.error ??
+        reasonRes.error ??
+        expRes.error;
+    if (err != null) {
+      return AgentCommandResult(ok: false, command: command, error: err);
+    }
+
+    final exerciseId = exRes.value;
+    final exercise = AgentSafety.isValidId(exerciseId)
+        ? _store.exerciseById(exerciseId!)
+        : null;
+    if (exercise == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: command,
+        error: 'Unknown exerciseId "$exerciseId".',
+      );
+    }
+
+    final rawWeight = wtRes.value;
+    final rawReps = repRes.value;
+    if (rawWeight == null || rawReps == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: command,
+        error: 'weightKg and reps are required.',
+      );
+    }
+
+    // Always anchor safety validation to the true ML baseline (activeOverride: null)
+    // so repeated apply_adjustment calls can NEVER ratchet past ±25%.
+    final baselinePred = _store.predictBaselineForExercise(
+      exercise.id,
+      desiredReps: rawReps.clamp(1, 50),
+    );
+    final safety = AgentSafety.validateAdjustment(
+      proposedWeightKg: rawWeight,
+      proposedReps: rawReps,
+      baselineWeightKg: baselinePred.recommendedWeightKg,
+      isBodyweight: exercise.isBodyweight,
+    );
+
+    if (!safety.allowed) {
+      return AgentCommandResult(
+        ok: false,
+        command: command,
+        error: safety.rejectionReason ?? 'Adjustment rejected by safety bounds.',
+      );
+    }
+
+    final snappedWeight = _snapWithinSafetyBounds(
+      weightKg: safety.safeWeightKg,
+      exercise: exercise,
+      baselineWeightKg: baselinePred.recommendedWeightKg,
+    );
+    final reason = AgentSafety.sanitizeText(
+      reasonRes.value,
+      fallback: 'Agent recommendation adjustment',
+    );
+    final expires = (expRes.value ?? 1).clamp(1, 10);
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final previousOverride = _store.agentOverrides[exercise.id];
+    final auditEntry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: command,
+      summary:
+          '${applyImmediately ? "Applied" : "Proposed"} ${exercise.name}: ${snappedWeight.toStringAsFixed(1)} kg × ${safety.safeReps} ($reason)',
+      payload: {
+        'exerciseId': exercise.id,
+        'weightKg': snappedWeight,
+        'reps': safety.safeReps,
+        'reason': reason,
+        'expiresAfterSessions': expires,
+      },
+      previousState: {
+        'exerciseId': exercise.id,
+        'previousOverride': previousOverride?.toJson(),
+      },
+      status: applyImmediately
+          ? AgentAuditStatus.applied
+          : AgentAuditStatus.proposed,
+      safetyNotes: safety.notes,
+    );
+
+    if (applyImmediately) {
+      final override = AgentRecommendationOverride(
+        exerciseId: exercise.id,
+        weightKg: snappedWeight,
+        reps: safety.safeReps,
+        reason: reason,
+        appliedAt: auditEntry.timestamp,
+        auditId: auditId,
+        expiresAfterSessions: expires,
+      );
+      await _store.recordAgentOverride(
+        override: override,
+        auditEntry: auditEntry,
+      );
+    } else {
+      await _store.appendAuditEntry(auditEntry);
+    }
+
+    return AgentCommandResult(
+      ok: true,
+      command: command,
+      auditId: auditId,
+      safetyClamped: safety.clamped,
+      data: {
+        'auditEntry': auditEntry.toJson(),
+        'weightKg': snappedWeight,
+        'reps': safety.safeReps,
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleApproveProposal(
+    Map<String, dynamic> args,
+  ) async {
+    final idRes = _optString(args, 'auditId');
+    if (idRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'approve_proposal',
+        error: idRes.error,
+      );
+    }
+    final auditId = idRes.value;
+    final entry =
+        _store.agentAuditLog.firstWhereOrNull((e) => e.id == auditId);
+    if (entry == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'approve_proposal',
+        error: 'Audit entry "$auditId" not found.',
+      );
+    }
+    if (entry.status != AgentAuditStatus.proposed) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'approve_proposal',
+        error: 'Audit entry "$auditId" is already ${entry.status.name}.',
+      );
+    }
+
+    final exerciseId = entry.payload['exerciseId'];
+    final rawWeight = entry.payload['weightKg'];
+    final rawReps = entry.payload['reps'];
+    if (exerciseId is! String ||
+        !AgentSafety.isValidId(exerciseId) ||
+        rawWeight is! num ||
+        rawReps is! int) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'approve_proposal',
+        error: 'Proposal payload is malformed or incomplete.',
+      );
+    }
+
+    final exercise = _store.exerciseById(exerciseId);
+    if (exercise == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'approve_proposal',
+        error: 'Exercise "$exerciseId" no longer exists.',
+      );
+    }
+
+    // Re-validate safety bounds against current ML baseline before applying.
+    final baselinePred = _store.predictBaselineForExercise(
+      exercise.id,
+      desiredReps: rawReps.clamp(1, 50),
+    );
+    final safety = AgentSafety.validateAdjustment(
+      proposedWeightKg: rawWeight.toDouble(),
+      proposedReps: rawReps,
+      baselineWeightKg: baselinePred.recommendedWeightKg,
+      isBodyweight: exercise.isBodyweight,
+    );
+    if (!safety.allowed) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'approve_proposal',
+        error: safety.rejectionReason ??
+            'Proposal rejected by safety bounds on approval.',
+      );
+    }
+
+    final snappedWeight = _snapWithinSafetyBounds(
+      weightKg: safety.safeWeightKg,
+      exercise: exercise,
+      baselineWeightKg: baselinePred.recommendedWeightKg,
+    );
+    final rawReason = entry.payload['reason'];
+    final reason = AgentSafety.sanitizeText(
+      rawReason is String ? rawReason : null,
+      fallback: 'Approved proposal',
+    );
+    final rawExpires = entry.payload['expiresAfterSessions'];
+    final expires = (rawExpires is int ? rawExpires : 1).clamp(1, 10);
+
+    // Snapshot previousOverride at approval time so revert restores accurately.
+    final previousAtApproval = _store.agentOverrides[exercise.id];
+    final updated = entry.copyWith(
+      status: AgentAuditStatus.applied,
+      safetyNotes: safety.notes ?? entry.safetyNotes,
+      previousState: {
+        'exerciseId': exercise.id,
+        'previousOverride': previousAtApproval?.toJson(),
+      },
+    );
+
+    final override = AgentRecommendationOverride(
+      exerciseId: exercise.id,
+      weightKg: snappedWeight,
+      reps: safety.safeReps,
+      reason: reason,
+      appliedAt: DateTime.now(),
+      auditId: entry.id,
+      expiresAfterSessions: expires,
+    );
+
+    await _store.applyApprovedOverride(
+      override: override,
+      updatedAuditEntry: updated,
+    );
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'approve_proposal',
+      auditId: entry.id,
+      safetyClamped: safety.clamped,
+      data: {
+        'auditEntry': updated.toJson(),
+        'weightKg': snappedWeight,
+        'reps': safety.safeReps,
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleRejectProposal(
+    Map<String, dynamic> args,
+  ) async {
+    final idRes = _optString(args, 'auditId');
+    if (idRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'reject_proposal',
+        error: idRes.error,
+      );
+    }
+    final auditId = idRes.value;
+    final entry =
+        _store.agentAuditLog.firstWhereOrNull((e) => e.id == auditId);
+    if (entry == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'reject_proposal',
+        error: 'Audit entry "$auditId" not found.',
+      );
+    }
+    if (entry.status != AgentAuditStatus.proposed) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'reject_proposal',
+        error:
+            'Only pending proposals can be rejected (status: ${entry.status.name}).',
+      );
+    }
+
+    final rejected = entry.copyWith(status: AgentAuditStatus.rejected);
+    await _store.updateAuditEntry(rejected);
+    return AgentCommandResult(
+      ok: true,
+      command: 'reject_proposal',
+      auditId: entry.id,
+      data: {'auditEntry': rejected.toJson()},
+    );
+  }
+
+  Future<AgentCommandResult> _handleRevertAuditEntry(
+    Map<String, dynamic> args,
+  ) async {
+    final idRes = _optString(args, 'auditId');
+    if (idRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'revert_audit_entry',
+        error: idRes.error,
+      );
+    }
+    final auditId = idRes.value;
+    final entry =
+        _store.agentAuditLog.firstWhereOrNull((e) => e.id == auditId);
+    if (entry == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'revert_audit_entry',
+        error: 'Audit entry "$auditId" not found.',
+      );
+    }
+    if (entry.status != AgentAuditStatus.applied) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'revert_audit_entry',
+        error:
+            'Only applied audit entries can be reverted (status: ${entry.status.name}).',
+      );
+    }
+
+    final prev = entry.previousState;
+    if (entry.action == 'apply_adjustment' ||
+        entry.action == 'propose_adjustment') {
+      final rawExId = prev?['exerciseId'] ?? entry.payload['exerciseId'];
+      if (rawExId is String && AgentSafety.isValidId(rawExId)) {
+        final prevOverrideJson = prev?['previousOverride'];
+        AgentRecommendationOverride? safeOverride;
+        if (prevOverrideJson is Map<String, dynamic>) {
+          final parsed = AgentRecommendationOverride.fromJson(prevOverrideJson);
+          final exercise = _store.exerciseById(rawExId);
+          if (!AgentSafety.isValidId(parsed.exerciseId) ||
+              parsed.exerciseId != rawExId ||
+              exercise == null) {
+            return AgentCommandResult(
+              ok: false,
+              command: 'revert_audit_entry',
+              error:
+                  'Audit entry "$auditId" contains an invalid previousOverride.',
+            );
+          }
+          final rawW = (prevOverrideJson['weightKg'] as num?)?.toDouble() ??
+              parsed.weightKg;
+          final rawR =
+              (prevOverrideJson['reps'] as num?)?.toInt() ?? parsed.reps;
+          final baseline = _store.predictBaselineForExercise(
+            rawExId,
+            desiredReps: parsed.reps,
+          );
+          final check = AgentSafety.validateAdjustment(
+            proposedWeightKg: rawW,
+            proposedReps: rawR,
+            baselineWeightKg: baseline.recommendedWeightKg,
+            isBodyweight: exercise.isBodyweight,
+          );
+          if (!check.allowed) {
+            return AgentCommandResult(
+              ok: false,
+              command: 'revert_audit_entry',
+              error: check.rejectionReason ??
+                  'Audit entry "$auditId" previousOverride failed safety validation.',
+            );
+          }
+          safeOverride = AgentRecommendationOverride(
+            exerciseId: parsed.exerciseId,
+            weightKg: check.safeWeightKg,
+            reps: check.safeReps,
+            reason: AgentSafety.sanitizeText(
+              parsed.reason,
+              fallback: 'Agent adjustment',
+            ),
+            appliedAt: parsed.appliedAt,
+            auditId: parsed.auditId,
+            expiresAfterSessions: parsed.expiresAfterSessions,
+          );
+        }
+        await _store.restoreAgentOverride(rawExId, safeOverride);
+      }
+    } else if (entry.action == 'switch_routine') {
+      final prevRoutineId = prev?['activeRoutineId'];
+      if (prevRoutineId is String && prevRoutineId.isNotEmpty) {
+        await _store.switchRoutine(prevRoutineId);
+      }
+    } else if (entry.action == 'set_aggressiveness') {
+      final prevAgg = prev?['aggressiveness'];
+      if (prevAgg is String && prevAgg.isNotEmpty) {
+        await _store.setAggressiveness(
+          ProgressionAggressiveness.fromName(prevAgg),
+        );
+      }
+    } else if (entry.action == 'update_profile') {
+      final prevProfile = prev?['userProfile'];
+      if (prevProfile is Map<String, dynamic>) {
+        await _store.updateUserProfile(UserProfile.fromJson(prevProfile));
+      }
+    } else if (entry.action == 'import_qr_measurement') {
+      final entryId = entry.payload['id'];
+      if (entryId is String && entryId.isNotEmpty) {
+        await _store.deleteBodyMetric(entryId);
+      }
+    } else if (entry.action == 'apply_routine_swap') {
+      final routineId = prev?['routineId'] ?? entry.payload['routineId'];
+      final dayId = prev?['dayId'] ?? entry.payload['dayId'];
+      final origFrom =
+          prev?['fromExerciseId'] ?? entry.payload['fromExerciseId'];
+      final swappedTo = prev?['toExerciseId'] ?? entry.payload['toExerciseId'];
+      if (routineId is! String ||
+          dayId is! String ||
+          origFrom is! String ||
+          swappedTo is! String ||
+          !AgentSafety.isValidId(routineId) ||
+          !AgentSafety.isValidId(dayId) ||
+          !AgentSafety.isValidId(origFrom) ||
+          !AgentSafety.isValidId(swappedTo)) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Audit entry "$auditId" has malformed routine swap metadata.',
+        );
+      }
+      final revertedSwap = await _store.applyRoutineExerciseSwap(
+        routineId: routineId,
+        dayId: dayId,
+        fromExerciseId: swappedTo,
+        toExerciseId: origFrom,
+      );
+      if (!revertedSwap) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Could not revert routine swap "$auditId" (routine day or exercise changed).',
+        );
+      }
+    } else if (entry.action == 'update_settings') {
+      final prevUnit = prev?['weightUnit'];
+      if (prevUnit is String) {
+        await _store.setWeightUnit(WeightUnit.fromName(prevUnit));
+      }
+      final prevTheme = prev?['themeMode'];
+      if (prevTheme is String) {
+        await _store.setThemeMode(AppThemeMode.fromName(prevTheme));
+      }
+      final prevAi = prev?['aiRecommendationsEnabled'];
+      if (prevAi is bool) {
+        await _store.setAiRecommendationsEnabled(prevAi);
+      }
+      final prevPhase = prev?['trainingPhase'];
+      if (prevPhase is String && prevPhase.isNotEmpty) {
+        await _store.setTrainingPhase(prevPhase);
+      }
+    } else if (entry.action == 'update_routine_exercise' ||
+        entry.action == 'add_routine_exercise' ||
+        entry.action == 'remove_routine_exercise') {
+      final routineId = prev?['routineId'];
+      final prevDayRaw = prev?['day'];
+      if (routineId is! String ||
+          !AgentSafety.isValidId(routineId) ||
+          prevDayRaw is! Map<String, dynamic>) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Audit entry "$auditId" has malformed routine day snapshot.',
+        );
+      }
+      final restored = await _store.updateTrainingDayInRoutine(
+        routineId,
+        TrainingDayTemplate.fromJson(prevDayRaw),
+      );
+      if (!restored) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Could not revert routine change "$auditId" (routine or day no longer exists).',
+        );
+      }
+    }
+
+    final reverted = entry.copyWith(status: AgentAuditStatus.reverted);
+    await _store.updateAuditEntry(reverted);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'revert_audit_entry',
+      auditId: entry.id,
+      data: {'auditEntry': reverted.toJson()},
+    );
+  }
+
+  Future<AgentCommandResult> _handleSwitchRoutine(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final idRes = _optString(args, 'routineId');
+    if (idRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'switch_routine',
+        error: idRes.error,
+      );
+    }
+    final routineId = idRes.value;
+    if (!AgentSafety.isValidId(routineId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'switch_routine',
+        error: 'Invalid routineId "$routineId".',
+      );
+    }
+    final target = _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (target == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'switch_routine',
+        error: 'Routine "$routineId" not found.',
+      );
+    }
+
+    final previousRoutineId = _store.activeRoutineId;
+    await _store.switchRoutine(routineId!);
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'switch_routine',
+      summary: 'Switched routine to ${target.name}',
+      payload: {'routineId': routineId},
+      previousState: {'activeRoutineId': previousRoutineId},
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'switch_routine',
+      auditId: auditId,
+      data: {
+        'activeRoutineId': target.id,
+        'activeRoutineName': target.name,
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleSetAggressiveness(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final aggRes = _optString(args, 'aggressiveness');
+    if (aggRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'set_aggressiveness',
+        error: aggRes.error,
+      );
+    }
+    final raw = aggRes.value;
+    final parsed = ProgressionAggressiveness.values
+        .firstWhereOrNull((v) => v.name == raw);
+    if (parsed == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'set_aggressiveness',
+        error:
+            'Invalid aggressiveness "$raw". Use conservative, balanced, or aggressive.',
+      );
+    }
+
+    final previous = _store.aggressiveness;
+    await _store.setAggressiveness(parsed);
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'set_aggressiveness',
+      summary: 'Set ML progression aggressiveness to ${parsed.label}',
+      payload: {'aggressiveness': parsed.name},
+      previousState: {'aggressiveness': previous.name},
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'set_aggressiveness',
+      auditId: auditId,
+      data: {'aggressiveness': parsed.name},
+    );
+  }
+
+  Future<AgentCommandResult> _handleUpdateProfile(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final ageRes = _optInt(args, 'age');
+    final sexRes = _optString(args, 'sex');
+    final ethRes = _optString(args, 'ethnicity');
+    final heightRes = _optDouble(args, 'heightCm');
+    final presetRes = _optString(args, 'goalPreset');
+    final customWRes = _optDouble(args, 'customTargetWeightKg');
+    final customBfRes = _optDouble(args, 'customTargetBodyFatPercent');
+    final customSmmRes = _optDouble(args, 'customTargetSmmKg');
+    final err = ageRes.error ??
+        sexRes.error ??
+        ethRes.error ??
+        heightRes.error ??
+        presetRes.error ??
+        customWRes.error ??
+        customBfRes.error ??
+        customSmmRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'update_profile',
+        error: err,
+      );
+    }
+
+    BiologicalSex? sex;
+    if (sexRes.value != null) {
+      sex = BiologicalSex.values.firstWhereOrNull((s) => s.name == sexRes.value);
+      if (sex == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'update_profile',
+          error: 'Invalid sex "${sexRes.value}". Use male or female.',
+        );
+      }
+    }
+
+    EthnicGroup? ethnicity;
+    if (ethRes.value != null) {
+      ethnicity =
+          EthnicGroup.values.firstWhereOrNull((e) => e.name == ethRes.value);
+      if (ethnicity == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'update_profile',
+          error: 'Invalid ethnicity "${ethRes.value}".',
+        );
+      }
+    }
+
+    PhysiqueGoalPreset? preset;
+    if (presetRes.value != null) {
+      preset = PhysiqueGoalPreset.values
+          .firstWhereOrNull((p) => p.name == presetRes.value);
+      if (preset == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'update_profile',
+          error: 'Invalid goalPreset "${presetRes.value}".',
+        );
+      }
+    }
+
+    final previous = _store.userProfile;
+    final next = previous.copyWith(
+      age: ageRes.value,
+      sex: sex,
+      ethnicity: ethnicity,
+      heightCm: heightRes.value,
+      goalPreset: preset,
+      customTargetWeightKg: customWRes.value,
+      customTargetBodyFatPercent: customBfRes.value,
+      customTargetSmmKg: customSmmRes.value,
+    );
+    final targets = await _store.updateUserProfile(next);
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    await _store.appendAuditEntry(
+      AgentAuditEntry(
+        id: auditId,
+        timestamp: DateTime.now(),
+        actor: actor,
+        action: 'update_profile',
+        summary: 'Updated profile: ${targets.headlineSummary}',
+        payload: next.toJson(),
+        previousState: {'userProfile': previous.toJson()},
+        status: AgentAuditStatus.applied,
+      ),
+    );
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'update_profile',
+      auditId: auditId,
+      data: targets.toJson(),
+    );
+  }
+
+  Future<AgentCommandResult> _handleImportQrMeasurement(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final qrRes = _optString(args, 'rawQr');
+    if (qrRes.error != null || qrRes.value == null || qrRes.value!.isEmpty) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'import_qr_measurement',
+        error: qrRes.error ?? 'rawQr string is required.',
+      );
+    }
+
+    final rawDryRun = args['dryRun'];
+    if (rawDryRun != null && rawDryRun is! bool) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'import_qr_measurement',
+        error: 'Parameter "dryRun" must be a boolean.',
+      );
+    }
+    final dryRun = rawDryRun == true;
+
+    if (dryRun) {
+      final parsed = _store.parseQrMeasurement(qrRes.value!);
+      return AgentCommandResult(
+        ok: parsed.ok,
+        command: 'import_qr_measurement',
+        data: parsed.toJson(),
+        error: parsed.error,
+      );
+    }
+
+    final res = await _store.logMeasurementFromQr(qrRes.value!);
+    if (!res.parseResult.ok) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'import_qr_measurement',
+        error: res.parseResult.error ?? 'Failed to parse QR measurement.',
+      );
+    }
+
+    if (res.entry == null) {
+      return AgentCommandResult(
+        ok: true,
+        command: 'import_qr_measurement',
+        data: {
+          'parsed': res.parseResult.toJson(),
+          'logged': false,
+        },
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    await _store.appendAuditEntry(
+      AgentAuditEntry(
+        id: auditId,
+        timestamp: DateTime.now(),
+        actor: actor,
+        action: 'import_qr_measurement',
+        summary:
+            'Logged ${res.entry!.weightKg} kg from ${res.parseResult.displayDevice} QR',
+        payload: res.entry!.toJson(),
+        status: AgentAuditStatus.applied,
+      ),
+    );
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'import_qr_measurement',
+      auditId: auditId,
+      data: {
+        'parsed': res.parseResult.toJson(),
+        'entry': res.entry!.toJson(),
+        'logged': true,
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleEvaluateRoutineEvolution(
+    Map<String, dynamic> args,
+  ) async {
+    final routineIdRes = _optString(args, 'routineId');
+    final tenureRes = _optInt(args, 'minTenureDays');
+    final err = routineIdRes.error ?? tenureRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'evaluate_routine_evolution',
+        error: err,
+      );
+    }
+
+    final minTenureDays = tenureRes.value ?? 105;
+    if (minTenureDays < 90 || minTenureDays > 180) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'evaluate_routine_evolution',
+        error: 'minTenureDays must be between 90 and 180.',
+      );
+    }
+
+    Routine targetRoutine = _store.activeRoutine;
+    final requestedRoutineId = routineIdRes.value;
+    if (requestedRoutineId != null && requestedRoutineId.isNotEmpty) {
+      if (!AgentSafety.isValidId(requestedRoutineId)) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'evaluate_routine_evolution',
+          error: 'Invalid routineId "$requestedRoutineId".',
+        );
+      }
+      final found =
+          _store.routines.firstWhereOrNull((r) => r.id == requestedRoutineId);
+      if (found == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'evaluate_routine_evolution',
+          error: 'Routine "$requestedRoutineId" not found.',
+        );
+      }
+      targetRoutine = found;
+    }
+
+    final report = _store.evaluateRoutineEvolution(
+      targetRoutine,
+      minTenureDays: minTenureDays,
+    );
+    return AgentCommandResult(
+      ok: true,
+      command: 'evaluate_routine_evolution',
+      data: report.toJson(),
+    );
+  }
+
+  Future<AgentCommandResult> _handlePlanDayAdjustments(
+    Map<String, dynamic> args,
+  ) async {
+    final routineIdRes = _optString(args, 'routineId');
+    final dayIdRes = _optString(args, 'dayId');
+    final windowRes = _optInt(args, 'recentWindowDays');
+    final err = routineIdRes.error ?? dayIdRes.error ?? windowRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'plan_day_adjustments',
+        error: err,
+      );
+    }
+
+    final recentWindowDays = windowRes.value ?? 90;
+    if (recentWindowDays < 30 || recentWindowDays > 180) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'plan_day_adjustments',
+        error: 'recentWindowDays must be between 30 and 180.',
+      );
+    }
+
+    Routine targetRoutine = _store.activeRoutine;
+    final requestedRoutineId = routineIdRes.value;
+    if (requestedRoutineId != null && requestedRoutineId.isNotEmpty) {
+      if (!AgentSafety.isValidId(requestedRoutineId)) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'plan_day_adjustments',
+          error: 'Invalid routineId "$requestedRoutineId".',
+        );
+      }
+      final found =
+          _store.routines.firstWhereOrNull((r) => r.id == requestedRoutineId);
+      if (found == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'plan_day_adjustments',
+          error: 'Routine "$requestedRoutineId" not found.',
+        );
+      }
+      targetRoutine = found;
+    }
+
+    TrainingDayTemplate? targetDay;
+    final requestedDayId = dayIdRes.value;
+    if (requestedDayId != null && requestedDayId.isNotEmpty) {
+      if (!AgentSafety.isValidId(requestedDayId)) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'plan_day_adjustments',
+          error: 'Invalid dayId "$requestedDayId".',
+        );
+      }
+      targetDay =
+          targetRoutine.days.firstWhereOrNull((d) => d.id == requestedDayId);
+      if (targetDay == null && requestedRoutineId == null) {
+        for (final r in _store.routines) {
+          final match = r.days.firstWhereOrNull((d) => d.id == requestedDayId);
+          if (match != null) {
+            targetDay = match;
+            break;
+          }
+        }
+      }
+      if (targetDay == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'plan_day_adjustments',
+          error: 'Training day "$requestedDayId" not found.',
+        );
+      }
+    } else {
+      targetDay = targetRoutine.days.firstOrNull;
+      if (targetDay == null) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'plan_day_adjustments',
+          error: 'Target routine has no training days.',
+        );
+      }
+    }
+
+    final plan = _store.planDayAdjustments(
+      targetDay,
+      recentWindowDays: recentWindowDays,
+    );
+    return AgentCommandResult(
+      ok: true,
+      command: 'plan_day_adjustments',
+      data: plan.toJson(),
+    );
+  }
+
+  Future<AgentCommandResult> _handleApplyRoutineSwap(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final routineIdRes = _optString(args, 'routineId');
+    final dayIdRes = _optString(args, 'dayId');
+    final fromRes = _optString(args, 'fromExerciseId');
+    final toRes = _optString(args, 'toExerciseId');
+    final reasonRes = _optString(args, 'reason');
+    final err = routineIdRes.error ??
+        dayIdRes.error ??
+        fromRes.error ??
+        toRes.error ??
+        reasonRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error: err,
+      );
+    }
+
+    final routineId =
+        (routineIdRes.value != null && routineIdRes.value!.isNotEmpty)
+            ? routineIdRes.value!
+            : _store.activeRoutineId;
+    final dayId = dayIdRes.value;
+    final fromExerciseId = fromRes.value;
+    final toExerciseId = toRes.value;
+
+    if (!AgentSafety.isValidId(routineId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error: 'Invalid routineId "$routineId".',
+      );
+    }
+    if (!AgentSafety.isValidId(dayId) ||
+        !AgentSafety.isValidId(fromExerciseId) ||
+        !AgentSafety.isValidId(toExerciseId)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error: 'dayId, fromExerciseId, and toExerciseId must be valid IDs.',
+      );
+    }
+    if (fromExerciseId == toExerciseId) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error: 'fromExerciseId and toExerciseId must differ.',
+      );
+    }
+
+    final routine =
+        _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (routine == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error: 'Routine "$routineId" not found.',
+      );
+    }
+    final day = routine.days.firstWhereOrNull((d) => d.id == dayId);
+    if (day == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error: 'Training day "$dayId" not found in routine "$routineId".',
+      );
+    }
+    final fromEx = _store.exerciseById(fromExerciseId!);
+    final toEx = _store.exerciseById(toExerciseId!);
+    if (fromEx == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error: 'Unknown fromExerciseId "$fromExerciseId".',
+      );
+    }
+    if (toEx == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error: 'Unknown toExerciseId "$toExerciseId".',
+      );
+    }
+    if (!day.exercises.any((e) => e.exerciseId == fromExerciseId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error:
+            'Exercise "$fromExerciseId" is not scheduled in day "${day.id}".',
+      );
+    }
+    if (day.exercises.any((e) => e.exerciseId == toExerciseId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error:
+            'Exercise "$toExerciseId" is already scheduled in day "${day.id}".',
+      );
+    }
+
+    final swapped = await _store.applyRoutineExerciseSwap(
+      routineId: routine.id,
+      dayId: day.id,
+      fromExerciseId: fromExerciseId,
+      toExerciseId: toExerciseId,
+    );
+    if (!swapped) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'apply_routine_swap',
+        error: 'Failed to apply routine exercise swap.',
+      );
+    }
+
+    final reason = AgentSafety.sanitizeText(
+      reasonRes.value,
+      fallback: 'Long-term plateau rotation',
+    );
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'apply_routine_swap',
+      summary:
+          'Swapped ${fromEx.name} → ${toEx.name} in ${routine.name} (${day.name}): $reason',
+      payload: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'fromExerciseId': fromExerciseId,
+        'toExerciseId': toExerciseId,
+        'reason': reason,
+      },
+      previousState: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'fromExerciseId': fromExerciseId,
+        'toExerciseId': toExerciseId,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'apply_routine_swap',
+      auditId: auditId,
+      data: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'fromExerciseId': fromExerciseId,
+        'toExerciseId': toExerciseId,
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleUpdateSettings(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final unitRes = _optString(args, 'weightUnit');
+    final themeRes = _optString(args, 'themeMode');
+    final phaseRes = _optString(args, 'trainingPhase');
+    final err = unitRes.error ?? themeRes.error ?? phaseRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'update_settings',
+        error: err,
+      );
+    }
+
+    bool? aiEnabled;
+    if (args.containsKey('aiRecommendationsEnabled') &&
+        args['aiRecommendationsEnabled'] != null) {
+      final rawAi = args['aiRecommendationsEnabled'];
+      if (rawAi is bool) {
+        aiEnabled = rawAi;
+      } else {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_settings',
+          error: 'Parameter "aiRecommendationsEnabled" must be a boolean.',
+        );
+      }
+    }
+
+    WeightUnit? nextUnit;
+    if (unitRes.value != null && unitRes.value!.isNotEmpty) {
+      final normalized = unitRes.value!.toLowerCase();
+      nextUnit = WeightUnit.values.firstWhereOrNull((u) => u.name == normalized);
+      if (nextUnit == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'update_settings',
+          error:
+              'Invalid weightUnit "${unitRes.value}". Expected one of: kg, lb.',
+        );
+      }
+    }
+
+    AppThemeMode? nextTheme;
+    if (themeRes.value != null && themeRes.value!.isNotEmpty) {
+      final normalized = themeRes.value!.toLowerCase();
+      nextTheme =
+          AppThemeMode.values.firstWhereOrNull((t) => t.name == normalized);
+      if (nextTheme == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'update_settings',
+          error:
+              'Invalid themeMode "${themeRes.value}". Expected one of: light, dark, system.',
+        );
+      }
+    }
+
+    String? nextPhase;
+    if (phaseRes.value != null) {
+      final clean = AgentSafety.sanitizeText(phaseRes.value!);
+      if (clean.isEmpty) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_settings',
+          error: 'Parameter "trainingPhase" must not be empty.',
+        );
+      }
+      nextPhase = clean;
+    }
+
+    if (nextUnit == null &&
+        nextTheme == null &&
+        aiEnabled == null &&
+        nextPhase == null) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_settings',
+        error:
+            'Provide at least one setting: weightUnit, themeMode, aiRecommendationsEnabled, or trainingPhase.',
+      );
+    }
+
+    final previousState = <String, dynamic>{
+      'weightUnit': _store.weightUnit.name,
+      'themeMode': _store.themeMode.name,
+      'aiRecommendationsEnabled': _store.aiRecommendationsEnabled,
+      'trainingPhase': _store.trainingPhase,
+    };
+
+    if (nextUnit != null) await _store.setWeightUnit(nextUnit);
+    if (nextTheme != null) await _store.setThemeMode(nextTheme);
+    if (aiEnabled != null) await _store.setAiRecommendationsEnabled(aiEnabled);
+    if (nextPhase != null) await _store.setTrainingPhase(nextPhase);
+
+    final updatedState = <String, dynamic>{
+      'weightUnit': _store.weightUnit.name,
+      'themeMode': _store.themeMode.name,
+      'aiRecommendationsEnabled': _store.aiRecommendationsEnabled,
+      'trainingPhase': _store.trainingPhase,
+    };
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'update_settings',
+      summary: 'Updated app settings',
+      payload: updatedState,
+      previousState: previousState,
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'update_settings',
+      auditId: auditId,
+      data: {
+        ...updatedState,
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleUpdateRoutineExercise(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final routineIdRes = _optString(args, 'routineId');
+    final dayIdRes = _optString(args, 'dayId');
+    final exIdRes = _optString(args, 'exerciseId');
+    final setsRes = _optInt(args, 'targetSets');
+    final repsRes = _optInt(args, 'targetReps');
+    final restRes = _optInt(args, 'restSeconds');
+    final err = routineIdRes.error ??
+        dayIdRes.error ??
+        exIdRes.error ??
+        setsRes.error ??
+        repsRes.error ??
+        restRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'update_routine_exercise',
+        error: err,
+      );
+    }
+
+    final routineId =
+        (routineIdRes.value != null && routineIdRes.value!.isNotEmpty)
+            ? routineIdRes.value!
+            : _store.activeRoutineId;
+    final dayId = dayIdRes.value;
+    final exerciseId = exIdRes.value;
+    if (!AgentSafety.isValidId(routineId) ||
+        !AgentSafety.isValidId(dayId) ||
+        !AgentSafety.isValidId(exerciseId)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_routine_exercise',
+        error: 'routineId, dayId, and exerciseId must be valid IDs.',
+      );
+    }
+
+    if (setsRes.value == null &&
+        repsRes.value == null &&
+        restRes.value == null) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_routine_exercise',
+        error:
+            'Provide at least one field to update: targetSets, targetReps, or restSeconds.',
+      );
+    }
+    if (setsRes.value != null && (setsRes.value! < 1 || setsRes.value! > 10)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_routine_exercise',
+        error: 'Parameter "targetSets" must be between 1 and 10.',
+      );
+    }
+    if (repsRes.value != null && (repsRes.value! < 1 || repsRes.value! > 50)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_routine_exercise',
+        error: 'Parameter "targetReps" must be between 1 and 50.',
+      );
+    }
+    if (restRes.value != null &&
+        (restRes.value! < 15 || restRes.value! > 300)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_routine_exercise',
+        error: 'Parameter "restSeconds" must be between 15 and 300.',
+      );
+    }
+
+    final routine = _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (routine == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'update_routine_exercise',
+        error: 'Unknown routine "$routineId".',
+      );
+    }
+    final day = routine.days.firstWhereOrNull((d) => d.id == dayId!);
+    if (day == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'update_routine_exercise',
+        error: 'Unknown day "$dayId" in routine "${routine.id}".',
+      );
+    }
+    final exIdx = day.exercises.indexWhere((e) => e.exerciseId == exerciseId!);
+    if (exIdx < 0) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'update_routine_exercise',
+        error: 'Exercise "$exerciseId" is not scheduled in day "${day.id}".',
+      );
+    }
+
+    final previousDaySnapshot = day.toJson();
+    final updatedSlot = day.exercises[exIdx].copyWith(
+      targetSets: setsRes.value,
+      targetReps: repsRes.value,
+      restSeconds: restRes.value,
+    );
+    final nextExercises = [...day.exercises];
+    nextExercises[exIdx] = updatedSlot;
+    final updatedDay = day.copyWith(exercises: nextExercises);
+
+    final ok = await _store.updateTrainingDayInRoutine(routine.id, updatedDay);
+    if (!ok) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_routine_exercise',
+        error: 'Failed to update routine exercise.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'update_routine_exercise',
+      summary:
+          'Updated $exerciseId in ${routine.name} (${day.name}) to ${updatedSlot.targetSets}×${updatedSlot.targetReps} (${updatedSlot.restSeconds}s rest)',
+      payload: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'exerciseId': updatedSlot.exerciseId,
+        'targetSets': updatedSlot.targetSets,
+        'targetReps': updatedSlot.targetReps,
+        'restSeconds': updatedSlot.restSeconds,
+      },
+      previousState: {
+        'routineId': routine.id,
+        'day': previousDaySnapshot,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'update_routine_exercise',
+      auditId: auditId,
+      data: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'exercise': updatedSlot.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleAddRoutineExercise(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final routineIdRes = _optString(args, 'routineId');
+    final dayIdRes = _optString(args, 'dayId');
+    final exIdRes = _optString(args, 'exerciseId');
+    final setsRes = _optInt(args, 'targetSets');
+    final repsRes = _optInt(args, 'targetReps');
+    final restRes = _optInt(args, 'restSeconds');
+    final posRes = _optInt(args, 'position');
+    final err = routineIdRes.error ??
+        dayIdRes.error ??
+        exIdRes.error ??
+        setsRes.error ??
+        repsRes.error ??
+        restRes.error ??
+        posRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: err,
+      );
+    }
+
+    final routineId =
+        (routineIdRes.value != null && routineIdRes.value!.isNotEmpty)
+            ? routineIdRes.value!
+            : _store.activeRoutineId;
+    final dayId = dayIdRes.value;
+    final exerciseId = exIdRes.value;
+    if (!AgentSafety.isValidId(routineId) ||
+        !AgentSafety.isValidId(dayId) ||
+        !AgentSafety.isValidId(exerciseId)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: 'routineId, dayId, and exerciseId must be valid IDs.',
+      );
+    }
+
+    final targetSets = setsRes.value ?? 3;
+    final targetReps = repsRes.value ?? 10;
+    final restSeconds = restRes.value ?? 90;
+    if (targetSets < 1 || targetSets > 10) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: 'Parameter "targetSets" must be between 1 and 10.',
+      );
+    }
+    if (targetReps < 1 || targetReps > 50) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: 'Parameter "targetReps" must be between 1 and 50.',
+      );
+    }
+    if (restSeconds < 15 || restSeconds > 300) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: 'Parameter "restSeconds" must be between 15 and 300.',
+      );
+    }
+
+    final exercise = _store.exerciseById(exerciseId!);
+    if (exercise == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: 'Unknown exercise "$exerciseId".',
+      );
+    }
+
+    final routine = _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (routine == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: 'Unknown routine "$routineId".',
+      );
+    }
+    final day = routine.days.firstWhereOrNull((d) => d.id == dayId!);
+    if (day == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: 'Unknown day "$dayId" in routine "${routine.id}".',
+      );
+    }
+    if (day.exercises.any((e) => e.exerciseId == exercise.id)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: 'Exercise "${exercise.id}" is already scheduled in day "${day.id}".',
+      );
+    }
+
+    final previousDaySnapshot = day.toJson();
+    final newSlot = TrainingDayExercise(
+      exerciseId: exercise.id,
+      targetSets: targetSets,
+      targetReps: targetReps,
+      restSeconds: restSeconds,
+    );
+    final nextExercises = [...day.exercises];
+    final insertIdx = posRes.value != null
+        ? posRes.value!.clamp(0, nextExercises.length)
+        : nextExercises.length;
+    nextExercises.insert(insertIdx, newSlot);
+    final updatedDay = day.copyWith(exercises: nextExercises);
+
+    final ok = await _store.updateTrainingDayInRoutine(routine.id, updatedDay);
+    if (!ok) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: 'Failed to add exercise to routine day.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'add_routine_exercise',
+      summary:
+          'Added ${exercise.name} ($targetSets×$targetReps) to ${routine.name} (${day.name})',
+      payload: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'exerciseId': exercise.id,
+        'targetSets': targetSets,
+        'targetReps': targetReps,
+        'restSeconds': restSeconds,
+        'position': insertIdx,
+      },
+      previousState: {
+        'routineId': routine.id,
+        'day': previousDaySnapshot,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'add_routine_exercise',
+      auditId: auditId,
+      data: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'position': insertIdx,
+        'exercise': newSlot.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleRemoveRoutineExercise(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final routineIdRes = _optString(args, 'routineId');
+    final dayIdRes = _optString(args, 'dayId');
+    final exIdRes = _optString(args, 'exerciseId');
+    final err = routineIdRes.error ?? dayIdRes.error ?? exIdRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_exercise',
+        error: err,
+      );
+    }
+
+    final routineId =
+        (routineIdRes.value != null && routineIdRes.value!.isNotEmpty)
+            ? routineIdRes.value!
+            : _store.activeRoutineId;
+    final dayId = dayIdRes.value;
+    final exerciseId = exIdRes.value;
+    if (!AgentSafety.isValidId(routineId) ||
+        !AgentSafety.isValidId(dayId) ||
+        !AgentSafety.isValidId(exerciseId)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_exercise',
+        error: 'routineId, dayId, and exerciseId must be valid IDs.',
+      );
+    }
+
+    final routine = _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (routine == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_exercise',
+        error: 'Unknown routine "$routineId".',
+      );
+    }
+    final day = routine.days.firstWhereOrNull((d) => d.id == dayId!);
+    if (day == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_exercise',
+        error: 'Unknown day "$dayId" in routine "${routine.id}".',
+      );
+    }
+    final exIdx = day.exercises.indexWhere((e) => e.exerciseId == exerciseId!);
+    if (exIdx < 0) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_exercise',
+        error: 'Exercise "$exerciseId" is not scheduled in day "${day.id}".',
+      );
+    }
+    if (day.exercises.length <= 1) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_exercise',
+        error:
+            'Cannot remove the last exercise from day "${day.id}" (must keep ≥1 exercise).',
+      );
+    }
+
+    final previousDaySnapshot = day.toJson();
+    final nextExercises = [...day.exercises]..removeAt(exIdx);
+    final updatedDay = day.copyWith(exercises: nextExercises);
+
+    final ok = await _store.updateTrainingDayInRoutine(routine.id, updatedDay);
+    if (!ok) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_exercise',
+        error: 'Failed to remove exercise from routine day.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'remove_routine_exercise',
+      summary: 'Removed $exerciseId from ${routine.name} (${day.name})',
+      payload: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'exerciseId': exerciseId,
+      },
+      previousState: {
+        'routineId': routine.id,
+        'day': previousDaySnapshot,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'remove_routine_exercise',
+      auditId: auditId,
+      data: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'removedExerciseId': exerciseId,
+        'remainingCount': nextExercises.length,
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+}

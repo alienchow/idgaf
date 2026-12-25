@@ -1,0 +1,360 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ironiq_gym_app/app.dart';
+import 'package:ironiq_gym_app/models/models.dart';
+import 'package:ironiq_gym_app/state/gym_store.dart';
+import 'package:ironiq_gym_app/storage/app_storage.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  Future<GymStore> createSeededStore() async {
+    final store = GymStore(storage: InMemoryStorage());
+    await store.init(now: DateTime(2026, 12, 24, 9, 0));
+    return store;
+  }
+
+  testWidgets(
+      'Routines tab: blank-name validation, create custom routine, expand & edit training day, and delete custom routine',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Routines'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('create-routine-btn')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('save-routine-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Routine name cannot be empty.'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('routine-name-input')),
+      'Condo Gym 3-Day',
+    );
+    await tester.enterText(
+      find.byKey(const Key('routine-desc-input')),
+      'Dumbbells + cables only',
+    );
+    await tester.tap(find.byKey(const Key('save-routine-btn')));
+    await tester.pumpAndSettle();
+
+    expect(store.activeRoutine.name, 'Condo Gym 3-Day');
+    final customRoutine = store.activeRoutine;
+    expect(customRoutine.isCustom, isTrue);
+    expect(customRoutine.days.first.id, isNot('day_ppl_push'));
+
+    // Expand first routine card to edit Push Day
+    await tester.tap(find.text(store.routines.first.name));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Edit training day Push Day'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('day-name-input')), 'Push A');
+    await tester.tap(find.byKey(const Key('save-day-btn')));
+    await tester.pumpAndSettle();
+    expect(store.routines.first.days.first.name, 'Push A');
+
+    final deleted = await store.deleteCustomRoutine(customRoutine.id);
+    expect(deleted, isTrue);
+  });
+
+  testWidgets(
+      'Library tab: search, filter, validate YouTube URL & create custom exercise',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Library'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('exercise-search-input')),
+      'T-Bar',
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('T-Bar'), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('create-custom-exercise-btn')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('custom-exercise-name-input')),
+      'Single-Arm Cable Pullover',
+    );
+    await tester.enterText(
+      find.byKey(const Key('custom-exercise-youtube-input')),
+      'javascript:alert(1)',
+    );
+    await tester.tap(find.byKey(const Key('save-custom-exercise-btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('valid YouTube URL'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('custom-exercise-youtube-input')),
+      'https://youtu.be/rT7DgCr-3pg',
+    );
+    await tester.tap(find.byKey(const Key('save-custom-exercise-btn')));
+    await tester.pumpAndSettle();
+
+    expect(
+      store.customExercises.any((e) => e.name == 'Single-Arm Cable Pullover'),
+      isTrue,
+    );
+  });
+
+  testWidgets(
+      'Metrics tab: adaptive goals, custom BF>=100 rejection, lb unit support, manual log validation, and single-point chart',
+      (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = GymStore(storage: InMemoryStorage(), seedInitialData: false);
+    await store.init(now: DateTime(2026, 12, 24, 9, 0));
+    await store.addBodyMetric(
+      weightKg: 75.0,
+      bodyFatPercent: 16.0,
+      skeletalMuscleMassKg: 35.0,
+    );
+    await store.setWeightUnit(WeightUnit.lb);
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Metrics'));
+    await tester.pumpAndSettle();
+
+    final jackedTarget = store.physiqueTargets.targetWeightKg;
+    await tester.tap(find.byKey(const Key('goal-preset-healthy')));
+    await tester.pumpAndSettle();
+    expect(store.userProfile.goalPreset, PhysiqueGoalPreset.healthy);
+    expect(store.physiqueTargets.targetWeightKg, lessThan(jackedTarget));
+
+    await tester.tap(find.byKey(const Key('edit-profile-btn')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('profile-goal-dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom Goal').last);
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('profile-custom-bf-input')),
+      '150',
+    );
+    await tester.tap(find.byKey(const Key('save-profile-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('profile-editor-error')), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('profile-custom-weight-input')),
+      '165',
+    );
+    await tester.enterText(
+      find.byKey(const Key('profile-custom-bf-input')),
+      '13.5',
+    );
+    await tester.tap(find.byKey(const Key('save-profile-btn')));
+    await tester.pumpAndSettle();
+
+    expect(store.userProfile.goalPreset, PhysiqueGoalPreset.custom);
+    expect(store.physiqueTargets.targetBodyFatPercent, closeTo(13.5, 0.1));
+    expect(store.physiqueTargets.targetWeightKg, closeTo(74.84, 0.2));
+
+    final logMetricBtn = find.byKey(const Key('log-metric-btn'));
+    await tester.ensureVisible(logMetricBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(logMetricBtn);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('log-metric-weight-input')),
+      '160',
+    );
+    await tester.enterText(
+      find.byKey(const Key('log-metric-smm-input')),
+      '140',
+    );
+    await tester.tap(find.byKey(const Key('save-metric-btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('75% of body weight'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('log-metric-smm-input')),
+      '77',
+    );
+    await tester.tap(find.byKey(const Key('save-metric-btn')));
+    await tester.pumpAndSettle();
+    expect(store.bodyMetrics.length, 2);
+  });
+
+  testWidgets(
+      'QR Scanner: rejects XSS payload, handles portal-only InBody URL, validates edited SMM, and saves Sample InBody 570',
+      (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Metrics'));
+    await tester.pumpAndSettle();
+
+    final scanBtn = find.byKey(const Key('scan-qr-btn'));
+    await tester.ensureVisible(scanBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(scanBtn);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('qr-tab-paste')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('qr-raw-input')),
+      'javascript:alert(1)',
+    );
+    await tester.tap(find.byKey(const Key('qr-parse-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('qr-parse-error')), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('qr-raw-input')),
+      'https://lookinbody.com/result/ABC123',
+    );
+    await tester.tap(find.byKey(const Key('qr-parse-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('qr-portal-notice')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('qr-sample-inbody-btn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('qr-confirm-smm')), '90');
+    final saveQrBtn = find.byKey(const Key('qr-confirm-save-btn'));
+    await tester.ensureVisible(saveQrBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(saveQrBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('qr-save-error')), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('qr-confirm-smm')), '35.1');
+    await tester.ensureVisible(saveQrBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(saveQrBtn);
+    await tester.pumpAndSettle();
+
+    expect(store.bodyMetrics.last.sourceDevice, contains('InBody 570'));
+    expect(store.bodyMetrics.last.weightKg, closeTo(74.2, 0.1));
+  });
+
+  testWidgets(
+      'Coach tab: Dark Mode toggle, proposal approve/revert, deep link, and FitNotes CSV import',
+      (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Coach'));
+    await tester.pumpAndSettle();
+
+    // 1. Dark Mode toggle in Preferences & Data + verify palette propagation across tabs
+    final darkSegment = find.text('Dark');
+    await tester.ensureVisible(darkSegment);
+    await tester.pumpAndSettle();
+    await tester.tap(darkSegment);
+    await tester.pumpAndSettle();
+    expect(store.themeMode, AppThemeMode.dark);
+    final scaffoldCtx = tester.element(find.byType(Scaffold).first);
+    expect(Theme.of(scaffoldCtx).brightness, Brightness.dark);
+
+    // Verify no visible Text widget on Library/Coach uses light-mode #57534E on dark canvas
+    for (final tabName in ['Library', 'Metrics', 'Routines', 'Coach']) {
+      await tester.tap(find.text(tabName));
+      await tester.pumpAndSettle();
+      for (final w in tester.widgetList<Text>(find.byType(Text))) {
+        expect(
+          w.style?.color,
+          isNot(const Color(0xFF57534E)),
+          reason: 'Light ink #57534E leaked in Dark Mode on $tabName: ${w.data}',
+        );
+      }
+    }
+
+    // Switch back to Light
+    final lightSegment = find.text('Light');
+    await tester.ensureVisible(lightSegment);
+    await tester.pumpAndSettle();
+    await tester.tap(lightSegment);
+    await tester.pumpAndSettle();
+    expect(store.themeMode, AppThemeMode.light);
+
+    // 2. Apply Deload proposal -> creates pending audit entry -> approve -> revert
+    final applyBtn = find.byKey(const Key('apply-coach-proposal-btn'));
+    await tester.ensureVisible(applyBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(applyBtn);
+    await tester.pumpAndSettle();
+
+    final proposed = store.agentAuditLog.first;
+    expect(proposed.status, AgentAuditStatus.proposed);
+
+    final approveBtn = find.byKey(Key('approve-audit-${proposed.id}'));
+    await tester.ensureVisible(approveBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(approveBtn);
+    await tester.pumpAndSettle();
+    expect(store.agentOverrides, isNotEmpty);
+
+    final revertBtn = find.byKey(Key('revert-audit-${proposed.id}'));
+    await tester.ensureVisible(revertBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(revertBtn);
+    await tester.pumpAndSettle();
+    expect(store.agentOverrides, isEmpty);
+
+    // 3. Expand Agent Command Console & run deep link URI
+    final consoleHeader = find.text('Agent Command Console');
+    await tester.ensureVisible(consoleHeader);
+    await tester.pumpAndSettle();
+    await tester.tap(consoleHeader);
+    await tester.pumpAndSettle();
+
+    final runDeepLinkBtn = find.byKey(const Key('agent-run-deeplink-btn'));
+    await tester.ensureVisible(runDeepLinkBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(runDeepLinkBtn);
+    await tester.pumpAndSettle();
+    expect(store.activeRoutineId, 'routine_hotel_travel');
+    expect(find.byKey(const Key('agent-command-output')), findsOneWidget);
+
+    // 4. FitNotes CSV import (invalid vs sample)
+    final importBtn = find.byKey(const Key('import-fitnotes-btn'));
+    await tester.ensureVisible(importBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(importBtn);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('fitnotes-run-import-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('fitnotes-import-status')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('fitnotes-load-sample-btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('fitnotes-run-import-btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Imported'), findsOneWidget);
+  });
+}
