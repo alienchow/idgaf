@@ -868,10 +868,12 @@ class _TrainScreenState extends State<TrainScreen> {
                         icon: Icons.auto_awesome_rounded,
                         title: 'Coach AI',
                         value: pendingProposals > 0
-                            ? '$pendingProposals Pending'
-                            : 'Deload Ready',
-                        subtitle: 'Recovery 68% · Tap',
-                        accentValue: true,
+                            ? '$pendingProposals Unread'
+                            : 'All Caught Up',
+                        subtitle: pendingProposals > 0
+                            ? 'Tap to review inbox'
+                            : 'Inbox clear · Tap',
+                        accentValue: pendingProposals > 0,
                         onTap: () => widget.onNavigateToTab?.call(4),
                       ),
                     ),
@@ -1018,63 +1020,102 @@ class _TrainScreenState extends State<TrainScreen> {
                   ],
                 ),
                 const SizedBox(height: 4),
-                ...routine.days.map((day) {
-                  return Container(
-                    key: Key('routine-day-card-${day.id}'),
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(14),
-                    decoration: IronIQPalette.of(context).cardDecoration(),
-                    child: Row(
-                      children: [
-                        IronIQPalette.of(context).iconBadge(
-                          Icons.event_note_rounded,
-                          size: 36,
-                          iconSize: 18,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                day.name,
-                                style: TextStyle(
-                                  fontSize: 15.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: IronIQPalette.of(context).inkPrimary,
-                                ),
+                ReorderableListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  buildDefaultDragHandles: false,
+                  proxyDecorator: (child, index, animation) => Material(
+                    color: Colors.transparent,
+                    elevation: 4,
+                    borderRadius: BorderRadius.circular(16),
+                    shadowColor: Colors.black.withValues(alpha: 0.14),
+                    child: child,
+                  ),
+                  itemCount: routine.days.length,
+                  onReorderItem: (oldIndex, newIndex) =>
+                      store.reorderTrainingDaysInRoutine(
+                    routine.id,
+                    oldIndex,
+                    newIndex > oldIndex ? newIndex + 1 : newIndex,
+                  ),
+                  itemBuilder: (ctx, idx) {
+                    final day = routine.days[idx];
+                    final palette = IronIQPalette.of(ctx);
+                    return ReorderableDelayedDragStartListener(
+                      key: ValueKey('train-day-reorder-${day.id}'),
+                      index: idx,
+                      child: Container(
+                        key: Key('routine-day-card-${day.id}'),
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(14),
+                        decoration: palette.cardDecoration(),
+                        child: Row(
+                          children: [
+                            if (routine.days.length > 1) ...[
+                              Icon(
+                                Icons.drag_indicator_rounded,
+                                size: 18,
+                                color: palette.inkMuted,
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                day.focus.isNotEmpty
-                                    ? day.focus
-                                    : '${day.exercises.length} exercises',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
-                              ),
+                              const SizedBox(width: 6),
                             ],
-                          ),
+                            palette.iconBadge(
+                              Icons.event_note_rounded,
+                              size: 36,
+                              iconSize: 18,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    day.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 15.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: palette.inkPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    day.focus.isNotEmpty
+                                        ? day.focus
+                                        : '${day.exercises.length} exercises',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: IronIQTheme.bodySecondary.copyWith(
+                                      color: palette.inkSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            OutlinedButton(
+                              key: Key('start-day-${day.id}'),
+                              onPressed: () => store.startWorkout(day),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(64, 40),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                ),
+                                shape: const StadiumBorder(),
+                              ),
+                              child: Semantics(
+                                label: 'Start workout ${day.name}',
+                                excludeSemantics: true,
+                                child: const Text('Start'),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 10),
-                        OutlinedButton(
-                          key: Key('start-day-${day.id}'),
-                          onPressed: () => store.startWorkout(day),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(64, 40),
-                            padding: const EdgeInsets.symmetric(horizontal: 14),
-                            shape: const StadiumBorder(),
-                          ),
-                          child: Semantics(
-                            label: 'Start workout ${day.name}',
-                            excludeSemantics: true,
-                            child: const Text('Start'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }),
+                      ),
+                    );
+                  },
+                ),
               ],
             ),
           ),
@@ -1281,62 +1322,98 @@ class _TrainScreenState extends State<TrainScreen> {
                     ),
                     const SizedBox(height: 14),
 
-                    // 2. Strength Exercises Stack (with shrink/expand AnimatedSwitcher for Busy-Gym swaps)
-                    ...active.exercises.asMap().entries.map((entry) {
-                      final slotIndex = entry.key;
-                      final log = entry.value;
-                      final exercise = store.exerciseById(log.exerciseId);
-                      if (exercise == null) return const SizedBox.shrink();
-                      final defaultRest =
-                          exercise.equipment == EquipmentType.barbell
-                              ? 150
-                              : 90;
-                      final isThisRest =
-                          _activeRestExerciseId == log.exerciseId;
-
-                      return AnimatedSwitcher(
-                        key: ValueKey('ex-switcher-$slotIndex'),
-                        duration: const Duration(milliseconds: 320),
-                        reverseDuration: const Duration(milliseconds: 260),
-                        switchInCurve: Curves.easeInOutCubic,
-                        switchOutCurve: Curves.easeInOutCubic,
-                        transitionBuilder: (child, animation) {
-                          return SizeTransition(
-                            sizeFactor: animation,
-                            alignment: Alignment.topCenter,
-                            child: FadeTransition(
-                              opacity: animation,
-                              child: ScaleTransition(
-                                scale: Tween<double>(begin: 0.94, end: 1.0)
-                                    .animate(animation),
-                                child: child,
-                              ),
-                            ),
+                    // 2. Strength Exercises Stack (hold-to-drag reorderable + AnimatedSwitcher for Busy-Gym swaps)
+                    ReorderableListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      buildDefaultDragHandles: false,
+                      proxyDecorator: (child, index, animation) => Material(
+                        color: Colors.transparent,
+                        elevation: 4,
+                        borderRadius: BorderRadius.circular(16),
+                        shadowColor: Colors.black.withValues(alpha: 0.14),
+                        child: child,
+                      ),
+                      itemCount: active.exercises.length,
+                      onReorderItem: (oldIndex, newIndex) =>
+                          store.reorderExercisesInActiveSession(
+                        oldIndex,
+                        newIndex > oldIndex ? newIndex + 1 : newIndex,
+                      ),
+                      itemBuilder: (ctx, slotIndex) {
+                        final log = active.exercises[slotIndex];
+                        final exercise = store.exerciseById(log.exerciseId);
+                        if (exercise == null) {
+                          return SizedBox.shrink(
+                            key: ValueKey('active-ex-missing-$slotIndex'),
                           );
-                        },
-                        child: ActiveExerciseCard(
-                          key: ValueKey('active-ex-${log.exerciseId}'),
-                          store: store,
-                          exercise: exercise,
-                          log: log,
-                          restRemainingSeconds:
-                              isThisRest ? _restRemainingSeconds : defaultRest,
-                          restTotalSeconds:
-                              isThisRest ? _restTotalSeconds : defaultRest,
-                          restRunning: isThisRest && _restRunning,
-                          onStartRest: () =>
-                              _startRestForExercise(log.exerciseId, defaultRest),
-                          onResetRest: () =>
-                              _resetRestForExercise(log.exerciseId, defaultRest),
-                          onSetCompleted: (completedSet) {
-                            final restSeconds = completedSet.isWarmup
-                                ? (completedSet.restSeconds ?? 60)
-                                : (completedSet.restSeconds ?? defaultRest);
-                            _startRestForExercise(log.exerciseId, restSeconds);
-                          },
-                        ),
-                      );
-                    }),
+                        }
+                        final defaultRest =
+                            exercise.equipment == EquipmentType.barbell
+                                ? 150
+                                : 90;
+                        final isThisRest =
+                            _activeRestExerciseId == log.exerciseId;
+
+                        return ReorderableDelayedDragStartListener(
+                          key: ValueKey('active-ex-reorder-${log.exerciseId}'),
+                          index: slotIndex,
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 320),
+                            reverseDuration: const Duration(milliseconds: 260),
+                            switchInCurve: Curves.easeInOutCubic,
+                            switchOutCurve: Curves.easeInOutCubic,
+                            transitionBuilder: (child, animation) {
+                              return SizeTransition(
+                                sizeFactor: animation,
+                                alignment: Alignment.topCenter,
+                                child: FadeTransition(
+                                  opacity: animation,
+                                  child: ScaleTransition(
+                                    scale: Tween<double>(
+                                      begin: 0.94,
+                                      end: 1.0,
+                                    ).animate(animation),
+                                    child: child,
+                                  ),
+                                ),
+                              );
+                            },
+                            child: ActiveExerciseCard(
+                              key: ValueKey('active-ex-${log.exerciseId}'),
+                              store: store,
+                              exercise: exercise,
+                              log: log,
+                              showDragHandle: active.exercises.length > 1,
+                              restRemainingSeconds: isThisRest
+                                  ? _restRemainingSeconds
+                                  : defaultRest,
+                              restTotalSeconds: isThisRest
+                                  ? _restTotalSeconds
+                                  : defaultRest,
+                              restRunning: isThisRest && _restRunning,
+                              onStartRest: () => _startRestForExercise(
+                                log.exerciseId,
+                                defaultRest,
+                              ),
+                              onResetRest: () => _resetRestForExercise(
+                                log.exerciseId,
+                                defaultRest,
+                              ),
+                              onSetCompleted: (completedSet) {
+                                final restSeconds = completedSet.isWarmup
+                                    ? (completedSet.restSeconds ?? 60)
+                                    : (completedSet.restSeconds ?? defaultRest);
+                                _startRestForExercise(
+                                  log.exerciseId,
+                                  restSeconds,
+                                );
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                    ),
 
                     // 3. Add Exercise Mid-Workout
                     SizedBox(

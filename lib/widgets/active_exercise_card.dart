@@ -23,6 +23,7 @@ class ActiveExerciseCard extends StatefulWidget {
     required this.onStartRest,
     required this.onResetRest,
     required this.onSetCompleted,
+    this.showDragHandle = false,
   });
 
   final GymStore store;
@@ -34,6 +35,7 @@ class ActiveExerciseCard extends StatefulWidget {
   final VoidCallback onStartRest;
   final VoidCallback onResetRest;
   final ValueChanged<SetEntry> onSetCompleted;
+  final bool showDragHandle;
 
   @override
   State<ActiveExerciseCard> createState() => _ActiveExerciseCardState();
@@ -52,6 +54,33 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
     return widget.exercise.defaultRepRangeMin;
   }
 
+  Future<void> _confirmRemoveExercise(BuildContext context) async {
+    final completed = widget.log.completedWorkingSets;
+    if (completed > 0) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Remove ${widget.exercise.name}?'),
+          content: Text(
+            'You already completed $completed working ${completed == 1 ? 'set' : 'sets'}. Removing it only affects today\'s workout and will not change your saved routine.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Remove'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    await widget.store.removeExerciseFromActiveSession(widget.log.exerciseId);
+  }
+
   Future<void> _showAdjustSetSheet(
     BuildContext context,
     SetEntry setEntry, {
@@ -59,6 +88,7 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
     required bool isAiActive,
   }) async {
     final unit = widget.store.weightUnit;
+    final canDelete = setEntry.isWarmup || widget.log.totalWorkingSets > 1;
     final result = await showModalBottomSheet<_EditSetResult>(
       context: context,
       isScrollControlled: true,
@@ -70,10 +100,18 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
         unit: unit,
         displayNumber: displayNumber,
         isAiActive: isAiActive,
+        canDelete: canDelete,
       ),
     );
 
     if (result == null || !mounted) return;
+    if (result.deleteSet) {
+      await widget.store.removeSetFromActiveExercise(
+        widget.log.exerciseId,
+        setEntry.id,
+      );
+      return;
+    }
 
     final parsedWeight = double.tryParse(result.weightText);
     final newWeightKg = parsedWeight != null && parsedWeight.isFinite
@@ -206,9 +244,17 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Clean Exercise Header: Vector Icon Badge + Title + Target + Swap + Form Video
+          // 1. Clean Exercise Header: Drag Handle + Vector Icon Badge + Full-Width Title + Remove
           Row(
             children: [
+              if (widget.showDragHandle) ...[
+                Icon(
+                  Icons.drag_indicator_rounded,
+                  size: 16,
+                  color: palette.inkMuted,
+                ),
+                const SizedBox(width: 4),
+              ],
               Expanded(
                 child: InkWell(
                   key: Key('video-btn-${widget.log.exerciseId}'),
@@ -223,7 +269,7 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                         children: [
                           IronIQPalette.of(context).equipmentBadge(
                             widget.exercise.equipment,
-                            size: 38,
+                            size: 36,
                             backgroundColor: allComplete
                                 ? IronIQPalette.of(context).semanticSuccessTint
                                 : IronIQPalette.of(context).iconContainer,
@@ -231,7 +277,7 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                                 ? IronIQPalette.of(context).semanticSuccess
                                 : IronIQPalette.of(context).inkPrimary,
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -246,6 +292,8 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                                 Text(
                                   'Target: $totalWorkingSets × $desiredReps · ${widget.exercise.equipment.label}',
                                   key: Key('ml-target-${widget.log.exerciseId}'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: IronIQTheme.bodySecondary.copyWith(
                                     color: palette.inkSecondary,
                                     fontSize: 13,
@@ -263,7 +311,25 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                   ),
                 ),
               ),
-              const SizedBox(width: 4),
+              if ((store.activeSession?.exercises.length ?? 0) > 1)
+                IconButton(
+                  key: Key('remove-active-exercise-${widget.log.exerciseId}'),
+                  tooltip: 'Remove ${widget.exercise.name} from today',
+                  onPressed: () => _confirmRemoveExercise(context),
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    foregroundColor: palette.inkMuted,
+                  ),
+                  icon: const Icon(Icons.close_rounded, size: 19),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          // Compact AI Toggle + Busy-Gym Swap action row
+          Row(
+            children: [
               // Per-Exercise AI Toggle pill (Braun hairline style)
               Tooltip(
                 message: !globalAiOn
@@ -290,11 +356,11 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                             )
                         : null,
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      padding: const EdgeInsets.symmetric(vertical: 4),
                       child: Container(
                         constraints: const BoxConstraints(minHeight: 32),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
+                          horizontal: 10,
                           vertical: 5,
                         ),
                         decoration: BoxDecoration(
@@ -331,7 +397,7 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                                   ? 'AI Off'
                                   : (isAiActive ? 'AI On' : 'Prev'),
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w600,
                                 color: !globalAiOn
                                     ? palette.inkMuted
@@ -347,6 +413,7 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
               // Busy Gym / Equipment Taken Swap button
               IconButton(
                 key: Key('swap-btn-${widget.log.exerciseId}'),
@@ -354,16 +421,17 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                     'Equipment taken? Swap ${widget.exercise.name} for today',
                 onPressed: () => setState(() => _showBackups = !_showBackups),
                 style: IconButton.styleFrom(
-                  minimumSize: const Size(42, 42),
+                  minimumSize: const Size(44, 40),
                   padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   backgroundColor: _showBackups
                       ? palette.accentSignalTint
-                      : Colors.transparent,
+                      : palette.surfaceSubtle,
                   foregroundColor: _showBackups
                       ? palette.accentSignal
                       : palette.inkSecondary,
                 ),
-                icon: const Icon(Icons.swap_horiz_rounded, size: 22),
+                icon: const Icon(Icons.swap_horiz_rounded, size: 20),
               ),
             ],
           ),
@@ -916,6 +984,27 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                         ),
                       ),
 
+                      if (isWarmup)
+                        Tooltip(
+                          message: 'Remove warm-up',
+                          child: IconButton(
+                            key: Key(
+                              'delete-warmup-${widget.exercise.id}-${setEntry.id}',
+                            ),
+                            onPressed: () => store.removeSetFromActiveExercise(
+                              widget.log.exerciseId,
+                              setEntry.id,
+                            ),
+                            style: IconButton.styleFrom(
+                              minimumSize: const Size(44, 44),
+                              padding: EdgeInsets.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              foregroundColor: palette.inkMuted,
+                            ),
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                          ),
+                        ),
+
                       // 48x48dp touch target with calm rounded-square #1F7A4D checkbox
                       InkWell(
                         key: Key(
@@ -1062,6 +1151,7 @@ class _EditSetResult {
     required this.rpe,
     required this.comment,
     required this.applyToAllPending,
+    this.deleteSet = false,
   });
 
   final String weightText;
@@ -1069,6 +1159,7 @@ class _EditSetResult {
   final double? rpe;
   final String comment;
   final bool applyToAllPending;
+  final bool deleteSet;
 }
 
 /// One-Thumb Adjust Weight & Reps bottom sheet with desired rep `- / +` stepper,
@@ -1082,6 +1173,7 @@ class _OneThumbAdjustSheet extends StatefulWidget {
     required this.unit,
     required this.displayNumber,
     required this.isAiActive,
+    required this.canDelete,
   });
 
   final GymStore store;
@@ -1090,6 +1182,7 @@ class _OneThumbAdjustSheet extends StatefulWidget {
   final WeightUnit unit;
   final int displayNumber;
   final bool isAiActive;
+  final bool canDelete;
 
   @override
   State<_OneThumbAdjustSheet> createState() => _OneThumbAdjustSheetState();
@@ -1273,56 +1366,60 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
               ),
               child: Column(
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        '${unit.formatWeight(currentKg)} ${unit.label}',
-                        style: IronIQTheme.tabularNumeric.copyWith(
-                          fontSize: 15,
-                          color: IronIQPalette.of(context).inkSecondary,
-                        ),
-                      ),
-                      Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 8),
-                        child: Icon(
-                          Icons.arrow_forward_rounded,
-                          size: 16,
-                          color: IronIQPalette.of(context).inkMuted,
-                        ),
-                      ),
-                      Text(
-                        '${unit.formatWeight(proposedKg)} ${unit.label}',
-                        style: IronIQTheme.tabularNumeric.copyWith(
-                          fontSize: 16,
-                          color: IronIQPalette.of(context).inkPrimary,
-                        ),
-                      ),
-                      if (deltaKg.abs() >= 0.25) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          '${unit.formatWeight(currentKg)} ${unit.label}',
+                          style: IronIQTheme.tabularNumeric.copyWith(
+                            fontSize: 15,
+                            color: IronIQPalette.of(context).inkSecondary,
                           ),
-                          decoration: BoxDecoration(
-                            color: deltaKg > 0
-                                ? IronIQPalette.of(context).semanticSuccessTint
-                                : IronIQPalette.of(context).accentSignalTint,
-                            borderRadius: BorderRadius.circular(8),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 16,
+                            color: IronIQPalette.of(context).inkMuted,
                           ),
-                          child: Text(
-                            '${deltaKg > 0 ? '+' : ''}${unit.formatWeight(deltaKg)} ${unit.label}',
-                            style: IronIQTheme.tabularNumeric.copyWith(
-                              fontSize: 12,
+                        ),
+                        Text(
+                          '${unit.formatWeight(proposedKg)} ${unit.label}',
+                          style: IronIQTheme.tabularNumeric.copyWith(
+                            fontSize: 16,
+                            color: IronIQPalette.of(context).inkPrimary,
+                          ),
+                        ),
+                        if (deltaKg.abs() >= 0.25) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
                               color: deltaKg > 0
-                                  ? IronIQPalette.of(context).semanticSuccess
-                                  : IronIQPalette.of(context).accentSignal,
+                                  ? IronIQPalette.of(context)
+                                      .semanticSuccessTint
+                                  : IronIQPalette.of(context).accentSignalTint,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '${deltaKg > 0 ? '+' : ''}${unit.formatWeight(deltaKg)} ${unit.label}',
+                              style: IronIQTheme.tabularNumeric.copyWith(
+                                fontSize: 12,
+                                color: deltaKg > 0
+                                    ? IronIQPalette.of(context).semanticSuccess
+                                    : IronIQPalette.of(context).accentSignal,
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -1476,6 +1573,39 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
                 'Confirm Set · ${_weightCtrl.text.trim()} ${unit.label} × $_reps',
               ),
             ),
+            if (widget.canDelete) ...[
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                key: const Key('delete-set-in-sheet-btn'),
+                onPressed: () {
+                  Navigator.of(context).pop(
+                    _EditSetResult(
+                      weightText: _weightCtrl.text.trim(),
+                      repsText: '$_reps',
+                      rpe: _rpe,
+                      comment: _commentCtrl.text.trim(),
+                      applyToAllPending: false,
+                      deleteSet: true,
+                    ),
+                  );
+                },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: IronIQPalette.of(context).semanticDanger,
+                  side: BorderSide(
+                    color: IronIQPalette.of(context)
+                        .semanticDanger
+                        .withValues(alpha: 0.35),
+                    width: 1.0,
+                  ),
+                  minimumSize: const Size(double.infinity, 46),
+                  shape: const StadiumBorder(),
+                ),
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: Text(
+                  widget.setEntry.isWarmup ? 'Remove Warm-up' : 'Delete Set',
+                ),
+              ),
+            ],
           ],
         ),
       ),

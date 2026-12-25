@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ironiq_gym_app/agent/agent_safety.dart';
 import 'package:ironiq_gym_app/agent/deep_link_parser.dart';
 import 'package:ironiq_gym_app/agent/platform_agent_bridge.dart';
 import 'package:ironiq_gym_app/models/models.dart';
@@ -535,6 +536,631 @@ void main() {
 
       bridge.detach();
       messenger.setMockMethodCallHandler(channel, null);
+    });
+  });
+
+  group('Bulk deep-link batch & ignore_proposal tests', () {
+    test(
+        'mutating idgaf://agent/batch queues for user confirmation, applies on approve_proposal, and reverts cleanly in 1 tap',
+        () async {
+      final storage = InMemoryStorage();
+      final store = GymStore(storage: storage, seedInitialData: true);
+      await store.init(now: DateTime.utc(2026, 6, 15));
+
+      final initialRoutineId = store.activeRoutineId;
+      final initialTheme = store.themeMode;
+      final initialUnit = store.weightUnit;
+
+      final ops = [
+        {
+          'command': 'switch_routine',
+          'args': {'routineId': 'routine_full_body'},
+        },
+        {
+          'command': 'update_routine_exercise',
+          'args': {
+            'routineId': 'routine_full_body',
+            'dayId': 'day_fb_1',
+            'exerciseId': 'ex_leg_press',
+            'targetSets': 4,
+            'targetReps': 10,
+            'restSeconds': 120,
+          },
+        },
+        {
+          'command': 'update_routine_exercise',
+          'args': {
+            'routineId': 'routine_full_body',
+            'dayId': 'day_fb_1',
+            'exerciseId': 'ex_incline_db_press',
+            'targetSets': 4,
+            'targetReps': 8,
+            'restSeconds': 150,
+          },
+        },
+        {
+          'command': 'update_settings',
+          'args': {
+            'weightUnit': 'kg',
+            'themeMode': 'dark',
+            'aiRecommendationsEnabled': true,
+          },
+        },
+      ];
+      final encodedOps = Uri.encodeQueryComponent(jsonEncode(ops));
+      expect(encodedOps.length, greaterThan(AgentSafety.maxStringLength));
+
+      final uri = 'idgaf://agent/batch?actor=bulk-agent&ops=$encodedOps';
+      final queuedRes = await store.agentController.handleDeepLink(uri);
+
+      // Must queue for confirmation without mutating state yet
+      expect(queuedRes.ok, isTrue);
+      expect(queuedRes.command, 'batch');
+      expect(queuedRes.auditId, isNotNull);
+      expect(queuedRes.data?['queuedForApproval'], isTrue);
+      expect(queuedRes.data?['requiresConfirmation'], isTrue);
+      expect(queuedRes.data?['total'], 4);
+      expect(store.activeRoutineId, initialRoutineId);
+      expect(store.themeMode, initialTheme);
+
+      final pending = store.agentAuditLog
+          .firstWhere((e) => e.id == queuedRes.auditId);
+      expect(pending.status, AgentAuditStatus.proposed);
+      expect(pending.action, 'batch');
+      expect((pending.payload['opSummaries'] as List).length, 4);
+
+      // User confirms via approve_proposal -> executes all 4 ops
+      final approveRes = await store.agentController.executeCommand(
+        'approve_proposal',
+        {'auditId': queuedRes.auditId},
+      );
+      expect(approveRes.ok, isTrue);
+      expect(approveRes.data?['total'], 4);
+      expect(approveRes.data?['succeeded'], 4);
+      expect(approveRes.data?['failed'], 0);
+      expect((approveRes.data?['results'] as List).length, 4);
+
+      expect(store.activeRoutineId, 'routine_full_body');
+      expect(store.themeMode, AppThemeMode.dark);
+      expect(store.weightUnit, WeightUnit.kg);
+
+      final fbDay1 = store.activeRoutine.days
+          .firstWhere((d) => d.id == 'day_fb_1');
+      final legPress = fbDay1.exercises
+          .firstWhere((e) => e.exerciseId == 'ex_leg_press');
+      final inclinePress = fbDay1.exercises
+          .firstWhere((e) => e.exerciseId == 'ex_incline_db_press');
+      expect(legPress.targetSets, 4);
+      expect(legPress.targetReps, 10);
+      expect(legPress.restSeconds, 120);
+      expect(inclinePress.targetSets, 4);
+      expect(inclinePress.targetReps, 8);
+      expect(inclinePress.restSeconds, 150);
+
+      // 1-tap revert restores entire pre-batch state while preserving audit log
+      final revertRes = await store.agentController.executeCommand(
+        'revert_audit_entry',
+        {'auditId': queuedRes.auditId},
+      );
+      expect(revertRes.ok, isTrue);
+      expect(store.activeRoutineId, initialRoutineId);
+      expect(store.themeMode, initialTheme);
+      expect(store.weightUnit, initialUnit);
+      final revertedEntry = store.agentAuditLog
+          .firstWhere((e) => e.id == queuedRes.auditId);
+      expect(revertedEntry.status, AgentAuditStatus.reverted);
+    });
+
+    test('pure read-only batch executes immediately without queueing', () async {
+      final store = GymStore(storage: InMemoryStorage(), seedInitialData: true);
+      await store.init(now: DateTime.utc(2026, 6, 15));
+
+      final res = await store.agentController.executeCommand('batch', {
+        'ops': [
+          {'command': 'get_state'},
+          {'command': 'get_profile'},
+        ],
+      });
+      expect(res.ok, isTrue);
+      expect(res.data?['queuedForApproval'], isNull);
+      expect(res.data?['total'], 2);
+      expect(res.data?['succeeded'], 2);
+      expect(store.agentAuditLog, isEmpty);
+    });
+
+    test('batch rejects nested batch, >25 ops, empty ops, and forbidden keys fail-fast',
+        () async {
+      final store = GymStore(storage: InMemoryStorage(), seedInitialData: true);
+      await store.init(now: DateTime.utc(2026, 6, 15));
+      final initialRoutine = store.activeRoutineId;
+
+      // Nested batch rejected before any op runs
+      final nestedRes = await store.agentController.executeCommand('batch', {
+        'ops': [
+          {
+            'command': 'switch_routine',
+            'args': {'routineId': 'routine_hotel_travel'},
+          },
+          {
+            'command': 'batch',
+            'args': {
+              'ops': [
+                {'command': 'get_state'},
+              ],
+            },
+          },
+        ],
+      });
+      expect(nestedRes.ok, isFalse);
+      expect(nestedRes.error, contains('Nested "batch"'));
+      expect(store.activeRoutineId, initialRoutine);
+
+      // >25 ops rejected
+      final tooManyOps = List.generate(
+        AgentSafety.maxBatchOperations + 1,
+        (_) => {'command': 'get_state'},
+      );
+      final tooManyRes = await store.agentController.executeCommand('batch', {
+        'ops': tooManyOps,
+      });
+      expect(tooManyRes.ok, isFalse);
+      expect(tooManyRes.error, contains('exceeds maximum'));
+
+      // Empty ops rejected
+      final emptyRes = await store.agentController.executeCommand('batch', {
+        'ops': <Map<String, dynamic>>[],
+      });
+      expect(emptyRes.ok, isFalse);
+
+      // Forbidden key inside nested args rejected fail-fast
+      final protoRes = await store.agentController.executeCommand('batch', {
+        'ops': [
+          {
+            'command': 'switch_routine',
+            'args': {'routineId': 'routine_hotel_travel'},
+          },
+          {
+            'command': 'update_settings',
+            'args': {'__proto__': 'polluted'},
+          },
+        ],
+      });
+      expect(protoRes.ok, isFalse);
+      expect(protoRes.error, contains('Forbidden'));
+      expect(store.activeRoutineId, initialRoutine);
+    });
+
+    test('approved batch respects stopOnError=true vs stopOnError=false',
+        () async {
+      final store = GymStore(storage: InMemoryStorage(), seedInitialData: true);
+      await store.init(now: DateTime.utc(2026, 6, 15));
+
+      final queuedStop = await store.agentController.executeCommand('batch', {
+        'stopOnError': true,
+        'ops': [
+          {
+            'command': 'switch_routine',
+            'args': {'routineId': 'nonexistent_routine'},
+          },
+          {
+            'command': 'update_settings',
+            'args': {'themeMode': 'dark'},
+          },
+        ],
+      });
+      expect(queuedStop.ok, isTrue);
+      expect(queuedStop.data?['queuedForApproval'], isTrue);
+
+      final stopRes = await store.agentController.executeCommand(
+        'approve_proposal',
+        {'auditId': queuedStop.auditId},
+      );
+      expect(stopRes.ok, isFalse);
+      expect(stopRes.data?['executed'], 1);
+      expect(stopRes.data?['failed'], 1);
+      expect(store.themeMode, isNot(AppThemeMode.dark));
+
+      final queuedCont = await store.agentController.executeCommand('batch', {
+        'stopOnError': false,
+        'ops': [
+          {
+            'command': 'switch_routine',
+            'args': {'routineId': 'nonexistent_routine'},
+          },
+          {
+            'command': 'update_settings',
+            'args': {'themeMode': 'dark'},
+          },
+        ],
+      });
+      expect(queuedCont.ok, isTrue);
+
+      final contRes = await store.agentController.executeCommand(
+        'approve_proposal',
+        {'auditId': queuedCont.auditId},
+      );
+      expect(contRes.ok, isFalse);
+      expect(contRes.data?['executed'], 2);
+      expect(contRes.data?['succeeded'], 1);
+      expect(contRes.data?['failed'], 1);
+      expect(store.themeMode, AppThemeMode.dark);
+    });
+
+    test('ignore_proposal marks pending proposal Ignored and persists across reload',
+        () async {
+      final storage = InMemoryStorage();
+      final store = GymStore(storage: storage, seedInitialData: true);
+      await store.init(now: DateTime.utc(2026, 6, 15));
+
+      final prop = await store.agentController.executeCommand(
+        'propose_adjustment',
+        {
+          'exerciseId': 'ex_barbell_bench_press',
+          'weightKg': 75.0,
+          'reps': 8,
+          'reason': 'Optional deload',
+        },
+      );
+      expect(prop.ok, isTrue);
+
+      final ignoreRes = await store.agentController.handleDeepLink(
+        'idgaf://agent/ignore_proposal?auditId=${prop.auditId}',
+      );
+      expect(ignoreRes.ok, isTrue);
+      expect(ignoreRes.auditId, prop.auditId);
+
+      // Ignoring again fails because it is no longer proposed
+      final secondIgnore = await store.agentController.executeCommand(
+        'ignore_proposal',
+        {'auditId': prop.auditId},
+      );
+      expect(secondIgnore.ok, isFalse);
+
+      // Persists across reload
+      final reloaded = GymStore(storage: storage, seedInitialData: true);
+      await reloaded.init(now: DateTime.utc(2026, 6, 15));
+      final entry =
+          reloaded.agentAuditLog.firstWhere((e) => e.id == prop.auditId);
+      expect(entry.status, AgentAuditStatus.ignored);
+    });
+
+    test(
+        'parseUri accepts >1024..8192 bulk URI, rejects >8192, and executeCommand/parseIntentPayload reject deep/sibling/trimmed forbidden keys, nesting >32, and invalid ops',
+        () async {
+      final store = GymStore(storage: InMemoryStorage(), seedInitialData: true);
+      await store.init(now: DateTime.utc(2026, 6, 15));
+
+      // 1) Dart parseUri accepts >1024 && <=8192 batch URI and rejects >8192
+      final manyOps = List.generate(
+        20,
+        (i) => {
+          'command': 'update_settings',
+          'args': {'trainingPhase': 'Phase$i'},
+        },
+      );
+      final encodedMany = Uri.encodeQueryComponent(jsonEncode(manyOps));
+      final longUri = 'idgaf://agent/batch?ops=$encodedMany';
+      expect(longUri.length, greaterThan(1024));
+      expect(longUri.length, lessThanOrEqualTo(AgentSafety.maxUriLength));
+      final parsedLong = AgentDeepLinkParser.parseUri(longUri);
+      expect(parsedLong.command, 'batch');
+      expect((parsedLong.args['ops'] as String).length,
+          equals(jsonEncode(manyOps).length));
+
+      final overLimitUri =
+          'idgaf://agent/batch?ops=${'a' * AgentSafety.maxUriLength}';
+      expect(
+        () => AgentDeepLinkParser.parseUri(overLimitUri),
+        throwsA(isA<DeepLinkParseException>()),
+      );
+
+      // 2) executeCommand rejects trimmed top-level forbidden key & nested map
+      final trimmedKeyRes = await store.agentController.executeCommand(
+        'update_settings',
+        {' __proto__ ': 'polluted'},
+      );
+      expect(trimmedKeyRes.ok, isFalse);
+
+      // 3) batch rejects sibling field containing nested forbidden key
+      final siblingRes = await store.agentController.executeCommand('batch', {
+        'ops': [
+          {
+            'command': 'get_state',
+            'meta': {'__proto__': 'x'},
+          },
+        ],
+      });
+      expect(siblingRes.ok, isFalse);
+
+      // 4) Excessive nesting depth (>32) rejected fail-fast
+      dynamic deep = {'leaf': 1};
+      for (var i = 0; i < 40; i++) {
+        deep = {'nested': deep};
+      }
+      final deepRes = await store.agentController.executeCommand('batch', {
+        'ops': [
+          {'command': 'get_state', 'args': deep},
+        ],
+      });
+      expect(deepRes.ok, isFalse);
+
+      // 5) parseIntentPayload rejects oversized ops, control-char ops, non-batch ops List, and forbidden key in ops List
+      expect(
+        () => AgentDeepLinkParser.parseIntentPayload({
+          'command': 'batch',
+          'ops': 'a' * (AgentSafety.maxUriLength + 1),
+        }),
+        throwsA(isA<DeepLinkParseException>()),
+      );
+      expect(
+        () => AgentDeepLinkParser.parseIntentPayload({
+          'command': 'batch',
+          'ops': '[{"command":"get_state"}]\u0000',
+        }),
+        throwsA(isA<DeepLinkParseException>()),
+      );
+      expect(
+        () => AgentDeepLinkParser.parseIntentPayload({
+          'command': 'get_state',
+          'ops': [
+            {'command': 'get_state'},
+          ],
+        }),
+        throwsA(isA<DeepLinkParseException>()),
+      );
+      expect(
+        () => AgentDeepLinkParser.parseIntentPayload({
+          'command': 'batch',
+          'ops': [
+            {
+              'command': 'get_state',
+              'args': {'constructor': 'evil'},
+            },
+          ],
+        }),
+        throwsA(isA<DeepLinkParseException>()),
+      );
+
+      // 6) Unknown op keys (e.g. flat params) and JSON-escaped control chars in keys rejected
+      final unknownOpKeyRes = await store.agentController.executeCommand(
+        'batch',
+        {
+          'ops': [
+            {'command': 'get_state', 'extra': 1},
+          ],
+        },
+      );
+      expect(unknownOpKeyRes.ok, isFalse);
+      expect(unknownOpKeyRes.error, contains('Unknown key'));
+
+      final ctrlKeyUri =
+          'idgaf://agent/batch?ops=${Uri.encodeQueryComponent(r'[{"command":"update_settings","args":{"reason\u0000":"bad"}}]')}'
+          ;
+      final ctrlKeyRes = await store.agentController.handleDeepLink(ctrlKeyUri);
+      expect(ctrlKeyRes.ok, isFalse);
+    });
+
+    test(
+        'batch revert preserves post-batch workouts & unrelated body metrics, deletes batch QR metrics, never embeds sessions, and rejects tampered overrides',
+        () async {
+      final store = GymStore(storage: InMemoryStorage(), seedInitialData: true);
+      await store.init(now: DateTime.utc(2026, 6, 15));
+
+      final initialMetricCount = store.bodyMetrics.length;
+      final initialSessionCount = store.sessions.length;
+
+      // Queue & approve a batch containing settings + QR body measurement
+      final queued = await store.agentController.executeCommand('batch', {
+        'ops': [
+          {
+            'command': 'update_settings',
+            'args': {'themeMode': 'dark'},
+          },
+          {
+            'command': 'import_qr_measurement',
+            'args': {
+              'rawQr': 'INBODY|WEIGHT=78.4|BF=14.2|SMM=36.5',
+            },
+          },
+        ],
+      });
+      expect(queued.ok, isTrue);
+      expect(queued.data?['queuedForApproval'], isTrue);
+
+      final approved = await store.agentController.executeCommand(
+        'approve_proposal',
+        {'auditId': queued.auditId},
+      );
+      expect(approved.ok, isTrue);
+      expect(store.themeMode, AppThemeMode.dark);
+      expect(store.bodyMetrics.length, initialMetricCount + 1);
+
+      // Verify previousState does NOT embed sessions
+      final batchEntry =
+          store.agentAuditLog.firstWhere((e) => e.id == queued.auditId);
+      final domainState =
+          batchEntry.previousState?['domainState'] as Map<String, dynamic>?;
+      expect(domainState, isNotNull);
+      expect(domainState!.containsKey('sessions'), isFalse);
+      expect(domainState.containsKey('bodyMetrics'), isFalse);
+
+      // Log a NEW workout and an UNRELATED body metric AFTER batch approval
+      await store.startWorkout(store.activeRoutine.days.first);
+      await store.finishActiveWorkout();
+      expect(store.sessions.length, initialSessionCount + 1);
+      final postBatchSessionId = store.sessions.last.id;
+
+      await store.addBodyMetric(weightKg: 79.1, bodyFatPercent: 14.0);
+      expect(store.bodyMetrics.length, initialMetricCount + 2);
+      final postBatchMetricId = store.bodyMetrics.last.id;
+
+      // Revert the batch -> theme restored, batch QR metric deleted, post-batch workout & unrelated metric PRESERVED
+      final reverted = await store.agentController.executeCommand(
+        'revert_audit_entry',
+        {'auditId': queued.auditId},
+      );
+      expect(reverted.ok, isTrue);
+      expect(store.themeMode, isNot(AppThemeMode.dark));
+      expect(store.sessions.any((s) => s.id == postBatchSessionId), isTrue);
+      expect(store.bodyMetrics.any((m) => m.id == postBatchMetricId), isTrue);
+      expect(store.bodyMetrics.length, initialMetricCount + 1);
+
+      // Tampered out-of-bounds override in previousState is rejected on revert
+      final tamperedId = 'audit_tampered_batch';
+      final badDomain = store.exportPreBatchDomainState();
+      badDomain['agentOverrides'] = {
+        'ex_barbell_bench_press': {
+          'exerciseId': 'ex_barbell_bench_press',
+          'weightKg': 9999.0,
+          'reps': 8,
+          'reason': 'Tampered',
+          'appliedAt': DateTime.utc(2026, 6, 15).toIso8601String(),
+          'auditId': 'audit_evil',
+        },
+      };
+      await store.appendAuditEntry(
+        AgentAuditEntry(
+          id: tamperedId,
+          timestamp: DateTime.utc(2026, 6, 15),
+          actor: 'attacker',
+          action: 'batch',
+          summary: 'Tampered batch',
+          payload: const {'ops': []},
+          previousState: {'domainState': badDomain},
+          status: AgentAuditStatus.applied,
+        ),
+      );
+      final tamperedRevert = await store.agentController.executeCommand(
+        'revert_audit_entry',
+        {'auditId': tamperedId},
+      );
+      expect(tamperedRevert.ok, isFalse);
+    });
+
+    test(
+        'propose_adjustment-only batch lands directly in Inbox without double confirmation, approve_proposal is blocked inside batch, 12-op batch promotes to index 0 & reverts children, and opSummaries are sanitized',
+        () async {
+      final store = GymStore(storage: InMemoryStorage(), seedInitialData: true);
+      await store.init(now: DateTime.utc(2026, 6, 15));
+
+      // 1) 3-op propose_adjustment batch executes immediately (no double confirmation)
+      final propBatch = await store.agentController.executeCommand('batch', {
+        'ops': [
+          {
+            'command': 'propose_adjustment',
+            'args': {
+              'exerciseId': 'ex_barbell_bench_press',
+              'weightKg': 75.0,
+              'reps': 8,
+              'reason': 'Deload #1',
+            },
+          },
+          {
+            'command': 'propose_adjustment',
+            'args': {
+              'exerciseId': 'ex_barbell_back_squat',
+              'weightKg': 95.0,
+              'reps': 5,
+              'reason': 'Deload #2',
+            },
+          },
+          {
+            'command': 'propose_adjustment',
+            'args': {
+              'exerciseId': 'ex_barbell_row',
+              'weightKg': 60.0,
+              'reps': 10,
+              'reason': 'Deload #3',
+            },
+          },
+        ],
+      });
+      expect(propBatch.ok, isTrue);
+      expect(propBatch.data?['queuedForApproval'], isNull);
+      expect(propBatch.data?['succeeded'], 3);
+      expect(
+        store.agentAuditLog
+            .where((e) => e.status == AgentAuditStatus.proposed)
+            .length,
+        3,
+      );
+
+      // 2) approve_proposal inside batch is rejected fail-fast
+      final pendingId = store.agentAuditLog.first.id;
+      final blockedApprove = await store.agentController.executeCommand(
+        'batch',
+        {
+          'ops': [
+            {
+              'command': 'approve_proposal',
+              'args': {'auditId': pendingId},
+            },
+          ],
+        },
+      );
+      expect(blockedApprove.ok, isFalse);
+      expect(blockedApprove.error, contains('approve_proposal'));
+
+      // 3) 12-op approved batch promotes parent to agentAuditLog.first & marks children reverted on revert
+      final twelveOps = List.generate(
+        12,
+        (i) => {
+          'command': 'update_settings',
+          'args': {'trainingPhase': 'Block ${i + 1}'},
+        },
+      );
+      final queued12 = await store.agentController.executeCommand('batch', {
+        'ops': twelveOps,
+      });
+      expect(queued12.ok, isTrue);
+      expect(queued12.data?['queuedForApproval'], isTrue);
+
+      final approved12 = await store.agentController.executeCommand(
+        'approve_proposal',
+        {'auditId': queued12.auditId},
+      );
+      expect(approved12.ok, isTrue);
+      expect(store.agentAuditLog.first.id, queued12.auditId);
+      expect(store.agentAuditLog.first.status, AgentAuditStatus.applied);
+      final childIds =
+          (store.agentAuditLog.first.previousState?['childAuditIds'] as List)
+              .cast<String>();
+      expect(childIds.length, 12);
+
+      final revert12 = await store.agentController.executeCommand(
+        'revert_audit_entry',
+        {'auditId': queued12.auditId},
+      );
+      expect(revert12.ok, isTrue);
+      for (final cid in childIds) {
+        final child = store.agentAuditLog.firstWhere((e) => e.id == cid);
+        expect(child.status, AgentAuditStatus.reverted);
+      }
+
+      // 4) JSON-escaped control chars & huge strings in op args are sanitized in opSummaries
+      final hugePhase = 'X' * 500;
+      final dirtyRes = await store.agentController.executeCommand('batch', {
+        'ops': [
+          {
+            'command': 'update_settings',
+            'args': {'trainingPhase': 'Clean\u0000$hugePhase'},
+          },
+        ],
+      });
+      expect(dirtyRes.ok, isTrue);
+      final dirtyEntry =
+          store.agentAuditLog.firstWhere((e) => e.id == dirtyRes.auditId);
+      final opSummaries =
+          (dirtyEntry.payload['opSummaries'] as List).cast<String>();
+      expect(opSummaries.first.contains('\u0000'), isFalse);
+      expect(
+        opSummaries.first.length,
+        lessThanOrEqualTo(AgentSafety.maxStringLength),
+      );
+      expect(
+        dirtyEntry.summary.length,
+        lessThanOrEqualTo(AgentSafety.maxStringLength),
+      );
     });
   });
 }

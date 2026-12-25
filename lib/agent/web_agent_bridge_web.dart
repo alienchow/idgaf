@@ -99,7 +99,7 @@ void registerWebAgentBridgeImpl(AgentController controller) {
         return (args: const {}, error: 'All argument keys must be strings.');
       }
       final key = entry.key as String;
-      if (AgentSafety.forbiddenKeys.contains(key)) {
+      if (AgentSafety.forbiddenKeys.contains(key.trim())) {
         return (args: const {}, error: 'Forbidden argument key "$key".');
       }
       converted[key] = entry.value;
@@ -117,7 +117,7 @@ void registerWebAgentBridgeImpl(AgentController controller) {
   Map<String, dynamic> map,
 ) {
   for (final key in map.keys) {
-    if (AgentSafety.forbiddenKeys.contains(key)) {
+    if (AgentSafety.forbiddenKeys.contains(key.trim())) {
       return (args: const {}, error: 'Forbidden argument key "$key".');
     }
   }

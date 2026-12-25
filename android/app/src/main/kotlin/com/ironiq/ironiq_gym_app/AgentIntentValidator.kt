@@ -13,7 +13,7 @@ object AgentIntentValidator {
     const val ACTION_AGENT_COMMAND = "com.ironiq.ironiq_gym_app.AGENT_COMMAND"
     const val CHANNEL_NAME = "com.ironiq.ironiq_gym_app/agent"
     const val ALLOWED_SCHEME = "idgaf"
-    const val MAX_URI_LENGTH = 1024
+    const val MAX_URI_LENGTH = 8192
     const val MAX_STRING_LENGTH = 256
     const val MAX_QR_LENGTH = 8192
 
@@ -29,6 +29,7 @@ object AgentIntentValidator {
         "apply_adjustment",
         "approve_proposal",
         "reject_proposal",
+        "ignore_proposal",
         "revert_audit_entry",
         "switch_routine",
         "set_aggressiveness",
@@ -44,6 +45,7 @@ object AgentIntentValidator {
         "update_routine_exercise",
         "add_routine_exercise",
         "remove_routine_exercise",
+        "batch",
     )
 
     private val forbiddenKeys: Set<String> = setOf(
@@ -148,10 +150,15 @@ object AgentIntentValidator {
 
             when (value) {
                 is String -> {
-                    val clean = if (cleanKey == "rawQr") {
-                        sanitizeQrPayload(value, maxLength = MAX_QR_LENGTH)
-                    } else {
-                        sanitizeText(value, maxLength = MAX_STRING_LENGTH)
+                    val clean = when (cleanKey) {
+                        "rawQr" -> sanitizeQrPayload(value, maxLength = MAX_QR_LENGTH)
+                        "ops" -> {
+                            if (value.length > MAX_URI_LENGTH || controlCharRegex.containsMatchIn(value)) {
+                                return null
+                            }
+                            value.trim().takeIf { it.isNotEmpty() }
+                        }
+                        else -> sanitizeText(value, maxLength = MAX_STRING_LENGTH)
                     } ?: continue
                     sanitized[cleanKey] = clean
                 }

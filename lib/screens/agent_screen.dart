@@ -191,40 +191,90 @@ class _AgentScreenState extends State<AgentScreen> {
     );
   }
 
+  String _formatRelativeTime(DateTime timestamp) {
+    final diff = DateTime.now().difference(timestamp);
+    if (diff.isNegative || diff.inMinutes < 1) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    if (diff.inDays < 7) return '${diff.inDays}d ago';
+    return '${timestamp.month}/${timestamp.day}';
+  }
+
+  String _formatActorLabel(String actor) {
+    final clean = actor.trim().toLowerCase();
+    return switch (clean) {
+      'coach-ai' => 'Coach AI',
+      'deep-link' || 'console-deeplink' => 'Deep Link',
+      'android-intent' => 'Android Intent',
+      'web-agent' || 'agent' || 'bulk-agent' || 'mobile-coach' =>
+        'Connected Agent',
+      _ => _titleCaseSlug(actor, fallback: 'Connected Agent'),
+    };
+  }
+
+  String _formatActionLabel(String action) {
+    return switch (action.trim().toLowerCase()) {
+      'propose_adjustment' => 'Load Adjustment',
+      'apply_adjustment' => 'Load Override',
+      'batch' => 'Bulk Update',
+      'update_settings' => 'Preferences',
+      'switch_routine' => 'Routine Switch',
+      'update_routine_exercise' => 'Routine Edit',
+      'add_routine_exercise' => 'Add Exercise',
+      'remove_routine_exercise' => 'Remove Exercise',
+      'apply_routine_swap' => 'Exercise Swap',
+      'set_aggressiveness' => 'Progression Pace',
+      'update_profile' => 'Profile',
+      'import_qr_measurement' => 'Body Scan QR',
+      _ => _titleCaseSlug(action, fallback: 'Agent Action'),
+    };
+  }
+
+  String _titleCaseSlug(String raw, {required String fallback}) {
+    final words = raw
+        .trim()
+        .replaceAll(RegExp(r'[_-]+'), ' ')
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    if (words.isEmpty) return fallback;
+    return words
+        .map((w) => w.length == 1
+            ? w.toUpperCase()
+            : '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}')
+        .join(' ');
+  }
+
+  String _proposalTitle(AgentAuditEntry entry) {
+    if (entry.action == 'batch') {
+      final ops = entry.payload['ops'];
+      final count = ops is List ? ops.length : 0;
+      return count > 0
+          ? 'Bulk Update Proposal ($count ${count == 1 ? 'action' : 'actions'})'
+          : 'Bulk Update Proposal';
+    }
+    return switch (entry.action) {
+      'propose_adjustment' => 'Load Adjustment Proposal',
+      _ => 'Agent Proposal',
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = GymStoreScope.of(context);
     final schemas = store.agentController.getToolSchemas();
     final unit = store.weightUnit;
+    final palette = IronIQPalette.of(context);
 
-    // Pick live exercise for Coach AI Proposal Card (pending proposal or Squat/Bench)
     final pendingProposals = store.agentAuditLog
         .where((e) => e.status == AgentAuditStatus.proposed)
         .toList();
-    final activePending =
-        pendingProposals.isNotEmpty ? pendingProposals.first : null;
-
-    const defaultExId = 'ex_barbell_back_squat';
-    final fallbackEx = store.exerciseById(defaultExId) ??
-        store.exerciseById('ex_barbell_bench_press') ??
-        store.allExercises.first;
-    final baselinePred = store.predictBaselineForExercise(
-      fallbackEx.id,
-      desiredReps: 5,
-    );
-    final currentLoadKg = baselinePred.recommendedWeightKg > 0
-        ? baselinePred.recommendedWeightKg
-        : 100.0;
-    final proposedDeloadKg =
-        ((currentLoadKg * 0.95) / 2.5).round() * 2.5;
-    final sessionCount = store.sessions.length;
-    final recoveryScore = sessionCount >= 3 ? 68 : 82;
 
     return SafeArea(
       bottom: false,
       child: Column(
         children: [
-          // Storyboard C Header harmonized in Storyboard A palette
+          // Header
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
             child: Row(
@@ -242,7 +292,7 @@ class _AgentScreenState extends State<AgentScreen> {
                             height: 7,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: IronIQPalette.of(context).semanticSuccess,
+                              color: palette.semanticSuccess,
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -252,7 +302,7 @@ class _AgentScreenState extends State<AgentScreen> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: IronIQTheme.bodySecondary.copyWith(
-                                color: IronIQPalette.of(context).inkSecondary,
+                                color: palette.inkSecondary,
                               ),
                             ),
                           ),
@@ -261,7 +311,7 @@ class _AgentScreenState extends State<AgentScreen> {
                     ],
                   ),
                 ),
-                IronIQPalette.of(context).iconBadge(
+                palette.iconBadge(
                   Icons.auto_awesome_rounded,
                   size: 40,
                   iconSize: 20,
@@ -277,156 +327,127 @@ class _AgentScreenState extends State<AgentScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // 1. Conversational Assistant Insight Card (Storyboard C)
-                  Container(
-                    width: double.infinity,
-                    decoration: IronIQPalette.of(context).cardDecoration(),
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        IronIQPalette.of(context).iconBadge(
-                          Icons.chat_bubble_outline_rounded,
-                          size: 36,
-                          iconSize: 18,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            activePending != null
-                                ? 'Pending proposal ready for review: ${activePending.summary}'
-                                : 'Based on your last ${sessionCount.clamp(1, 3)} ${sessionCount.clamp(1, 3) == 1 ? 'workout' : 'workouts'}, your recovery score is $recoveryScore%. Let\'s adapt today\'s ${fallbackEx.name.toLowerCase()} session to manage fatigue.',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w400,
-                              color: IronIQPalette.of(context).inkPrimary,
-                              height: 1.4,
+                  // 1. Coach Inbox (real pending proposals + Inbox Zero)
+                  Column(
+                    key: const Key('coach-inbox-section'),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Text(
+                                  'Inbox',
+                                  style: IronIQTheme.cardTitle.copyWith(
+                                    color: palette.inkPrimary,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: pendingProposals.isNotEmpty
+                                          ? palette.accentSignalTint
+                                          : palette.semanticSuccessTint,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      pendingProposals.isNotEmpty
+                                          ? '${pendingProposals.length} unread'
+                                          : 'All caught up',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: pendingProposals.isNotEmpty
+                                            ? palette.accentSignal
+                                            : palette.semanticSuccess,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // 2. Structured Proposal Card with Tabular Stat-Diff Arrow (Storyboard C + #79/#80)
-                  Container(
-                    key: const Key('coach-proposal-card'),
-                    width: double.infinity,
-                    decoration: IronIQPalette.of(context).cardDecoration(),
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            IronIQPalette.of(context).iconBadge(
-                              Icons.tune_rounded,
-                              size: 36,
-                              iconSize: 18,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                activePending != null
-                                    ? 'Agent Proposal'
-                                    : 'Deload Proposal',
-                                style: IronIQTheme.cardTitle,
+                          if (pendingProposals.length > 1) ...[
+                            const SizedBox(width: 6),
+                            TextButton(
+                              key: const Key('inbox-mark-all-read-btn'),
+                              onPressed: () async {
+                                final count =
+                                    await store.ignoreAllPendingProposals();
+                                if (!context.mounted || count == 0) return;
+                                ScaffoldMessenger.of(context)
+                                  ..hideCurrentSnackBar()
+                                  ..showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Marked $count proposals as read.',
+                                      ),
+                                    ),
+                                  );
+                              },
+                              style: TextButton.styleFrom(
+                                foregroundColor: palette.inkSecondary,
+                                minimumSize: const Size(0, 44),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: IronIQPalette.of(context).semanticSuccessTint,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                'Recommended',
+                              child: const Text(
+                                'Mark all read',
+                                maxLines: 1,
+                                softWrap: false,
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 13,
                                   fontWeight: FontWeight.w600,
-                                  color: IronIQPalette.of(context).semanticSuccess,
                                 ),
                               ),
                             ),
                           ],
-                        ),
-                        const SizedBox(height: 14),
-                        if (activePending != null) ...[
-                          Text(
-                            activePending.summary,
-                            style: IronIQTheme.tabularNumeric.copyWith(
-                              fontSize: 15.5,
-                            ),
-                          ),
-                          if (activePending.safetyNotes != null) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              activePending.safetyNotes!,
-                              style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
-                            ),
-                          ],
-                        ] else ...[
-                          // Before value
-                          Text(
-                            '${fallbackEx.name}: ${unit.formatWeight(currentLoadKg)} ${unit.label} × 5',
-                            style: IronIQTheme.tabularNumeric.copyWith(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w500,
-                              color: IronIQPalette.of(context).inkSecondary,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          // Vertical arrow + signed delta + proposed value
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (pendingProposals.isEmpty)
+                        Container(
+                          key: const Key('coach-inbox-empty'),
+                          width: double.infinity,
+                          decoration: palette.cardDecoration(),
+                          padding: const EdgeInsets.all(20),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const SizedBox(width: 8),
-                              Icon(
-                                Icons.south_rounded,
-                                size: 22,
-                                color: IronIQPalette.of(context).inkMuted,
+                              palette.iconBadge(
+                                Icons.check_circle_outline_rounded,
+                                size: 40,
+                                iconSize: 20,
+                                backgroundColor: palette.semanticSuccessTint,
+                                iconColor: palette.semanticSuccess,
                               ),
-                              const SizedBox(width: 10),
+                              const SizedBox(width: 14),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: IronIQPalette.of(context)
-                                            .surfaceSubtle,
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        '-5% Deload',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          fontFeatures: const [
-                                            FontFeature.tabularFigures(),
-                                          ],
-                                          color: IronIQPalette.of(context)
-                                              .inkSecondary,
-                                        ),
+                                    Text(
+                                      'All caught up',
+                                      style: IronIQTheme.cardTitle.copyWith(
+                                        color: palette.inkPrimary,
                                       ),
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
-                                      '${unit.formatWeight(proposedDeloadKg)} ${unit.label} × 5 (Deload)',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: IronIQTheme.tabularNumeric.copyWith(
-                                        fontSize: 17,
-                                        color: IronIQPalette.of(context)
-                                            .inkPrimary,
+                                      'No pending Coach AI proposals. New recommendations appear here when your workouts trigger a signal or an agent sends a proposal.',
+                                      style: IronIQTheme.bodySecondary.copyWith(
+                                        color: palette.inkSecondary,
+                                        height: 1.4,
                                       ),
                                     ),
                                   ],
@@ -434,51 +455,322 @@ class _AgentScreenState extends State<AgentScreen> {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 12),
-                          const Divider(),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Text(
-                                'Sets:',
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: IronIQPalette.of(context).inkSecondary,
+                        )
+                      else
+                        ...pendingProposals.map(
+                          (entry) {
+                            final rawBatchList = entry.payload['opSummaries'];
+                            final batchSummaries = entry.action == 'batch' &&
+                                    rawBatchList is List
+                                ? rawBatchList.whereType<String>().toList()
+                                : const <String>[];
+                            return Container(
+                              key: Key('coach-inbox-item-${entry.id}'),
+                              width: double.infinity,
+                              margin: const EdgeInsets.only(bottom: 10),
+                              decoration: palette.cardDecoration(),
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 7),
+                                        child: Container(
+                                          width: 8,
+                                          height: 8,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: palette.accentSignal,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          _proposalTitle(entry),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: IronIQTheme.cardTitle.copyWith(
+                                            color: palette.inkPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${_formatActorLabel(entry.actor)} · ${_formatRelativeTime(entry.timestamp)}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: IronIQTheme.bodySecondary.copyWith(
+                                      color: palette.inkSecondary,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  if (batchSummaries.isNotEmpty) ...[
+                                    Text(
+                                      'Review these changes before updating your plan · 1-tap reversible',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: palette.inkSecondary,
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                    Builder(
+                                      builder: (context) {
+                                        final visible =
+                                            batchSummaries.take(5).toList();
+                                        final extra = batchSummaries.length -
+                                            visible.length;
+                                        return Container(
+                                          key: Key(
+                                            'inbox-batch-preview-${entry.id}',
+                                          ),
+                                          width: double.infinity,
+                                          margin:
+                                              const EdgeInsets.only(top: 10),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 10,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: palette.surfaceSubtle,
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: palette.borderHairline,
+                                              width: 1,
+                                            ),
+                                          ),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              for (var i = 0;
+                                                  i < visible.length;
+                                                  i++)
+                                                Padding(
+                                                  padding: EdgeInsets.only(
+                                                    bottom:
+                                                        i < visible.length - 1 ||
+                                                                extra > 0
+                                                            ? 4
+                                                            : 0,
+                                                  ),
+                                                  child: Text(
+                                                    '• ${visible[i]}',
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 13,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: palette.inkPrimary,
+                                                      height: 1.35,
+                                                    ),
+                                                  ),
+                                                ),
+                                              if (extra > 0)
+                                                Text(
+                                                  '+ $extra more ${extra == 1 ? 'action' : 'actions'}',
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: palette.inkSecondary,
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ] else
+                                    Text(
+                                      entry.summary,
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: palette.inkPrimary,
+                                        height: 1.4,
+                                      ),
+                                    ),
+                                if (entry.safetyNotes != null) ...[
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    entry.safetyNotes!,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: palette.semanticWarning,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 14),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: FilledButton(
+                                        key: Key('inbox-approve-${entry.id}'),
+                                        onPressed: () async {
+                                          final res = await _executeCommand(
+                                            store,
+                                            'approve_proposal',
+                                            {'auditId': entry.id},
+                                          );
+                                          if (!context.mounted) return;
+                                          ScaffoldMessenger.of(context)
+                                            ..hideCurrentSnackBar()
+                                            ..showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  res.ok
+                                                      ? (entry.action == 'batch'
+                                                          ? 'Bulk update approved and applied.'
+                                                          : 'Proposal approved and applied.')
+                                                      : (res.error ??
+                                                          'Could not approve proposal.'),
+                                                ),
+                                              ),
+                                            );
+                                        },
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: palette.accentSignal,
+                                          foregroundColor: Colors.white,
+                                          minimumSize: const Size(0, 44),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                          shape: const StadiumBorder(),
+                                        ),
+                                        child: Semantics(
+                                          label: 'Approve proposal ${entry.id}',
+                                          excludeSemantics: true,
+                                          child: const FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              'Approve',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              style: TextStyle(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: OutlinedButton(
+                                        key: Key('inbox-reject-${entry.id}'),
+                                        onPressed: () async {
+                                          await _executeCommand(
+                                            store,
+                                            'reject_proposal',
+                                            {'auditId': entry.id},
+                                          );
+                                        },
+                                        style: OutlinedButton.styleFrom(
+                                          backgroundColor: palette.surfaceCard,
+                                          foregroundColor: palette.inkPrimary,
+                                          side: BorderSide(
+                                            color: palette.borderStrong,
+                                            width: 1.0,
+                                          ),
+                                          minimumSize: const Size(0, 44),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                          shape: const StadiumBorder(),
+                                        ),
+                                        child: Semantics(
+                                          label: 'Reject proposal ${entry.id}',
+                                          excludeSemantics: true,
+                                          child: const FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              'Reject',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              style: TextStyle(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: TextButton(
+                                        key: Key('inbox-ignore-${entry.id}'),
+                                        onPressed: () async {
+                                          await _executeCommand(
+                                            store,
+                                            'ignore_proposal',
+                                            {'auditId': entry.id},
+                                          );
+                                        },
+                                        style: TextButton.styleFrom(
+                                          backgroundColor:
+                                              palette.surfaceSubtle,
+                                          foregroundColor: palette.inkSecondary,
+                                          minimumSize: const Size(0, 44),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                          shape: const StadiumBorder(),
+                                        ),
+                                        child: Semantics(
+                                          label:
+                                              'Mark proposal ${entry.id} as read and ignore',
+                                          excludeSemantics: true,
+                                          child: const FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  Icons.mark_email_read_outlined,
+                                                  size: 16,
+                                                ),
+                                                SizedBox(width: 4),
+                                                Text(
+                                                  'Ignore',
+                                                  maxLines: 1,
+                                                  softWrap: false,
+                                                  style: TextStyle(
+                                                    fontSize: 13.5,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                '4',
-                                style: IronIQTheme.tabularNumeric.copyWith(
-                                  fontSize: 15,
-                                  color: IronIQPalette.of(context).inkSecondary,
-                                ),
-                              ),
-                              Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 6),
-                                child: Icon(
-                                  Icons.arrow_forward_rounded,
-                                  size: 15,
-                                  color: IronIQPalette.of(context).inkMuted,
-                                ),
-                              ),
-                              Text(
-                                '3',
-                                style: IronIQTheme.tabularNumeric.copyWith(
-                                  fontSize: 15.5,
-                                  color: IronIQPalette.of(context).inkPrimary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ],
-                    ),
+                              ],
+                            ),
+                          );
+                          },
+                        ),
+                    ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
 
-                  // 3. Clean Outline Import FitNotes CSV Pill CTA (Storyboard C)
+                  // 2. Clean Outline Import FitNotes CSV Pill CTA
                   SizedBox(
                     width: double.infinity,
                     height: 52,
@@ -486,10 +778,10 @@ class _AgentScreenState extends State<AgentScreen> {
                       key: const Key('import-fitnotes-btn'),
                       onPressed: () => _showFitNotesImportSheet(context, store),
                       style: OutlinedButton.styleFrom(
-                        backgroundColor: IronIQPalette.of(context).surfaceCard,
-                        foregroundColor: IronIQPalette.of(context).inkPrimary,
+                        backgroundColor: palette.surfaceCard,
+                        foregroundColor: palette.inkPrimary,
                         side: BorderSide(
-                          color: IronIQPalette.of(context).borderStrong,
+                          color: palette.borderStrong,
                           width: 1.0,
                         ),
                         shape: const StadiumBorder(),
@@ -499,53 +791,6 @@ class _AgentScreenState extends State<AgentScreen> {
                         label: 'Import FitNotes CSV workout history',
                         excludeSemantics: true,
                         child: const Text('Import FitNotes CSV'),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-
-                  // 4. Primary Signal Orange Pill CTA (Storyboard C)
-                  SizedBox(
-                    width: double.infinity,
-                    height: 52,
-                    child: FilledButton(
-                      key: const Key('apply-coach-proposal-btn'),
-                      onPressed: () async {
-                        if (activePending != null) {
-                          await _executeCommand(
-                            store,
-                            'approve_proposal',
-                            {'auditId': activePending.id},
-                          );
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Proposal approved and applied.'),
-                              ),
-                            );
-                          }
-                        } else {
-                          await _executeCommand(store, 'propose_adjustment', {
-                            'exerciseId': fallbackEx.id,
-                            'weightKg': proposedDeloadKg,
-                            'reps': 5,
-                            'reason': 'Coach AI -5% deload for fatigue management',
-                          });
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Proposed ${unit.formatWeight(proposedDeloadKg)} ${unit.label} × 5 for ${fallbackEx.name}. Approve below or tap again to apply.',
-                                ),
-                              ),
-                            );
-                          }
-                        }
-                      },
-                      child: Text(
-                        activePending != null
-                            ? 'Approve & Apply Proposal'
-                            : 'Apply Deload & Start',
                       ),
                     ),
                   ),
@@ -697,6 +942,10 @@ class _AgentScreenState extends State<AgentScreen> {
                             IronIQPalette.of(context).semanticDangerTint,
                             IronIQPalette.of(context).semanticDanger,
                           ),
+                        AgentAuditStatus.ignored => (
+                            IronIQPalette.of(context).surfaceSubtle,
+                            IronIQPalette.of(context).inkSecondary,
+                          ),
                       };
                       return Container(
                         key: Key('audit-entry-${entry.id}'),
@@ -729,10 +978,12 @@ class _AgentScreenState extends State<AgentScreen> {
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
-                                    '${entry.action} · ${entry.actor}',
+                                    '${_formatActionLabel(entry.action)} · ${_formatActorLabel(entry.actor)}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary, fontSize: 12.5,
+                                    style: IronIQTheme.bodySecondary.copyWith(
+                                      color: IronIQPalette.of(context).inkSecondary,
+                                      fontSize: 12.5,
                                     ),
                                   ),
                                 ),
@@ -757,59 +1008,7 @@ class _AgentScreenState extends State<AgentScreen> {
                                 ),
                               ),
                             ],
-                            if (entry.status == AgentAuditStatus.proposed) ...[
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: FilledButton(
-                                      key: Key('approve-audit-${entry.id}'),
-                                      onPressed: () => _executeCommand(
-                                        store,
-                                        'approve_proposal',
-                                        {'auditId': entry.id},
-                                      ),
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor:
-                                            IronIQPalette.of(context).semanticSuccess,
-                                        foregroundColor: Colors.white,
-                                        minimumSize: const Size(48, 42),
-                                      ),
-                                      child: Semantics(
-                                        label:
-                                            'Approve agent proposal ${entry.id}',
-                                        excludeSemantics: true,
-                                        child: const Text('Approve'),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: OutlinedButton(
-                                      key: Key('reject-audit-${entry.id}'),
-                                      onPressed: () => _executeCommand(
-                                        store,
-                                        'reject_proposal',
-                                        {'auditId': entry.id},
-                                      ),
-                                      style: OutlinedButton.styleFrom(
-                                        foregroundColor:
-                                            IronIQPalette.of(context).semanticDanger,
-                                        minimumSize: const Size(48, 42),
-                                        shape: const StadiumBorder(),
-                                      ),
-                                      child: Semantics(
-                                        label:
-                                            'Reject agent proposal ${entry.id}',
-                                        excludeSemantics: true,
-                                        child: const Text('Reject'),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ] else if (entry.status ==
-                                AgentAuditStatus.applied) ...[
+                            if (entry.status == AgentAuditStatus.applied) ...[
                               const SizedBox(height: 8),
                               OutlinedButton.icon(
                                 key: Key('revert-audit-${entry.id}'),
@@ -819,7 +1018,7 @@ class _AgentScreenState extends State<AgentScreen> {
                                   {'auditId': entry.id},
                                 ),
                                 style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(48, 40),
+                                  minimumSize: const Size(48, 44),
                                 ),
                                 icon: const Icon(Icons.undo_rounded, size: 17),
                                 label: Semantics(

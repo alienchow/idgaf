@@ -31,7 +31,8 @@ class AgentSafety {
   static const double minAbsoluteStepAllowanceKg = 10.0;
   static const int maxStringLength = 256;
   static const int maxQrPayloadLength = 8192;
-  static const int maxUriLength = 1024;
+  static const int maxUriLength = 8192;
+  static const int maxBatchOperations = 25;
 
   static final RegExp _controlChars = RegExp(r'[\x00-\x1F\x7F]');
   static final RegExp _qrUnsafeControlChars =

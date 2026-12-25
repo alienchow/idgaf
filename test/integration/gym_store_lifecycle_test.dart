@@ -357,5 +357,78 @@ void main() {
       expect(reloaded.routines.length, equals(initialCount));
       expect(reloaded.hasMissingBuiltInRoutines, isFalse);
     });
+
+    test(
+        'reorderTrainingDaysInRoutine and reorderExercisesInActiveSession adjust indices, validate bounds, and persist across reload',
+        () async {
+      final storage = InMemoryStorage();
+      final store = GymStore(storage: storage, seedInitialData: true);
+      await store.init(now: DateTime.utc(2026, 6, 15));
+
+      final routine = store.activeRoutine;
+      expect(routine.days.length, greaterThanOrEqualTo(3));
+      final origDayIds = routine.days.map((d) => d.id).toList();
+
+      // Move first day (index 0) past second day (ReorderableListView newIndex = 2 -> targetIndex = 1)
+      expect(
+        await store.reorderTrainingDaysInRoutine(routine.id, 0, 2),
+        isTrue,
+      );
+      expect(
+        store.activeRoutine.days.map((d) => d.id).toList(),
+        equals([origDayIds[1], origDayIds[0], ...origDayIds.sublist(2)]),
+      );
+
+      // Out-of-bounds / no-op rejected cleanly
+      expect(
+        await store.reorderTrainingDaysInRoutine('missing_routine', 0, 2),
+        isFalse,
+      );
+      expect(
+        await store.reorderTrainingDaysInRoutine(routine.id, -1, 1),
+        isFalse,
+      );
+      expect(
+        await store.reorderTrainingDaysInRoutine(routine.id, 0, 0),
+        isFalse,
+      );
+
+      // Active session exercise reordering
+      expect(await store.reorderExercisesInActiveSession(0, 2), isFalse);
+      await store.startWorkout(store.activeRoutine.days.first);
+      final origExIds =
+          store.activeSession!.exercises.map((e) => e.exerciseId).toList();
+      expect(origExIds.length, greaterThanOrEqualTo(3));
+
+      expect(await store.reorderExercisesInActiveSession(0, 3), isTrue);
+      expect(
+        store.activeSession!.exercises.map((e) => e.exerciseId).toList(),
+        equals([
+          origExIds[1],
+          origExIds[2],
+          origExIds[0],
+          ...origExIds.sublist(3),
+        ]),
+      );
+      expect(await store.reorderExercisesInActiveSession(0, 0), isFalse);
+      expect(await store.reorderExercisesInActiveSession(-1, 2), isFalse);
+
+      // Verify both reorders persist across reload
+      final reloaded = GymStore(storage: storage, seedInitialData: true);
+      await reloaded.init(now: DateTime.utc(2026, 6, 15));
+      expect(
+        reloaded.activeRoutine.days.map((d) => d.id).toList(),
+        equals([origDayIds[1], origDayIds[0], ...origDayIds.sublist(2)]),
+      );
+      expect(
+        reloaded.activeSession!.exercises.map((e) => e.exerciseId).toList(),
+        equals([
+          origExIds[1],
+          origExIds[2],
+          origExIds[0],
+          ...origExIds.sublist(3),
+        ]),
+      );
+    });
   });
 }

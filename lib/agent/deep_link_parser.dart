@@ -45,6 +45,7 @@ class AgentDeepLinkParser {
     'apply_adjustment',
     'approve_proposal',
     'reject_proposal',
+    'ignore_proposal',
     'revert_audit_entry',
     'switch_routine',
     'set_aggressiveness',
@@ -60,6 +61,7 @@ class AgentDeepLinkParser {
     'update_routine_exercise',
     'add_routine_exercise',
     'remove_routine_exercise',
+    'batch',
   };
 
   static const Set<String> _intParams = {
@@ -148,6 +150,16 @@ class AgentDeepLinkParser {
           );
         }
         value = AgentSafety.sanitizeQrPayload(entry.value);
+      } else if (key == 'ops') {
+        if (AgentSafety.containsControlChars(entry.value)) {
+          throw const DeepLinkParseException(
+            'Query parameters must not contain control characters.',
+          );
+        }
+        value = AgentSafety.sanitizeText(
+          entry.value,
+          maxLength: AgentSafety.maxUriLength,
+        );
       } else {
         if (AgentSafety.containsControlChars(entry.value)) {
           throw const DeepLinkParseException(
@@ -246,10 +258,32 @@ class AgentDeepLinkParser {
         }
         args[key] = val;
       } else if (val is String) {
-        final cleaned = key == 'rawQr'
-            ? AgentSafety.sanitizeQrPayload(val)
-            : AgentSafety.sanitizeText(val);
+        final String cleaned;
+        if (key == 'rawQr') {
+          cleaned = AgentSafety.sanitizeQrPayload(val);
+        } else if (key == 'ops') {
+          if (val.length > AgentSafety.maxUriLength) {
+            throw const DeepLinkParseException(
+              'Parameter "ops" exceeds maximum length.',
+            );
+          }
+          if (AgentSafety.containsControlChars(val)) {
+            throw const DeepLinkParseException(
+              'Parameter "ops" must not contain control characters.',
+            );
+          }
+          cleaned = val.trim();
+        } else {
+          cleaned = AgentSafety.sanitizeText(val);
+        }
         args[key] = _coerceStringValue(key, cleaned);
+      } else if (key == 'ops' && val is List && command == 'batch') {
+        if (_containsForbiddenKeyOrExcessiveDepth(val)) {
+          throw const DeepLinkParseException(
+            'Forbidden key, non-string key, or excessive nesting in "ops".',
+          );
+        }
+        args[key] = val;
       } else {
         throw DeepLinkParseException(
           'Unsupported value type for parameter "$key".',
@@ -268,9 +302,38 @@ class AgentDeepLinkParser {
     return ParsedAgentDeepLink(command: command, args: args, actor: actor);
   }
 
+  static bool _containsForbiddenKeyOrExcessiveDepth(
+    dynamic value, {
+    int depth = 0,
+  }) {
+    if (depth > 32) return true;
+    if (value is Map) {
+      for (final entry in value.entries) {
+        final k = entry.key;
+        if (k is! String || AgentSafety.forbiddenKeys.contains(k.trim())) {
+          return true;
+        }
+        if (_containsForbiddenKeyOrExcessiveDepth(
+          entry.value,
+          depth: depth + 1,
+        )) {
+          return true;
+        }
+      }
+    } else if (value is List) {
+      for (final item in value) {
+        if (_containsForbiddenKeyOrExcessiveDepth(item, depth: depth + 1)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   static const Set<String> _boolParams = {
     'dryRun',
     'aiRecommendationsEnabled',
+    'stopOnError',
   };
 
   static dynamic _coerceStringValue(String key, String value) {

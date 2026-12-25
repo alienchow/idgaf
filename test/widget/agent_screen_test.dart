@@ -498,4 +498,247 @@ void main() {
     expect(aiSwitch, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'Coach Inbox shows Inbox Zero with no infinite deload loop, and supports Approve, Reject, Ignore (persisted), and Mark all read in Light & Dark at 360x800',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final storage = InMemoryStorage();
+    final store = GymStore(storage: storage, seedInitialData: true);
+    await store.init(now: DateTime.utc(2026, 6, 15));
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    // Dashboard Coach AI tile shows All Caught Up (no fake Deload Ready)
+    expect(find.text('All Caught Up'), findsOneWidget);
+    expect(find.text('Deload Ready'), findsNothing);
+
+    await tester.tap(find.text('Coach AI').first);
+    await tester.pumpAndSettle();
+
+    // Inbox Zero initially — no hardcoded Deload Proposal
+    expect(find.byKey(const Key('coach-inbox-section')), findsOneWidget);
+    expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
+    expect(find.text('Deload Proposal'), findsNothing);
+    expect(find.text('Apply Deload & Start'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Send 3 proposals into Inbox
+    final p1 = await store.agentController.executeCommand(
+      'propose_adjustment',
+      {
+        'exerciseId': 'ex_barbell_bench_press',
+        'weightKg': 75.0,
+        'reps': 8,
+        'reason': 'Deload bench press 10%',
+      },
+      actor: 'mobile-coach',
+    );
+    final p2 = await store.agentController.executeCommand(
+      'propose_adjustment',
+      {
+        'exerciseId': 'ex_barbell_back_squat',
+        'weightKg': 95.0,
+        'reps': 5,
+        'reason': 'Manage squat fatigue',
+      },
+      actor: 'mobile-coach',
+    );
+    final p3 = await store.agentController.executeCommand(
+      'propose_adjustment',
+      {
+        'exerciseId': 'ex_barbell_row',
+        'weightKg': 60.0,
+        'reps': 10,
+        'reason': 'Steady back volume',
+      },
+      actor: 'mobile-coach',
+    );
+    expect(p1.ok && p2.ok && p3.ok, isTrue);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('coach-inbox-empty')), findsNothing);
+    expect(find.text('3 unread'), findsOneWidget);
+    expect(find.byKey(const Key('inbox-mark-all-read-btn')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Check Dark Mode rendering with active Inbox items at 360x800
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('coach-inbox-item-${p1.auditId}')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await store.setThemeMode(AppThemeMode.light);
+    await tester.pumpAndSettle();
+
+    // 1) Approve p1
+    final approveP1 = find.byKey(Key('inbox-approve-${p1.auditId}'));
+    await tester.ensureVisible(approveP1);
+    await tester.pumpAndSettle();
+    await tester.tap(approveP1);
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('coach-inbox-item-${p1.auditId}')), findsNothing);
+    expect(store.agentOverrides.containsKey('ex_barbell_bench_press'), isTrue);
+    expect(find.text('2 unread'), findsOneWidget);
+
+    // 2) Reject p2
+    final rejectP2 = find.byKey(Key('inbox-reject-${p2.auditId}'));
+    await tester.ensureVisible(rejectP2);
+    await tester.pumpAndSettle();
+    await tester.tap(rejectP2);
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('coach-inbox-item-${p2.auditId}')), findsNothing);
+    expect(find.text('1 unread'), findsOneWidget);
+
+    // 3) Ignore (mark as read) p3
+    final ignoreP3 = find.byKey(Key('inbox-ignore-${p3.auditId}'));
+    await tester.ensureVisible(ignoreP3);
+    await tester.pumpAndSettle();
+    await tester.tap(ignoreP3);
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('coach-inbox-item-${p3.auditId}')), findsNothing);
+    expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
+    expect(find.text('Ignored'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Verify Ignored status persists across store reload and never returns to Inbox
+    final reloaded = GymStore(storage: storage, seedInitialData: true);
+    await reloaded.init(now: DateTime.utc(2026, 6, 15));
+    expect(
+      reloaded.agentAuditLog
+          .where((e) => e.status == AgentAuditStatus.proposed),
+      isEmpty,
+    );
+    expect(
+      reloaded.agentAuditLog.firstWhere((e) => e.id == p3.auditId).status,
+      AgentAuditStatus.ignored,
+    );
+
+    // 4) Mark all read clears multiple pending proposals at once
+    await store.agentController.executeCommand(
+      'propose_adjustment',
+      {
+        'exerciseId': 'ex_barbell_row',
+        'weightKg': 62.5,
+        'reps': 10,
+        'reason': 'Batch unread #1',
+      },
+    );
+    await store.agentController.executeCommand(
+      'propose_adjustment',
+      {
+        'exerciseId': 'ex_barbell_back_squat',
+        'weightKg': 92.5,
+        'reps': 5,
+        'reason': 'Batch unread #2',
+      },
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('2 unread'), findsOneWidget);
+
+    final markAllBtn = find.byKey(const Key('inbox-mark-all-read-btn'));
+    await tester.ensureVisible(markAllBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(markAllBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
+    expect(
+      store.agentAuditLog.where((e) => e.status == AgentAuditStatus.proposed),
+      isEmpty,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Mutating bulk deep link queues Bulk Update Proposal in Coach Inbox with bullet preview, applies on Approve, and reverts in 1 tap at 360x800',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    final initialRoutineId = store.activeRoutineId;
+    final initialTheme = store.themeMode;
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Coach AI').first);
+    await tester.pumpAndSettle();
+
+    // Queue a 3-op mutating batch via deep link
+    final batchRes = await store.agentController.executeCommand(
+      'batch',
+      {
+        'ops': [
+          {
+            'command': 'switch_routine',
+            'args': {'routineId': 'routine_full_body'},
+          },
+          {
+            'command': 'update_routine_exercise',
+            'args': {
+              'routineId': 'routine_full_body',
+              'dayId': 'day_fb_1',
+              'exerciseId': 'ex_leg_press',
+              'targetSets': 4,
+              'targetReps': 10,
+              'restSeconds': 120,
+            },
+          },
+          {
+            'command': 'update_settings',
+            'args': {'themeMode': 'dark'},
+          },
+        ],
+      },
+      actor: 'bulk-agent',
+    );
+    expect(batchRes.ok, isTrue);
+    expect(batchRes.data?['queuedForApproval'], isTrue);
+    // Nothing applied yet before user confirmation
+    expect(store.activeRoutineId, initialRoutineId);
+    expect(store.themeMode, initialTheme);
+
+    await tester.pumpAndSettle();
+
+    // Renders Bulk Update Proposal (3 actions) + bullet preview
+    expect(find.text('Bulk Update Proposal (3 actions)'), findsOneWidget);
+    expect(
+      find.byKey(Key('inbox-batch-preview-${batchRes.auditId}')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    // Tap Approve -> applies all 3 mutations & clears Inbox
+    final approveBtn = find.byKey(Key('inbox-approve-${batchRes.auditId}'));
+    await tester.ensureVisible(approveBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(approveBtn);
+    await tester.pumpAndSettle();
+
+    expect(store.activeRoutineId, 'routine_full_body');
+    expect(store.themeMode, AppThemeMode.dark);
+    expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Tap Revert Change on the batch Audit Log entry -> restores pre-batch state
+    final revertBtn = find.byKey(Key('revert-audit-${batchRes.auditId}'));
+    await tester.scrollUntilVisible(
+      revertBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(revertBtn);
+    await tester.pumpAndSettle();
+
+    expect(store.activeRoutineId, initialRoutineId);
+    expect(store.themeMode, initialTheme);
+    expect(tester.takeException(), isNull);
+  });
 }

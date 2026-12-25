@@ -212,6 +212,89 @@ class GymStore extends ChangeNotifier {
     return true;
   }
 
+  /// Exports ONLY batch-mutable domain state (excluding sessions, activeSession,
+  /// customExercises, bodyMetrics, and agentAuditLog) so batch revert never
+  /// bloats storage or deletes post-batch workouts / unrelated body scans.
+  Map<String, dynamic> exportPreBatchDomainState() => {
+        'routines': _routines.map((r) => r.toJson()).toList(),
+        'activeRoutineId': _activeRoutineId,
+        'aggressiveness': _aggressiveness.name,
+        'weightUnit': _weightUnit.name,
+        'themeMode': _themeMode.name,
+        'trainingPhase': _trainingPhase,
+        'aiRecommendationsEnabled': _aiRecommendationsEnabled,
+        'userProfile': _userProfile.toJson(),
+        'agentOverrides':
+            _agentOverrides.map((k, v) => MapEntry(k, v.toJson())),
+      };
+
+  /// Restores batch-mutable domain state while preserving `_sessions`,
+  /// `_activeSession`, `_customExercises`, unrelated `_bodyMetrics`, and
+  /// `_agentAuditLog`. Also deletes only [addedBodyMetricIds], syncs active
+  /// session sets for changed overrides, and marks [childAuditIds] reverted.
+  Future<void> restorePreBatchDomainState({
+    required List<Routine> routines,
+    required String activeRoutineId,
+    required ProgressionAggressiveness aggressiveness,
+    required WeightUnit weightUnit,
+    required AppThemeMode themeMode,
+    required String trainingPhase,
+    required bool aiRecommendationsEnabled,
+    required UserProfile userProfile,
+    required Map<String, AgentRecommendationOverride> validatedOverrides,
+    List<String> addedBodyMetricIds = const [],
+    List<String> childAuditIds = const [],
+  }) async {
+    final affectedOverrideExIds = <String>{
+      ..._agentOverrides.keys,
+      ...validatedOverrides.keys,
+    };
+
+    _routines = routines.isNotEmpty
+        ? [...routines]
+        : PresetTemplates.builtInRoutines();
+    _activeRoutineId = _routines.any((r) => r.id == activeRoutineId)
+        ? activeRoutineId
+        : _routines.first.id;
+    _aggressiveness = aggressiveness;
+    _weightUnit = weightUnit;
+    _themeMode = themeMode;
+    _trainingPhase = trainingPhase;
+    _aiRecommendationsEnabled = aiRecommendationsEnabled;
+    _userProfile = userProfile;
+    _agentOverrides = Map.of(validatedOverrides);
+
+    if (addedBodyMetricIds.isNotEmpty) {
+      final toRemove = addedBodyMetricIds.toSet();
+      _bodyMetrics =
+          _bodyMetrics.where((m) => !toRemove.contains(m.id)).toList();
+    }
+
+    for (final exId in affectedOverrideExIds) {
+      final restoredOv = _agentOverrides[exId];
+      _syncActiveSessionSetsForExercise(
+        exId,
+        overrideWeightKg: restoredOv?.weightKg,
+        overrideReps: restoredOv?.reps,
+      );
+    }
+
+    if (childAuditIds.isNotEmpty) {
+      final childSet = childAuditIds.toSet();
+      _agentAuditLog = _agentAuditLog.map((e) {
+        if (childSet.contains(e.id) &&
+            (e.status == AgentAuditStatus.applied ||
+                e.status == AgentAuditStatus.proposed)) {
+          return e.copyWith(status: AgentAuditStatus.reverted);
+        }
+        return e;
+      }).toList();
+    }
+
+    notifyListeners();
+    await _persist();
+  }
+
   /// Clears all logged workout history (and active session / overrides) so the
   /// user can start clean or import fresh history from FitNotes.
   Future<void> clearWorkoutHistory() async {
@@ -559,6 +642,63 @@ class GymStore extends ChangeNotifier {
       routine.copyWith(days: nextDays),
       ..._routines.sublist(rIdx + 1),
     ];
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Reorders training days inside a routine via drag-and-drop and persists.
+  Future<bool> reorderTrainingDaysInRoutine(
+    String routineId,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    final rIdx = _routines.indexWhere((r) => r.id == routineId);
+    if (rIdx < 0) return false;
+    final routine = _routines[rIdx];
+    if (routine.days.length < 2) return false;
+    var targetIndex = newIndex;
+    if (targetIndex > oldIndex) targetIndex -= 1;
+    if (oldIndex < 0 ||
+        oldIndex >= routine.days.length ||
+        targetIndex < 0 ||
+        targetIndex >= routine.days.length ||
+        oldIndex == targetIndex) {
+      return false;
+    }
+    final nextDays = List<TrainingDayTemplate>.of(routine.days);
+    final moved = nextDays.removeAt(oldIndex);
+    nextDays.insert(targetIndex, moved);
+    _routines = [
+      ..._routines.sublist(0, rIdx),
+      routine.copyWith(days: nextDays),
+      ..._routines.sublist(rIdx + 1),
+    ];
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Reorders exercises inside the currently active workout session and persists.
+  Future<bool> reorderExercisesInActiveSession(
+    int oldIndex,
+    int newIndex,
+  ) async {
+    final active = _activeSession;
+    if (active == null || active.exercises.length < 2) return false;
+    var targetIndex = newIndex;
+    if (targetIndex > oldIndex) targetIndex -= 1;
+    if (oldIndex < 0 ||
+        oldIndex >= active.exercises.length ||
+        targetIndex < 0 ||
+        targetIndex >= active.exercises.length ||
+        oldIndex == targetIndex) {
+      return false;
+    }
+    final nextExercises = List.of(active.exercises);
+    final moved = nextExercises.removeAt(oldIndex);
+    nextExercises.insert(targetIndex, moved);
+    _activeSession = active.copyWith(exercises: nextExercises);
     notifyListeners();
     await _persist();
     return true;
@@ -1909,6 +2049,16 @@ class GymStore extends ChangeNotifier {
     if (exIdx < 0) return;
 
     final log = session.exercises[exIdx];
+    final targetIdx = log.sets.indexWhere((s) => s.id == setId);
+    if (targetIdx < 0) return;
+    final target = log.sets[targetIdx];
+
+    // Always allow removing warm-up sets, but never delete the last working set.
+    if (!target.isWarmup) {
+      final workingCount = log.sets.where((s) => !s.isWarmup).length;
+      if (workingCount <= 1) return;
+    }
+
     final remaining = log.sets.where((s) => s.id != setId).toList();
     final renumbered = [
       for (var i = 0; i < remaining.length; i++)
@@ -1920,6 +2070,25 @@ class GymStore extends ChangeNotifier {
     _activeSession = session.copyWith(exercises: updatedLogs);
     notifyListeners();
     await _persist();
+  }
+
+  /// Removes an exercise entry from today's active workout session only
+  /// (never alters the saved routine template). Keeps at least 1 exercise.
+  Future<bool> removeExerciseFromActiveSession(String exerciseId) async {
+    final session = _activeSession;
+    if (session == null || session.exercises.length <= 1) return false;
+    final exIdx =
+        session.exercises.indexWhere((e) => e.exerciseId == exerciseId);
+    if (exIdx < 0) return false;
+
+    final updatedLogs = [...session.exercises]..removeAt(exIdx);
+    _activeSession = session.copyWith(exercises: updatedLogs);
+    _activeSessionAnchors.remove(exerciseId);
+    _activeSessionAiDisabledExerciseIds.remove(exerciseId);
+    _activeSessionWarmupRationales.remove(exerciseId);
+    notifyListeners();
+    await _persist();
+    return true;
   }
 
   Future<void> addExerciseToActiveSession(
@@ -2478,6 +2647,48 @@ class GymStore extends ChangeNotifier {
         .toList();
     notifyListeners();
     await _persist();
+  }
+
+  /// Updates an existing audit entry and promotes it to index 0 so a parent
+  /// approved `batch` entry is never buried past the Audit Log UI's top slice.
+  Future<void> promoteAndUpdateAuditEntry(AgentAuditEntry updated) async {
+    final others = _agentAuditLog.where((e) => e.id != updated.id).toList();
+    _agentAuditLog = _boundedAuditLog([updated, ...others]);
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Marks a single pending proposal as read/ignored so it clears from the
+  /// Coach AI Inbox and remains in the Audit Log as Ignored.
+  Future<bool> ignoreProposal(String auditId) async {
+    final idx = _agentAuditLog.indexWhere((e) => e.id == auditId);
+    if (idx < 0 || _agentAuditLog[idx].status != AgentAuditStatus.proposed) {
+      return false;
+    }
+    final updated = List<AgentAuditEntry>.of(_agentAuditLog);
+    updated[idx] = updated[idx].copyWith(status: AgentAuditStatus.ignored);
+    _agentAuditLog = updated;
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Marks all pending proposals as read/ignored and persists. Returns the
+  /// number of proposals marked as ignored.
+  Future<int> ignoreAllPendingProposals() async {
+    var count = 0;
+    final updated = _agentAuditLog.map((e) {
+      if (e.status == AgentAuditStatus.proposed) {
+        count++;
+        return e.copyWith(status: AgentAuditStatus.ignored);
+      }
+      return e;
+    }).toList();
+    if (count == 0) return 0;
+    _agentAuditLog = updated;
+    notifyListeners();
+    await _persist();
+    return count;
   }
 
   /// Restores a previous override (or clears it if null) and immediately syncs

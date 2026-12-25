@@ -64,6 +64,75 @@ void main() {
   });
 
   testWidgets(
+      'Routines tab: Add Exercise picker supports FuzzySearch ("45 clfp") and adds 45-Degree Calf Press at 360x800 Light & Dark',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Routines'));
+    await tester.pumpAndSettle();
+
+    // Expand first routine and open Edit on its first training day
+    final firstRoutine = store.routines.first;
+    await tester.tap(find.text(firstRoutine.name));
+    await tester.pumpAndSettle();
+
+    final firstDay = firstRoutine.days.first;
+    final editDayBtn = find.byTooltip('Edit training day ${firstDay.name}');
+    await tester.ensureVisible(editDayBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(editDayBtn);
+    await tester.pumpAndSettle();
+
+    // Open Add Exercise picker sheet
+    final addExBtn = find.text('Add Exercise');
+    await tester.ensureVisible(addExBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(addExBtn);
+    await tester.pumpAndSettle();
+
+    final searchField = find.byKey(const Key('routine-add-exercise-search'));
+    expect(searchField, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Fuzzy search "45 clfp" -> matches 45-Degree Calf Press
+    await tester.enterText(searchField, '45 clfp');
+    await tester.pumpAndSettle();
+
+    final calfPressTile =
+        find.byKey(const Key('routine-pick-exercise-ex_calf_press'));
+    expect(calfPressTile, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Verify Dark Mode rendering of picker sheet without overflow
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(calfPressTile, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Tap to select 45-Degree Calf Press and save day
+    await tester.tap(calfPressTile);
+    await tester.pumpAndSettle();
+
+    final saveDayBtn = find.byKey(const Key('save-day-btn'));
+    await tester.tap(saveDayBtn);
+    await tester.pumpAndSettle();
+
+    final updatedDay = store.routines.first.days
+        .firstWhere((d) => d.id == firstDay.id);
+    expect(
+      updatedDay.exercises.any((e) => e.exerciseId == 'ex_calf_press'),
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
       'Library tab: search, filter, validate YouTube URL & create custom exercise',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -301,22 +370,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.themeMode, AppThemeMode.light);
 
-    // 2. Apply Deload proposal -> creates pending audit entry -> approve -> revert
-    final applyBtn = find.byKey(const Key('apply-coach-proposal-btn'));
-    await tester.ensureVisible(applyBtn);
-    await tester.pumpAndSettle();
-    await tester.tap(applyBtn);
+    // 2. Coach Inbox Zero -> real proposal arrives -> Inbox Approve -> Audit Revert
+    expect(find.byKey(const Key('coach-inbox-section')), findsOneWidget);
+    expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
+    expect(find.text('Deload Proposal'), findsNothing);
+
+    final propRes = await store.agentController.executeCommand(
+      'propose_adjustment',
+      {
+        'exerciseId': 'ex_barbell_bench_press',
+        'weightKg': 75.0,
+        'reps': 8,
+        'reason': 'Coach AI fatigue deload',
+      },
+      actor: 'coach-ai',
+    );
+    expect(propRes.ok, isTrue);
     await tester.pumpAndSettle();
 
     final proposed = store.agentAuditLog.first;
     expect(proposed.status, AgentAuditStatus.proposed);
+    expect(find.byKey(Key('coach-inbox-item-${proposed.id}')), findsOneWidget);
 
-    final approveBtn = find.byKey(Key('approve-audit-${proposed.id}'));
+    final approveBtn = find.byKey(Key('inbox-approve-${proposed.id}'));
     await tester.ensureVisible(approveBtn);
     await tester.pumpAndSettle();
     await tester.tap(approveBtn);
     await tester.pumpAndSettle();
     expect(store.agentOverrides, isNotEmpty);
+    expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
 
     final revertBtn = find.byKey(Key('revert-audit-${proposed.id}'));
     await tester.ensureVisible(revertBtn);

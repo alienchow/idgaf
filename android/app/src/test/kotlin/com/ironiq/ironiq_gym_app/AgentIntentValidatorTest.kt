@@ -78,7 +78,7 @@ class AgentIntentValidatorTest {
             "idgaf://agent/get_state?%5F%5Fproto%5F%5F=polluted",
             "idgaf://agent/get_state?foo=bar%00baz",
             "idgaf://agent/get_state?foo=bar\u0000baz",
-            "idgaf://agent/get_state?x=" + "a".repeat(1100),
+            "idgaf://agent/get_state?x=" + "a".repeat(AgentIntentValidator.MAX_URI_LENGTH + 1),
         )
         for (uri in invalid) {
             assertNull("Should reject: $uri", AgentIntentValidator.validateDeepLinkUri(uri))
@@ -182,5 +182,49 @@ class AgentIntentValidatorTest {
 
         // Subsequent drain is empty
         assertTrue(AgentCommandBus.markDartReadyAndDrain().isEmpty())
+    }
+
+    @Test
+    fun acceptsBulkBatchUriUpTo8192CharsAndIgnoreProposal() {
+        assertNotNull(
+            AgentIntentValidator.validateDeepLinkUri(
+                "idgaf://agent/ignore_proposal?auditId=audit_12345678",
+            ),
+        )
+
+        // Multi-op batch URI longer than 1024 chars but <= 8192 chars is accepted
+        val repeatedOps = (1..20).joinToString(",") {
+            """{"command":"update_settings","args":{"trainingPhase":"Phase$it"}}"""
+        }
+        val encodedOps = java.net.URLEncoder.encode("[$repeatedOps]", "UTF-8")
+        val bulkUri = "idgaf://agent/batch?ops=$encodedOps"
+        assertTrue(bulkUri.length > 1024)
+        assertTrue(bulkUri.length <= AgentIntentValidator.MAX_URI_LENGTH)
+        assertEquals(bulkUri, AgentIntentValidator.validateDeepLinkUri(bulkUri))
+
+        // Over 8192 chars is rejected
+        val oversized = "idgaf://agent/batch?ops=" + "a".repeat(AgentIntentValidator.MAX_URI_LENGTH)
+        assertNull(AgentIntentValidator.validateDeepLinkUri(oversized))
+
+        // ops extra in validateExtrasMap is NOT truncated at 256 chars
+        val longOpsJson = "[$repeatedOps]"
+        assertTrue(longOpsJson.length > AgentIntentValidator.MAX_STRING_LENGTH)
+        val extras = AgentIntentValidator.validateExtrasMap(
+            mapOf("command" to "batch", "ops" to longOpsJson),
+        )
+        assertNotNull(extras)
+        assertEquals(longOpsJson.length, (extras!!["ops"] as String).length)
+
+        // ops extra with control chars or >8192 chars is rejected (not truncated/stripped)
+        assertNull(
+            AgentIntentValidator.validateExtrasMap(
+                mapOf("command" to "batch", "ops" to """[{"command":"get_state"}]""" + "\u0000"),
+            ),
+        )
+        assertNull(
+            AgentIntentValidator.validateExtrasMap(
+                mapOf("command" to "batch", "ops" to "a".repeat(AgentIntentValidator.MAX_URI_LENGTH + 1)),
+            ),
+        )
     }
 }

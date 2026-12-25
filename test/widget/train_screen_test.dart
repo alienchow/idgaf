@@ -799,6 +799,143 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'Active workout: 1-tap delete warm-up W1, edit warm-up weight/reps in sheet, delete set in sheet, and remove exercise from today without altering saved routine at 360x800 Light & Dark',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    final day = store.activeRoutine.days.first;
+    final savedRoutineExCount = day.exercises.length;
+    await store.startWorkout(day);
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    final firstLog = store.activeSession!.exercises.first;
+    final exId = firstLog.exerciseId;
+    final warmups = firstLog.sets.where((s) => s.isWarmup).toList();
+    expect(warmups, isNotEmpty);
+    final w1 = warmups.first;
+
+    // 1) Edit W1 weight & reps in _OneThumbAdjustSheet
+    final w1Btn = find.byKey(Key('set-weight-btn-$exId-${w1.setNumber}'));
+    await tester.ensureVisible(w1Btn);
+    await tester.pumpAndSettle();
+    await tester.tap(w1Btn);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('delete-set-in-sheet-btn')), findsOneWidget);
+    expect(find.text('Remove Warm-up'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('edit-set-weight-input')),
+      '45',
+    );
+    await tester.tap(find.byKey(Key('rep-inc-$exId')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('save-set-btn')));
+    await tester.pumpAndSettle();
+
+    final updatedW1 = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == exId)
+        .sets
+        .firstWhere((s) => s.id == w1.id);
+    expect(updatedW1.weightKg, closeTo(45.0, 0.01));
+    expect(updatedW1.targetReps, equals(w1.targetReps + 1));
+
+    // 2) Delete W1 via 1-tap × button
+    final initialSetCount = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == exId)
+        .sets
+        .length;
+    final deleteW1Btn = find.byKey(Key('delete-warmup-$exId-${w1.id}'));
+    await tester.ensureVisible(deleteW1Btn);
+    await tester.pumpAndSettle();
+    await tester.tap(deleteW1Btn);
+    await tester.pumpAndSettle();
+
+    final afterDeleteW1 = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == exId)
+        .sets;
+    expect(afterDeleteW1.length, equals(initialSetCount - 1));
+    expect(afterDeleteW1.any((s) => s.id == w1.id), isFalse);
+
+    // 3) Delete a working set from inside _OneThumbAdjustSheet
+    final workingBefore = afterDeleteW1.where((s) => !s.isWarmup).toList();
+    expect(workingBefore.length, greaterThan(1));
+    final targetWorking = workingBefore.last;
+    final workingBtn =
+        find.byKey(Key('set-weight-btn-$exId-${targetWorking.setNumber}'));
+    await tester.ensureVisible(workingBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(workingBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Delete Set'), findsOneWidget);
+    final deleteInSheetBtn = find.byKey(const Key('delete-set-in-sheet-btn'));
+    await tester.ensureVisible(deleteInSheetBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(deleteInSheetBtn);
+    await tester.pumpAndSettle();
+
+    final workingAfter = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == exId)
+        .sets
+        .where((s) => !s.isWarmup)
+        .toList();
+    expect(workingAfter.length, equals(workingBefore.length - 1));
+
+    // Guard: removing the last remaining working set is a no-op
+    while (store.activeSession!.exercises
+            .firstWhere((e) => e.exerciseId == exId)
+            .totalWorkingSets >
+        1) {
+      final lastW = store.activeSession!.exercises
+          .firstWhere((e) => e.exerciseId == exId)
+          .sets
+          .lastWhere((s) => !s.isWarmup);
+      await store.removeSetFromActiveExercise(exId, lastW.id);
+    }
+    final loneWorking = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == exId)
+        .sets
+        .firstWhere((s) => !s.isWarmup);
+    await store.removeSetFromActiveExercise(exId, loneWorking.id);
+    expect(
+      store.activeSession!.exercises
+          .firstWhere((e) => e.exerciseId == exId)
+          .totalWorkingSets,
+      1,
+    );
+
+    // 4) Remove an untouched exercise from today's active workout without altering saved routine
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final secondExId = store.activeSession!.exercises[1].exerciseId;
+    final removeSecondBtn =
+        find.byKey(Key('remove-active-exercise-$secondExId'));
+    await tester.scrollUntilVisible(
+      removeSecondBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(removeSecondBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      store.activeSession!.exercises.any((e) => e.exerciseId == secondExId),
+      isFalse,
+    );
+    expect(store.activeRoutine.days.first.exercises.length, savedRoutineExCount);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 

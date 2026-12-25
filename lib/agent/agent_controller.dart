@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:collection/collection.dart';
@@ -127,6 +128,13 @@ class AgentController {
           name: 'reject_proposal',
           description:
               'Reject a pending proposed audit entry without applying it.',
+          parameters: {'auditId': 'string (required)'},
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'ignore_proposal',
+          description:
+              'Mark a pending proposed audit entry as read/ignored so it clears from the Coach AI Inbox without applying.',
           parameters: {'auditId': 'string (required)'},
           mutatesState: true,
         ),
@@ -293,6 +301,19 @@ class AgentController {
           mutatesState: true,
           safetyBounds: 'Day must retain at least 1 exercise',
         ),
+        AgentToolSchema(
+          name: 'batch',
+          description:
+              'Queue 1..25 mutating commands for 1-tap user confirmation in Coach AI Inbox (or execute read-only batches immediately) via idgaf://agent/batch?ops=[...].',
+          parameters: {
+            'ops':
+                'List<{command, args?}> or JSON-encoded array string (required, 1..25 ops)',
+            'stopOnError': 'bool (optional, default false)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              '1..25 operations per batch; mutating batches require Inbox approval and support 1-tap revert; nested batch calls, unknown op keys, and forbidden keys are rejected fail-fast',
+        ),
       ];
 
   /// Executes an `idgaf://agent/...` deep link URI directly.
@@ -380,14 +401,12 @@ class AgentController {
     Map<String, dynamic> args, {
     String actor = 'agent',
   }) async {
-    for (final key in args.keys) {
-      if (AgentSafety.forbiddenKeys.contains(key)) {
-        return AgentCommandResult(
-          ok: false,
-          command: command,
-          error: 'Forbidden argument key "$key".',
-        );
-      }
+    if (_containsForbiddenKeyDeep(args)) {
+      return AgentCommandResult(
+        ok: false,
+        command: command,
+        error: 'Forbidden argument key or excessive nesting depth.',
+      );
     }
 
     final cleanActor = AgentSafety.sanitizeText(actor, fallback: 'agent');
@@ -645,6 +664,9 @@ class AgentController {
       case 'reject_proposal':
         return _handleRejectProposal(args);
 
+      case 'ignore_proposal':
+        return _handleIgnoreProposal(args);
+
       case 'revert_audit_entry':
         return _handleRevertAuditEntry(args);
 
@@ -715,6 +737,9 @@ class AgentController {
 
       case 'remove_routine_exercise':
         return _handleRemoveRoutineExercise(args, actor: cleanActor);
+
+      case 'batch':
+        return _handleBatch(args, actor: cleanActor);
 
       default:
         return AgentCommandResult(
@@ -919,6 +944,10 @@ class AgentController {
       );
     }
 
+    if (entry.action == 'batch') {
+      return _handleApproveBatchProposal(entry);
+    }
+
     final exerciseId = entry.payload['exerciseId'];
     final rawWeight = entry.payload['weightKg'];
     final rawReps = entry.payload['reps'];
@@ -1051,6 +1080,48 @@ class AgentController {
       command: 'reject_proposal',
       auditId: entry.id,
       data: {'auditEntry': rejected.toJson()},
+    );
+  }
+
+  Future<AgentCommandResult> _handleIgnoreProposal(
+    Map<String, dynamic> args,
+  ) async {
+    final idRes = _optString(args, 'auditId');
+    if (idRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'ignore_proposal',
+        error: idRes.error,
+      );
+    }
+    final auditId = idRes.value;
+    final entry =
+        _store.agentAuditLog.firstWhereOrNull((e) => e.id == auditId);
+    if (entry == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'ignore_proposal',
+        error: 'Audit entry "$auditId" not found.',
+      );
+    }
+    if (entry.status != AgentAuditStatus.proposed) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'ignore_proposal',
+        error:
+            'Only pending proposals can be ignored (status: ${entry.status.name}).',
+      );
+    }
+
+    await _store.ignoreProposal(entry.id);
+    final ignored = _store.agentAuditLog
+            .firstWhereOrNull((e) => e.id == entry.id) ??
+        entry.copyWith(status: AgentAuditStatus.ignored);
+    return AgentCommandResult(
+      ok: true,
+      command: 'ignore_proposal',
+      auditId: entry.id,
+      data: {'auditEntry': ignored.toJson()},
     );
   }
 
@@ -1240,6 +1311,133 @@ class AgentController {
               'Could not revert routine change "$auditId" (routine or day no longer exists).',
         );
       }
+    } else if (entry.action == 'batch') {
+      final rawDomain = prev?['domainState'];
+      if (rawDomain is! Map<String, dynamic>) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Audit entry "$auditId" is missing pre-batch domainState.',
+        );
+      }
+      final rawRoutines = rawDomain['routines'];
+      final activeRoutineId = rawDomain['activeRoutineId'];
+      final rawAgg = rawDomain['aggressiveness'];
+      final rawUnit = rawDomain['weightUnit'];
+      final rawTheme = rawDomain['themeMode'];
+      final rawPhase = rawDomain['trainingPhase'];
+      final rawAi = rawDomain['aiRecommendationsEnabled'];
+      final rawProfile = rawDomain['userProfile'];
+      final rawOverrides = rawDomain['agentOverrides'];
+      if (rawRoutines is! List ||
+          activeRoutineId is! String ||
+          rawAgg is! String ||
+          rawUnit is! String ||
+          rawTheme is! String ||
+          rawPhase is! String ||
+          rawAi is! bool ||
+          rawProfile is! Map<String, dynamic> ||
+          rawOverrides is! Map) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Audit entry "$auditId" has malformed pre-batch domainState.',
+        );
+      }
+
+      final routines = <Routine>[];
+      for (final item in rawRoutines) {
+        if (item is! Map<String, dynamic>) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'revert_audit_entry',
+            error: 'Audit entry "$auditId" contains malformed routine data.',
+          );
+        }
+        routines.add(Routine.fromJson(item));
+      }
+
+      // Re-validate every restored override against true ML baseline via AgentSafety.
+      final validatedOverrides = <String, AgentRecommendationOverride>{};
+      for (final ovEntry in rawOverrides.entries) {
+        final exId = ovEntry.key;
+        final ovJson = ovEntry.value;
+        if (exId is! String ||
+            !AgentSafety.isValidId(exId) ||
+            ovJson is! Map<String, dynamic>) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'revert_audit_entry',
+            error: 'Audit entry "$auditId" contains malformed agentOverrides.',
+          );
+        }
+        final parsed = AgentRecommendationOverride.fromJson(ovJson);
+        final exercise = _store.exerciseById(exId);
+        if (!AgentSafety.isValidId(parsed.exerciseId) ||
+            parsed.exerciseId != exId ||
+            exercise == null) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'revert_audit_entry',
+            error:
+                'Audit entry "$auditId" contains an invalid override for "$exId".',
+          );
+        }
+        final rawW =
+            (ovJson['weightKg'] as num?)?.toDouble() ?? parsed.weightKg;
+        final rawR = (ovJson['reps'] as num?)?.toInt() ?? parsed.reps;
+        final baseline = _store.predictBaselineForExercise(
+          exId,
+          desiredReps: parsed.reps,
+        );
+        final check = AgentSafety.validateAdjustment(
+          proposedWeightKg: rawW,
+          proposedReps: rawR,
+          baselineWeightKg: baseline.recommendedWeightKg,
+          isBodyweight: exercise.isBodyweight,
+        );
+        if (!check.allowed) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'revert_audit_entry',
+            error: check.rejectionReason ??
+                'Audit entry "$auditId" override for "$exId" failed safety validation.',
+          );
+        }
+        validatedOverrides[exId] = AgentRecommendationOverride(
+          exerciseId: parsed.exerciseId,
+          weightKg: check.safeWeightKg,
+          reps: check.safeReps,
+          reason: AgentSafety.sanitizeText(
+            parsed.reason,
+            fallback: 'Agent adjustment',
+          ),
+          appliedAt: parsed.appliedAt,
+          auditId: parsed.auditId,
+          expiresAfterSessions: parsed.expiresAfterSessions,
+        );
+      }
+
+      final addedBodyMetricIds = prev?['addedBodyMetricIds'] is List
+          ? (prev!['addedBodyMetricIds'] as List).whereType<String>().toList()
+          : const <String>[];
+      final childAuditIds = prev?['childAuditIds'] is List
+          ? (prev!['childAuditIds'] as List).whereType<String>().toList()
+          : const <String>[];
+
+      await _store.restorePreBatchDomainState(
+        routines: routines,
+        activeRoutineId: activeRoutineId,
+        aggressiveness: ProgressionAggressiveness.fromName(rawAgg),
+        weightUnit: WeightUnit.fromName(rawUnit),
+        themeMode: AppThemeMode.fromName(rawTheme),
+        trainingPhase: AgentSafety.sanitizeText(rawPhase, fallback: 'Hypertrophy'),
+        aiRecommendationsEnabled: rawAi,
+        userProfile: UserProfile.fromJson(rawProfile),
+        validatedOverrides: validatedOverrides,
+        addedBodyMetricIds: addedBodyMetricIds,
+        childAuditIds: childAuditIds,
+      );
     }
 
     final reverted = entry.copyWith(status: AgentAuditStatus.reverted);
@@ -2402,6 +2600,483 @@ class AgentController {
         'removedExerciseId': exerciseId,
         'remainingCount': nextExercises.length,
         'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  static const int _maxPayloadNestingDepth = 32;
+
+  static bool _containsForbiddenKeyDeep(dynamic value, {int depth = 0}) {
+    if (depth > _maxPayloadNestingDepth) return true;
+    if (value is Map) {
+      for (final entry in value.entries) {
+        final key = entry.key;
+        if (key is! String) return true;
+        final trimmed = key.trim();
+        if (trimmed.isEmpty ||
+            AgentSafety.forbiddenKeys.contains(trimmed) ||
+            AgentSafety.containsControlChars(key)) {
+          return true;
+        }
+        if (_containsForbiddenKeyDeep(entry.value, depth: depth + 1)) {
+          return true;
+        }
+      }
+    } else if (value is List) {
+      for (final item in value) {
+        if (_containsForbiddenKeyDeep(item, depth: depth + 1)) return true;
+      }
+    }
+    return false;
+  }
+
+  static const Set<String> _allowedBatchOpKeys = {'command', 'args'};
+
+  /// Returns true when a command directly mutates routines, settings, profile,
+  /// body metrics, overrides, or existing audit entries and therefore requires
+  /// user confirmation in Coach AI Inbox when executed inside a `batch`.
+  ///
+  /// Read-only commands (`mutatesState == false`) and `propose_adjustment`
+  /// (which only posts pending proposal cards to the Inbox without mutating
+  /// user state) do not require double confirmation.
+  bool _requiresBatchConfirmation(String command) {
+    if (command == 'propose_adjustment') return false;
+    final schema =
+        getToolSchemas().firstWhereOrNull((s) => s.name == command);
+    return schema?.mutatesState ?? true;
+  }
+
+  ({List<({String command, Map<String, dynamic> args})>? ops, String? error})
+      _validateBatchOps(List<dynamic> opsList) {
+    if (opsList.isEmpty) {
+      return (ops: null, error: 'Batch "ops" must contain at least 1 operation.');
+    }
+    if (opsList.length > AgentSafety.maxBatchOperations) {
+      return (
+        ops: null,
+        error:
+            'Batch "ops" exceeds maximum of ${AgentSafety.maxBatchOperations} operations (got ${opsList.length}).',
+      );
+    }
+    if (_containsForbiddenKeyDeep(opsList)) {
+      return (
+        ops: null,
+        error: 'Forbidden or invalid key or excessive nesting depth in batch "ops".',
+      );
+    }
+
+    final validatedOps = <({String command, Map<String, dynamic> args})>[];
+    for (var i = 0; i < opsList.length; i++) {
+      final rawOp = opsList[i];
+      if (rawOp is! Map) {
+        return (
+          ops: null,
+          error:
+              'Batch op #$i must be an object with "command" and optional "args".',
+        );
+      }
+      for (final key in rawOp.keys) {
+        final cleanKey = (key as String).trim();
+        if (!_allowedBatchOpKeys.contains(cleanKey)) {
+          return (
+            ops: null,
+            error:
+                'Unknown key "$cleanKey" in batch op #$i. Only "command" and "args" are allowed.',
+          );
+        }
+      }
+      final rawCmd = rawOp['command'];
+      if (rawCmd is! String || rawCmd.trim().isEmpty) {
+        return (
+          ops: null,
+          error: 'Batch op #$i requires a non-empty string "command".',
+        );
+      }
+      final opCmd = rawCmd.trim();
+      if (opCmd == 'batch') {
+        return (
+          ops: null,
+          error: 'Nested "batch" operations are not allowed (op #$i).',
+        );
+      }
+      if (opCmd == 'approve_proposal') {
+        return (
+          ops: null,
+          error:
+              'Command "approve_proposal" is not allowed inside a batch (op #$i).',
+        );
+      }
+      if (!AgentDeepLinkParser.allowedCommands.contains(opCmd)) {
+        return (
+          ops: null,
+          error: 'Unknown or disallowed command "$opCmd" in batch op #$i.',
+        );
+      }
+
+      final rawOpArgs = rawOp['args'];
+      final Map<String, dynamic> opArgs;
+      if (rawOpArgs == null) {
+        opArgs = const {};
+      } else if (rawOpArgs is Map) {
+        opArgs = Map<String, dynamic>.from(rawOpArgs);
+      } else {
+        return (
+          ops: null,
+          error: 'Batch op #$i "args" must be an object.',
+        );
+      }
+
+      validatedOps.add((command: opCmd, args: opArgs));
+    }
+    return (ops: validatedOps, error: null);
+  }
+
+  String _titleCase(String input) {
+    final words = input
+        .trim()
+        .replaceAll(RegExp(r'[_-]+'), ' ')
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty);
+    return words
+        .map((w) => w.length == 1
+            ? w.toUpperCase()
+            : '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}')
+        .join(' ');
+  }
+
+  String _describeBatchOp(String command, Map<String, dynamic> args) {
+    final String raw;
+    switch (command) {
+      case 'switch_routine':
+        final id = args['routineId'];
+        final routine = id is String
+            ? _store.routines.firstWhereOrNull((r) => r.id == id)
+            : null;
+        raw = 'Switch routine → ${routine?.name ?? id ?? 'unknown'}';
+      case 'update_routine_exercise':
+        final exId = args['exerciseId'];
+        final ex = exId is String ? _store.exerciseById(exId) : null;
+        final parts = <String>[];
+        if (args['targetSets'] != null) parts.add('${args['targetSets']} sets');
+        if (args['targetReps'] != null) parts.add('${args['targetReps']} reps');
+        if (args['restSeconds'] != null) {
+          parts.add('${args['restSeconds']}s rest');
+        }
+        final detail = parts.isNotEmpty ? ' (${parts.join(', ')})' : '';
+        raw = 'Update ${ex?.name ?? exId ?? 'exercise'}$detail';
+      case 'add_routine_exercise':
+        final exId = args['exerciseId'];
+        final ex = exId is String ? _store.exerciseById(exId) : null;
+        raw = 'Add ${ex?.name ?? exId ?? 'exercise'} to routine';
+      case 'remove_routine_exercise':
+        final exId = args['exerciseId'];
+        final ex = exId is String ? _store.exerciseById(exId) : null;
+        raw = 'Remove ${ex?.name ?? exId ?? 'exercise'} from routine';
+      case 'apply_routine_swap':
+        final fromId = args['fromExerciseId'];
+        final toId = args['toExerciseId'];
+        final fromEx = fromId is String ? _store.exerciseById(fromId) : null;
+        final toEx = toId is String ? _store.exerciseById(toId) : null;
+        raw = 'Swap ${fromEx?.name ?? fromId ?? '?'} → ${toEx?.name ?? toId ?? '?'}';
+      case 'update_settings':
+        final parts = <String>[];
+        if (args['weightUnit'] != null) {
+          parts.add('Units → ${args['weightUnit'].toString().toUpperCase()}');
+        }
+        if (args['themeMode'] != null) {
+          parts.add('Theme → ${_titleCase(args['themeMode'].toString())}');
+        }
+        if (args['aiRecommendationsEnabled'] != null) {
+          parts.add(
+            'Coach AI suggestions → ${args['aiRecommendationsEnabled'] == true ? 'On' : 'Off'}',
+          );
+        }
+        if (args['trainingPhase'] != null) {
+          parts.add('Phase → ${args['trainingPhase']}');
+        }
+        raw = parts.isNotEmpty ? parts.take(3).join(' · ') : 'Update preferences';
+      case 'set_aggressiveness':
+        final pace = args['aggressiveness'] ?? args['mode'] ?? 'updated';
+        raw = 'Progression pace → ${_titleCase(pace.toString())}';
+      case 'update_profile':
+        final parts = <String>[];
+        if (args['goalPreset'] != null) {
+          parts.add('Goal → ${_titleCase(args['goalPreset'].toString())}');
+        }
+        if (args['heightCm'] != null) parts.add('Height → ${args['heightCm']} cm');
+        if (args['age'] != null) parts.add('Age → ${args['age']}');
+        raw = parts.isNotEmpty
+            ? 'Update profile (${parts.take(3).join(', ')})'
+            : 'Update physique profile';
+      case 'import_qr_measurement':
+        raw = 'Import QR body scan';
+      case 'propose_adjustment':
+      case 'apply_adjustment':
+        final exId = args['exerciseId'];
+        final ex = exId is String ? _store.exerciseById(exId) : null;
+        raw =
+            '${command == 'apply_adjustment' ? 'Apply' : 'Propose'} ${ex?.name ?? exId ?? 'lift'}: ${args['weightKg'] ?? '?'} kg × ${args['reps'] ?? '?'}';
+      default:
+        raw = _titleCase(command);
+    }
+    return AgentSafety.sanitizeText(
+      raw,
+      fallback: _titleCase(command),
+      maxLength: AgentSafety.maxStringLength,
+    );
+  }
+
+  Future<AgentCommandResult> _handleBatch(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final rawStopOnError = args['stopOnError'];
+    if (rawStopOnError != null && rawStopOnError is! bool) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'batch',
+        error: 'Parameter "stopOnError" must be a boolean.',
+      );
+    }
+    final stopOnError = rawStopOnError == true;
+
+    final rawOps = args['ops'];
+    if (rawOps == null) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'batch',
+        error: 'Parameter "ops" is required.',
+      );
+    }
+
+    final List<dynamic> opsList;
+    if (rawOps is String) {
+      if (rawOps.length > AgentSafety.maxUriLength) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'batch',
+          error: 'Parameter "ops" exceeds maximum length.',
+        );
+      }
+      if (AgentSafety.containsControlChars(rawOps)) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'batch',
+          error: 'Parameter "ops" must not contain control characters.',
+        );
+      }
+      try {
+        final decoded = jsonDecode(rawOps);
+        if (decoded is! List) {
+          return const AgentCommandResult(
+            ok: false,
+            command: 'batch',
+            error: 'Parameter "ops" must be a JSON array of operation objects.',
+          );
+        }
+        opsList = decoded;
+      } catch (_) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'batch',
+          error: 'Parameter "ops" is not valid JSON.',
+        );
+      }
+    } else if (rawOps is List) {
+      opsList = rawOps;
+    } else {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'batch',
+        error: 'Parameter "ops" must be a list or JSON array string.',
+      );
+    }
+
+    final validation = _validateBatchOps(opsList);
+    if (validation.error != null || validation.ops == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'batch',
+        error: validation.error ?? 'Invalid batch operations.',
+      );
+    }
+    final validatedOps = validation.ops!;
+
+    // Security gate: any batch containing direct state/audit mutations MUST be
+    // confirmed by the user in Coach AI Inbox before applying so a deep link
+    // can never accidentally overwrite routines or settings.
+    final needsConfirmation =
+        validatedOps.any((op) => _requiresBatchConfirmation(op.command));
+    if (needsConfirmation) {
+      final normalizedOps = validatedOps
+          .map((op) => {'command': op.command, 'args': op.args})
+          .toList();
+      final opSummaries = validatedOps
+          .map((op) => _describeBatchOp(op.command, op.args))
+          .toList();
+      final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+      final count = validatedOps.length;
+      final previewHeadline = opSummaries.take(2).join(' · ');
+      final extraSuffix = count > 2 ? ' (+${count - 2} more)' : '';
+      final summary = AgentSafety.sanitizeText(
+        'Bulk update ($count ${count == 1 ? 'change' : 'changes'}): $previewHeadline$extraSuffix',
+        fallback: 'Bulk update ($count ${count == 1 ? 'change' : 'changes'})',
+        maxLength: AgentSafety.maxStringLength,
+      );
+      final entry = AgentAuditEntry(
+        id: auditId,
+        timestamp: DateTime.now(),
+        actor: actor,
+        action: 'batch',
+        summary: summary,
+        payload: {
+          'ops': normalizedOps,
+          'stopOnError': stopOnError,
+          'opSummaries': opSummaries,
+        },
+        status: AgentAuditStatus.proposed,
+      );
+      await _store.appendAuditEntry(entry);
+
+      return AgentCommandResult(
+        ok: true,
+        command: 'batch',
+        auditId: auditId,
+        data: {
+          'queuedForApproval': true,
+          'requiresConfirmation': true,
+          'total': count,
+          'auditEntry': entry.toJson(),
+        },
+      );
+    }
+
+    // Read-only and propose_adjustment-only batches execute immediately.
+    var succeeded = 0;
+    var failed = 0;
+    final results = <Map<String, dynamic>>[];
+
+    for (var i = 0; i < validatedOps.length; i++) {
+      final op = validatedOps[i];
+      final res = await executeCommand(op.command, op.args, actor: actor);
+      if (res.ok) {
+        succeeded++;
+      } else {
+        failed++;
+      }
+      results.add({
+        'index': i,
+        ...res.toJson(),
+      });
+      if (!res.ok && stopOnError) {
+        break;
+      }
+    }
+
+    return AgentCommandResult(
+      ok: failed == 0,
+      command: 'batch',
+      error: failed == 0
+          ? null
+          : '$failed of ${validatedOps.length} batch operation(s) failed.',
+      data: {
+        'total': validatedOps.length,
+        'executed': results.length,
+        'succeeded': succeeded,
+        'failed': failed,
+        'results': results,
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleApproveBatchProposal(
+    AgentAuditEntry entry,
+  ) async {
+    final rawOps = entry.payload['ops'];
+    if (rawOps is! List) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'approve_proposal',
+        error: 'Batch proposal payload is missing "ops".',
+      );
+    }
+    final validation = _validateBatchOps(rawOps);
+    if (validation.error != null || validation.ops == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'approve_proposal',
+        error: validation.error ?? 'Batch proposal payload failed validation.',
+      );
+    }
+    final validatedOps = validation.ops!;
+    final stopOnError = entry.payload['stopOnError'] == true;
+
+    // Snapshot ONLY batch-mutable domain state (excluding sessions, activeSession,
+    // customExercises, bodyMetrics, and auditLog) so revert never wipes
+    // post-batch workouts or bloats storage.
+    final preBatchDomainState = _store.exportPreBatchDomainState();
+
+    var succeeded = 0;
+    var failed = 0;
+    final results = <Map<String, dynamic>>[];
+    final childAuditIds = <String>[];
+    final addedBodyMetricIds = <String>[];
+
+    for (var i = 0; i < validatedOps.length; i++) {
+      final op = validatedOps[i];
+      final res = await executeCommand(op.command, op.args, actor: entry.actor);
+      if (res.ok) {
+        succeeded++;
+        if (res.auditId != null && res.auditId!.isNotEmpty) {
+          childAuditIds.add(res.auditId!);
+        }
+        if (op.command == 'import_qr_measurement' &&
+            res.data?['logged'] == true) {
+          final loggedEntry = res.data?['entry'];
+          if (loggedEntry is Map && loggedEntry['id'] is String) {
+            addedBodyMetricIds.add(loggedEntry['id'] as String);
+          }
+        }
+      } else {
+        failed++;
+      }
+      results.add({
+        'index': i,
+        ...res.toJson(),
+      });
+      if (!res.ok && stopOnError) {
+        break;
+      }
+    }
+
+    var finalEntry = entry;
+    if (succeeded > 0) {
+      finalEntry = entry.copyWith(
+        status: AgentAuditStatus.applied,
+        previousState: {
+          'domainState': preBatchDomainState,
+          if (addedBodyMetricIds.isNotEmpty)
+            'addedBodyMetricIds': addedBodyMetricIds,
+          if (childAuditIds.isNotEmpty) 'childAuditIds': childAuditIds,
+        },
+      );
+      await _store.promoteAndUpdateAuditEntry(finalEntry);
+    }
+
+    return AgentCommandResult(
+      ok: failed == 0,
+      command: 'approve_proposal',
+      auditId: entry.id,
+      error: failed == 0
+          ? null
+          : '$failed of ${validatedOps.length} batch operation(s) failed.',
+      data: {
+        'total': validatedOps.length,
+        'executed': results.length,
+        'succeeded': succeeded,
+        'failed': failed,
+        'results': results,
+        'auditEntry': finalEntry.toJson(),
       },
     );
   }

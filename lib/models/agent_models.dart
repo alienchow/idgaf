@@ -4,7 +4,8 @@ enum AgentAuditStatus {
   proposed('Proposed'),
   applied('Applied'),
   reverted('Reverted'),
-  rejected('Rejected');
+  rejected('Rejected'),
+  ignored('Ignored');
 
   const AgentAuditStatus(this.label);
   final String label;

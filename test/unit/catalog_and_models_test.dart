@@ -219,4 +219,26 @@ void main() {
       expect(trend.thirtyDayAvgWeightKg, closeTo(81.0, 0.01));
     });
   });
+
+  group('45-Degree Calf Press catalog & aliases', () {
+    test('includes ex_calf_press and resolves calf press FitNotes aliases', () {
+      final ex = ExerciseCatalog.byId['ex_calf_press'];
+      expect(ex, isNotNull);
+      expect(ex!.name, '45-Degree Calf Press');
+      expect(ex.primaryMuscle, MuscleGroup.legs);
+      expect(ex.equipment, EquipmentType.machine);
+      expect(ex.defaultRepRangeMin, 12);
+      expect(ex.defaultRepRangeMax, 20);
+
+      for (final alias in [
+        'Calf Press',
+        '45 Degree Calf Press',
+        '45-Degree Calf Press',
+        'Leg Press Calf Raise',
+      ]) {
+        final matched = ExerciseCatalog.matchByNameOrAlias(alias);
+        expect(matched?.id, 'ex_calf_press', reason: 'Alias "$alias" failed');
+      }
+    });
+  });
 }
