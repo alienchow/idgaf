@@ -107,8 +107,16 @@ class _ProgressScreenState extends State<ProgressScreen> {
       child: Column(
         children: [
           // Storyboard A Header: Metrics + Adaptive Physique Goal + Log
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 10, 18, 8),
+          Container(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 10),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: IronIQPalette.of(context).borderHairline,
+                  width: 1.0,
+                ),
+              ),
+            ),
             child: Row(
               children: [
                 Expanded(
@@ -130,7 +138,12 @@ class _ProgressScreenState extends State<ProgressScreen> {
 
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(18, 2, 18, 28),
+              padding: EdgeInsets.fromLTRB(
+                18,
+                10,
+                18,
+                28 + MediaQuery.paddingOf(context).bottom,
+              ),
               children: [
                 // 1. Compact Adaptive Physique Goal Card
                 _buildPhysiqueGoalCard(context, store, profile, targets, trend),
@@ -150,24 +163,33 @@ class _ProgressScreenState extends State<ProgressScreen> {
                     Expanded(
                       child: SizedBox(
                         height: 52,
-                        child: FilledButton.icon(
+                        child: FilledButton(
                           key: const Key('log-metric-btn'),
                           onPressed: () => _showLogMetricSheet(context, store),
                           style: FilledButton.styleFrom(
                             minimumSize: const Size(0, 52),
                             padding:
-                                const EdgeInsets.symmetric(horizontal: 12),
+                                const EdgeInsets.symmetric(horizontal: 10),
                             shape: const StadiumBorder(),
                           ),
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          label: Semantics(
-                            label: 'Log body metrics manually',
-                            excludeSemantics: true,
-                            child: const Text(
-                              'Log Metrics',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.edit_outlined, size: 18),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Semantics(
+                                  label: 'Log body metrics manually',
+                                  excludeSemantics: true,
+                                  child: const Text(
+                                    'Log Metrics',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -176,14 +198,14 @@ class _ProgressScreenState extends State<ProgressScreen> {
                     Expanded(
                       child: SizedBox(
                         height: 52,
-                        child: OutlinedButton.icon(
+                        child: OutlinedButton(
                           key: const Key('scan-qr-btn'),
                           onPressed: () =>
                               showQrBodyScannerSheet(context, store),
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(0, 52),
                             padding:
-                                const EdgeInsets.symmetric(horizontal: 12),
+                                const EdgeInsets.symmetric(horizontal: 10),
                             backgroundColor:
                                 IronIQPalette.of(context).surfaceCard,
                             foregroundColor:
@@ -194,19 +216,28 @@ class _ProgressScreenState extends State<ProgressScreen> {
                             ),
                             shape: const StadiumBorder(),
                           ),
-                          icon: Icon(
-                            Icons.qr_code_scanner_rounded,
-                            size: 19,
-                            color: IronIQPalette.of(context).inkPrimary,
-                          ),
-                          label: Semantics(
-                            label: 'Scan equipment QR code',
-                            excludeSemantics: true,
-                            child: const Text(
-                              'InBody QR',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.qr_code_scanner_rounded,
+                                size: 19,
+                                color: IronIQPalette.of(context).inkPrimary,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Semantics(
+                                  label: 'Scan equipment QR code',
+                                  excludeSemantics: true,
+                                  child: const Text(
+                                    'InBody QR',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -942,7 +973,14 @@ class _ProgressScreenState extends State<ProgressScreen> {
                 iconSize: 18,
               ),
               const SizedBox(width: 10),
-              const Text('Lift Progression', style: IronIQTheme.cardTitle),
+              const Expanded(
+                child: Text(
+                  'Lift Progression',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: IronIQTheme.cardTitle,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 12),

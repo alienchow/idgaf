@@ -2601,6 +2601,7 @@ class GymStore extends ChangeNotifier {
     final cleanDevice = sourceDevice != null
         ? AgentSafety.sanitizeText(sourceDevice)
         : null;
+    final cleanNotes = notes != null ? AgentSafety.sanitizeText(notes) : null;
     final entry = BodyMetricEntry(
       id: _uuid.v4(),
       recordedAt: recordedAt ?? DateTime.now(),
@@ -2617,7 +2618,7 @@ class GymStore extends ChangeNotifier {
       visceralFatLevel: visceralFatLevel?.clamp(1, 30),
       sourceDevice:
           cleanDevice != null && cleanDevice.isNotEmpty ? cleanDevice : null,
-      notes: notes?.trim().isEmpty == true ? null : notes?.trim(),
+      notes: cleanNotes != null && cleanNotes.isNotEmpty ? cleanNotes : null,
     );
     final sortedMetrics = [..._bodyMetrics, entry]
       ..sort((a, b) => a.recordedAt.compareTo(b.recordedAt));

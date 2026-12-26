@@ -618,7 +618,12 @@ class _TrainScreenState extends State<TrainScreen> {
 
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(18, 4, 18, 32),
+              padding: EdgeInsets.fromLTRB(
+                18,
+                4,
+                18,
+                32 + MediaQuery.paddingOf(context).bottom,
+              ),
               children: [
                 // 1. Budgeting-Style Hero "Physique Net Worth & Weekly Volume" Card
                 Container(
@@ -1436,7 +1441,8 @@ class _TrainScreenState extends State<TrainScreen> {
                         18,
                         0,
                         18,
-                        showFloatingRest ? 96 : 36,
+                        (showFloatingRest ? 96 : 36) +
+                            MediaQuery.paddingOf(context).bottom,
                       ),
                       sliver: SliverToBoxAdapter(
                         child: Column(
@@ -1501,7 +1507,7 @@ class _TrainScreenState extends State<TrainScreen> {
             Positioned(
               left: 16,
               right: 16,
-              bottom: 14,
+              bottom: 14 + MediaQuery.paddingOf(context).bottom,
               child: Center(
                 child: RestTimerBar(
                   remainingSeconds: _restRemainingSeconds,

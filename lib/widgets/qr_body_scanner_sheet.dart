@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import '../agent/agent_safety.dart';
 import '../engine/qr_equipment_parser.dart';
 import '../state/gym_store.dart';
 import '../storage/qr_image_picker.dart';
@@ -57,8 +58,13 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
   void initState() {
     super.initState();
     _scannerController = MobileScannerController(
+      autoStart: false,
       detectionSpeed: DetectionSpeed.noDuplicates,
+      formats: const [BarcodeFormat.qrCode],
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _startCameraSafely();
+    });
   }
 
   @override
@@ -73,17 +79,41 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
     super.dispose();
   }
 
+  Future<void> _startCameraSafely() async {
+    final ctrl = _scannerController;
+    if (!mounted || _modeIndex != 0 || ctrl == null) return;
+    if (ctrl.value.isStarting || ctrl.value.isRunning) return;
+    try {
+      await ctrl.start();
+    } catch (_) {
+      // Ignore camera start errors on camera-less/headless devices.
+    }
+  }
+
+  Future<void> _stopCameraSafely() async {
+    final ctrl = _scannerController;
+    if (ctrl == null) return;
+    try {
+      await ctrl.stop();
+    } catch (_) {
+      // Ignore camera stop errors on camera-less/headless devices.
+    }
+  }
+
   Future<void> _switchMode(int nextIndex) async {
     if (_modeIndex == nextIndex) return;
-    setState(() => _modeIndex = nextIndex);
-    try {
+    setState(() {
+      _modeIndex = nextIndex;
       if (nextIndex == 1) {
-        await _scannerController?.stop();
-      } else {
-        await _scannerController?.start();
+        _torchOn = false;
       }
-    } catch (_) {
-      // Ignore camera start/stop errors on camera-less/headless devices.
+    });
+    if (nextIndex == 1) {
+      await _stopCameraSafely();
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _startCameraSafely();
+      });
     }
   }
 
@@ -107,15 +137,23 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
     if (override != null) {
       return override(filePath);
     }
-    final capture = await _scannerController?.analyzeImage(filePath);
+    final capture = await _scannerController?.analyzeImage(
+      filePath,
+      formats: const [BarcodeFormat.qrCode],
+    );
     if (capture == null) return null;
+    String? firstCandidate;
     for (final barcode in capture.barcodes) {
       final raw = barcode.rawValue;
       if (raw != null && raw.trim().isNotEmpty) {
-        return raw.trim();
+        final trimmed = raw.trim();
+        firstCandidate ??= trimmed;
+        if (widget.store.parseQrMeasurement(trimmed).ok) {
+          return trimmed;
+        }
       }
     }
-    return null;
+    return firstCandidate;
   }
 
   Future<void> _importQrFromPhoto() async {
@@ -155,22 +193,30 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
         return;
       }
 
-      _rawQrCtrl.text = rawPayload;
+      // Parse raw payload before sanitizing for display so >8 KiB rejection is
+      // preserved without silent pre-truncation, and avoid stuffing oversized
+      // payloads into the text field.
+      _handleRawPayload(rawPayload);
+      _rawQrCtrl.text = rawPayload.length <= BodyScannerQrRegistry.maxRawBytes
+          ? AgentSafety.sanitizeQrPayload(rawPayload)
+          : '';
       setState(() {
         _importingImage = false;
         _imageImportError = null;
       });
-      _handleRawPayload(rawPayload);
     } on QrImagePickerException catch (e) {
       if (!mounted) return;
       setState(() {
         _importingImage = false;
+        _parsed = null;
+        _importedFileName = null;
         _imageImportError = e.message;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _importingImage = false;
+        _parsed = null;
         _imageImportError =
             'Could not read a QR code from the selected image.';
       });
@@ -263,6 +309,11 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
       vfl = parsedVfl;
     }
 
+    final safeNotes = AgentSafety.sanitizeText(
+      _notesCtrl.text,
+      fallback: 'Imported via ${parsed.displayDevice} QR',
+    );
+
     await widget.store.addBodyMetric(
       weightKg: weightKg,
       bodyFatPercent: bf,
@@ -270,9 +321,7 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
       visceralFatLevel: vfl,
       sourceDevice: parsed.displayDevice,
       recordedAt: parsed.recordedAt ?? DateTime.now(),
-      notes: _notesCtrl.text.trim().isEmpty
-          ? 'Imported via ${parsed.displayDevice} QR'
-          : _notesCtrl.text.trim(),
+      notes: safeNotes,
     );
 
     if (mounted) {
@@ -349,21 +398,30 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
                       ],
                     ),
                   ),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () => Navigator.of(context).pop(),
-                    child: Container(
-                      width: 44,
-                      height: 44,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: IronIQPalette.of(context).surfaceSubtle,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        Icons.close_rounded,
-                        size: 20,
-                        color: IronIQPalette.of(context).inkPrimary,
+                  Semantics(
+                    button: true,
+                    label: 'Close QR scanner',
+                    excludeSemantics: true,
+                    child: Tooltip(
+                      message: 'Close',
+                      child: InkWell(
+                        key: const Key('qr-close-btn'),
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => Navigator.of(context).pop(),
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: IronIQPalette.of(context).surfaceSubtle,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 20,
+                            color: IronIQPalette.of(context).inkPrimary,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -462,119 +520,204 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
                   controller: _scannerController,
                   onDetect: (capture) {
                     if (_parsed?.ok == true) return;
+                    String? firstCandidate;
+                    String? validCandidate;
                     for (final barcode in capture.barcodes) {
                       final raw = barcode.rawValue;
-                      if (raw != null && raw.isNotEmpty) {
-                        _handleRawPayload(raw);
-                        break;
+                      if (raw != null && raw.trim().isNotEmpty) {
+                        final trimmed = raw.trim();
+                        firstCandidate ??= trimmed;
+                        if (widget.store.parseQrMeasurement(trimmed).ok) {
+                          validCandidate = trimmed;
+                          break;
+                        }
                       }
+                    }
+                    final selected = validCandidate ?? firstCandidate;
+                    if (selected != null) {
+                      _handleRawPayload(selected);
                     }
                   },
                   errorBuilder: (ctx, error) {
                     return Container(
                       color: palette.darkPill,
-                      padding: const EdgeInsets.all(18),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.videocam_off_outlined,
-                            size: 32,
-                            color: palette.inkMuted,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 16,
+                      ),
+                      child: Center(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.videocam_off_outlined,
+                                size: 30,
+                                color: palette.inkMuted,
+                              ),
+                              const SizedBox(height: 10),
+                              const Text(
+                                'Camera unavailable on this device',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 15,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Use Import QR Photo / Screenshot below to decode your InBody sheet.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: palette.inkMuted,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 10),
-                          const Text(
-                            'Camera unavailable on this device',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 15,
-                              color: Colors.white,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Import a photo or screenshot of your InBody QR code instead.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: palette.inkMuted,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          FilledButton.icon(
-                            onPressed: _importingImage
-                                ? null
-                                : _importQrFromPhoto,
-                            icon: const Icon(
-                              Icons.add_photo_alternate_outlined,
-                              size: 18,
-                            ),
-                            label: const Text('Import QR Photo'),
-                          ),
-                        ],
+                        ),
                       ),
                     );
                   },
                 ),
-                Positioned(
-                  right: 10,
-                  top: 10,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: _toggleTorch,
-                    child: Container(
-                      width: 44,
-                      height: 44,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: _torchOn
-                            ? palette.accentSignal
-                            : palette.darkPill.withValues(alpha: 0.8),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        _torchOn
-                            ? Icons.flash_on_rounded
-                            : Icons.flash_off_rounded,
-                        color: Colors.white,
-                        size: 20,
-                      ),
-                    ),
+                if (_scannerController != null)
+                  ValueListenableBuilder<MobileScannerState>(
+                    valueListenable: _scannerController!,
+                    builder: (ctx, state, _) {
+                      final isLiveCamera = state.isInitialized &&
+                          state.isRunning &&
+                          state.error == null;
+                      if (!isLiveCamera) return const SizedBox.shrink();
+                      return Positioned(
+                        right: 10,
+                        top: 10,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: _toggleTorch,
+                          child: Container(
+                            width: 44,
+                            height: 44,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: _torchOn
+                                  ? palette.accentSignal
+                                  : palette.darkPill.withValues(alpha: 0.8),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              _torchOn
+                                  ? Icons.flash_on_rounded
+                                  : Icons.flash_off_rounded,
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   ),
-                ),
               ],
             ),
           ),
         ),
         const SizedBox(height: 12),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            key: const Key('qr-camera-import-btn'),
-            onPressed: _importingImage ? null : _importQrFromPhoto,
-            style: FilledButton.styleFrom(
-              backgroundColor: palette.accentSignal,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(0, 48),
-              shape: const StadiumBorder(),
-            ),
-            icon: _importingImage
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : const Icon(Icons.add_photo_alternate_outlined, size: 19),
-            label: Text(
-              _importingImage ? 'Scanning QR Photo…' : 'Import QR Photo / Screenshot',
+        ValueListenableBuilder<MobileScannerState>(
+          valueListenable: _scannerController!,
+          builder: (ctx, state, _) {
+            final isLiveCamera = state.isRunning && state.error == null;
+            return SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                key: const Key('qr-camera-import-btn'),
+                onPressed: _importingImage ? null : _importQrFromPhoto,
+                style: FilledButton.styleFrom(
+                  backgroundColor: isLiveCamera
+                      ? palette.surfaceCard
+                      : palette.accentSignal,
+                  foregroundColor:
+                      isLiveCamera ? palette.inkPrimary : Colors.white,
+                  side: isLiveCamera
+                      ? BorderSide(color: palette.borderStrong, width: 1.0)
+                      : BorderSide.none,
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  shape: const StadiumBorder(),
+                ),
+                icon: _importingImage
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: isLiveCamera
+                              ? palette.accentSignal
+                              : Colors.white,
+                        ),
+                      )
+                    : Icon(
+                        Icons.add_photo_alternate_outlined,
+                        size: 19,
+                        color: isLiveCamera
+                            ? palette.accentSignal
+                            : Colors.white,
+                      ),
+                label: Text(
+                  _importingImage
+                      ? 'Scanning QR Photo…'
+                      : 'Import QR Photo / Screenshot',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            );
+          },
+        ),
+        if (_imageImportError != null) ...[
+          const SizedBox(height: 12),
+          _buildImageImportErrorBanner(palette),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildImageImportErrorBanner(IronIQPalette palette) {
+    return Container(
+      key: const Key('qr-image-error'),
+      padding: const EdgeInsets.all(14),
+      decoration: palette.cardDecoration(
+        color: palette.semanticDangerTint,
+        borderColor: palette.semanticDanger.withValues(alpha: 0.35),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.error_outline_rounded,
+            color: palette.semanticDanger,
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _imageImportError!,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+                color: palette.inkPrimary,
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -670,6 +813,14 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
                     backgroundColor: palette.accentSignal,
                     foregroundColor: Colors.white,
                     minimumSize: const Size(0, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    textStyle: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
                     shape: const StadiumBorder(),
                   ),
                   icon: _importingImage
@@ -686,6 +837,8 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
                     _importingImage
                         ? 'Decoding QR…'
                         : 'Choose QR Photo / Screenshot',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ),
@@ -694,34 +847,7 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
         ),
         if (_imageImportError != null) ...[
           const SizedBox(height: 12),
-          Container(
-            key: const Key('qr-image-error'),
-            padding: const EdgeInsets.all(14),
-            decoration: palette.cardDecoration(
-              color: palette.semanticDangerTint,
-              borderColor: palette.semanticDanger.withValues(alpha: 0.35),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.error_outline_rounded,
-                  color: palette.semanticDanger,
-                  size: 20,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    _imageImportError!,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                      color: palette.inkPrimary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+          _buildImageImportErrorBanner(palette),
         ],
         const SizedBox(height: 16),
         Text(

@@ -115,8 +115,16 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
       child: Column(
         children: [
           // Storyboard A Header: Routines + 3 active programs + New
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 10, 18, 8),
+          Container(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 10),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: IronIQPalette.of(context).borderHairline,
+                  width: 1.0,
+                ),
+              ),
+            ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -179,9 +187,16 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
           ),
 
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
-              itemCount: routines.length,
+            child: Stack(
+              children: [
+                ListView.builder(
+                  padding: EdgeInsets.fromLTRB(
+                    18,
+                    10,
+                    18,
+                    84 + MediaQuery.paddingOf(context).bottom,
+                  ),
+                  itemCount: routines.length,
               itemBuilder: (context, idx) {
                 final routine = routines[idx];
                 final isActive = routine.id == store.activeRoutineId;
@@ -527,19 +542,50 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
                 );
               },
             ),
-          ),
-
-          // Storyboard A Bottom Full-Width Signal Orange Pill CTA
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
-            child: SizedBox(
-              width: double.infinity,
-              height: 52,
-              child: FilledButton(
-                key: const Key('start-active-routine-btn'),
-                onPressed: () => _startActiveRoutine(store),
-                child: const Text('Start Routine'),
-              ),
+                // Storyboard A Bottom Full-Width Signal Orange Pill CTA
+                Positioned(
+                  left: 18,
+                  right: 18,
+                  bottom: 12 + MediaQuery.paddingOf(context).bottom,
+                  child: Builder(
+                    builder: (ctx) {
+                      final p = IronIQPalette.of(ctx);
+                      final isDark = Theme.of(ctx).brightness == Brightness.dark;
+                      return DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(999),
+                          boxShadow: [
+                            BoxShadow(
+                              color: p.bgCanvas.withValues(
+                                alpha: isDark ? 0.82 : 0.88,
+                              ),
+                              blurRadius: 10,
+                              spreadRadius: 2,
+                              offset: const Offset(0, 2),
+                            ),
+                            BoxShadow(
+                              color: isDark
+                                  ? const Color(0x55000000)
+                                  : const Color(0x20171614),
+                              blurRadius: 12,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: 52,
+                          child: FilledButton(
+                            key: const Key('start-active-routine-btn'),
+                            onPressed: () => _startActiveRoutine(store),
+                            child: const Text('Start Routine'),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ),
           ),
         ],

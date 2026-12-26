@@ -433,7 +433,12 @@ class _ExercisesScreenState extends State<ExercisesScreen> {
                     ),
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(18, 4, 18, 32),
+                    padding: EdgeInsets.fromLTRB(
+                      18,
+                      4,
+                      18,
+                      32 + MediaQuery.paddingOf(context).bottom,
+                    ),
                     itemCount: results.length,
                     itemBuilder: (context, i) {
                       final ex = results[i];

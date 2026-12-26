@@ -4,8 +4,10 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.system.Os
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -18,7 +20,6 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val REQUEST_CODE_PICK_TEXT_FILE = 41021
         private const val REQUEST_CODE_PICK_IMAGE_FILE = 41022
-        private const val QR_CACHE_PREFIX = "qr_import_"
     }
 
     private data class DocumentMetadata(
@@ -33,6 +34,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val cacheDir = applicationContext.cacheDir
+        runCacheCleanupAsync { TextFileReader.sweepQrCacheFiles(cacheDir) }
         val fileChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             TextFileReader.CHANNEL_NAME,
@@ -58,12 +61,16 @@ class MainActivity : FlutterActivity() {
         filesChannel?.setMethodCallHandler(null)
         filesChannel = null
         pendingFileResult = null
+        val cacheDir = applicationContext.cacheDir
+        runCacheCleanupAsync { TextFileReader.sweepQrCacheFiles(cacheDir) }
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onDestroy() {
         pendingFileResult = null
         fileIoExecutor.shutdownNow()
+        val cacheDir = applicationContext.cacheDir
+        runCacheCleanupAsync { TextFileReader.sweepQrCacheFiles(cacheDir) }
         super.onDestroy()
     }
 
@@ -138,19 +145,19 @@ class MainActivity : FlutterActivity() {
                     null,
                 )
             }
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             resolvePendingFileResult(result) {
                 it.error(
                     "PICKER_ERROR",
-                    e.message ?: "Unable to open document picker.",
+                    "Unable to open document picker due to permission restrictions.",
                     null,
                 )
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             resolvePendingFileResult(result) {
                 it.error(
                     "PICKER_ERROR",
-                    e.message ?: "Unable to open document picker.",
+                    "Unable to open document picker.",
                     null,
                 )
             }
@@ -175,12 +182,21 @@ class MainActivity : FlutterActivity() {
             return
         }
 
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.scheme, ignoreCase = true)) {
+            resolvePendingFileResult(callback) {
+                it.error("READ_ERROR", "Unsupported file source.", null)
+            }
+            return
+        }
+
         val maxBytes = pendingMaxBytes
         val resolver = applicationContext.contentResolver
         val cacheDir = applicationContext.cacheDir
+        val appDataDir = applicationContext.applicationInfo.dataDir
         val isImage = requestCode == REQUEST_CODE_PICK_IMAGE_FILE
         try {
             fileIoExecutor.execute {
+                var createdTempFile: File? = null
                 try {
                     val metadata = queryDocumentMetadata(resolver, uri)
                     val reportedSize = metadata.reportedSizeBytes
@@ -188,22 +204,25 @@ class MainActivity : FlutterActivity() {
                         throw TextFileReader.FileTooLargeException(maxBytes)
                     }
                     if (isImage) {
-                        cacheDir.listFiles { f ->
-                            f.isFile && f.name.startsWith(QR_CACHE_PREFIX)
-                        }?.forEach { it.delete() }
+                        TextFileReader.sweepQrCacheFiles(cacheDir)
 
-                        val ext = metadata.displayName
-                            .substringAfterLast('.', "img")
-                            .lowercase()
-                            .replace(Regex("[^a-z0-9]"), "")
-                            .ifEmpty { "img" }
-                            .take(6)
-                        val tempFile = File(
+                        val ext = TextFileReader.sanitizeImageExtension(metadata.displayName)
+                        val tempFile = File.createTempFile(
+                            TextFileReader.QR_CACHE_PREFIX,
+                            ".$ext",
                             cacheDir,
-                            "${QR_CACHE_PREFIX}${System.currentTimeMillis()}.$ext",
                         )
-                        val opened = resolver.openInputStream(uri)?.use { stream ->
-                            TextFileReader.copyBoundedToFile(stream, tempFile, maxBytes)
+                        createdTempFile = tempFile
+                        if (tempFile.canonicalFile.parentFile != cacheDir.canonicalFile) {
+                            tempFile.delete()
+                            throw SecurityException("Invalid cache file destination.")
+                        }
+
+                        val opened = resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                            verifySafeExternalFd(afd.parcelFileDescriptor.fd, appDataDir)
+                            afd.createInputStream().use { stream ->
+                                TextFileReader.copyBoundedToFile(stream, tempFile, maxBytes)
+                            }
                             true
                         } ?: false
                         if (!opened) {
@@ -213,7 +232,17 @@ class MainActivity : FlutterActivity() {
                             }
                             return@execute
                         }
-                        resolvePendingFileResult(callback) {
+
+                        // Validate raster dimensions off the UI thread before passing to
+                        // mobile_scanner to prevent non-image crashes and decompression bombs.
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+                        TextFileReader.validateImageDimensions(bounds.outWidth, bounds.outHeight)
+
+                        resolvePendingFileResult(
+                            expected = callback,
+                            onDropped = { runCacheCleanupAsync { tempFile.delete() } },
+                        ) {
                             it.success(
                                 mapOf(
                                     "fileName" to metadata.displayName,
@@ -222,8 +251,11 @@ class MainActivity : FlutterActivity() {
                             )
                         }
                     } else {
-                        val content = resolver.openInputStream(uri)?.use { stream ->
-                            TextFileReader.readUtf8Bounded(stream, maxBytes)
+                        val content = resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                            verifySafeExternalFd(afd.parcelFileDescriptor.fd, appDataDir)
+                            afd.createInputStream().use { stream ->
+                                TextFileReader.readUtf8Bounded(stream, maxBytes)
+                            }
                         }
                         if (content == null) {
                             resolvePendingFileResult(callback) {
@@ -241,6 +273,7 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 } catch (e: TextFileReader.FileTooLargeException) {
+                    createdTempFile?.delete()
                     resolvePendingFileResult(callback) {
                         it.error(
                             "FILE_TOO_LARGE",
@@ -248,11 +281,25 @@ class MainActivity : FlutterActivity() {
                             null,
                         )
                     }
-                } catch (e: Exception) {
+                } catch (e: TextFileReader.InvalidImageException) {
+                    createdTempFile?.delete()
                     resolvePendingFileResult(callback) {
                         it.error(
                             "READ_ERROR",
-                            e.message ?: "Failed to read the selected file.",
+                            e.message ?: "Selected file is not a supported image.",
+                            null,
+                        )
+                    }
+                } catch (_: Exception) {
+                    createdTempFile?.delete()
+                    resolvePendingFileResult(callback) {
+                        it.error(
+                            "READ_ERROR",
+                            if (isImage) {
+                                "Failed to read the selected image."
+                            } else {
+                                "Failed to read the selected file."
+                            },
                             null,
                         )
                     }
@@ -299,15 +346,46 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    private fun runCacheCleanupAsync(action: () -> Unit) {
+        if (!fileIoExecutor.isShutdown) {
+            try {
+                fileIoExecutor.execute(action)
+                return
+            } catch (_: RejectedExecutionException) {
+                // Fall through to daemon cleanup thread during teardown.
+            }
+        }
+        Thread(action, "ironiq-cache-cleanup").apply {
+            isDaemon = true
+        }.start()
+    }
+
+    private fun verifySafeExternalFd(fd: Int, appDataDir: String?) {
+        val target = try {
+            Os.readlink("/proc/self/fd/$fd")
+        } catch (_: Exception) {
+            null
+        }
+        if (!TextFileReader.isSafeExternalFdTarget(target, appDataDir)) {
+            throw SecurityException("Blocked private app file descriptor.")
+        }
+    }
+
     private fun resolvePendingFileResult(
         expected: MethodChannel.Result,
+        onDropped: (() -> Unit)? = null,
         block: (MethodChannel.Result) -> Unit,
     ) {
         runOnUiThread {
-            if (pendingFileResult !== expected) return@runOnUiThread
+            if (pendingFileResult !== expected) {
+                onDropped?.invoke()
+                return@runOnUiThread
+            }
             pendingFileResult = null
             if (!isDestroyed && !isFinishing && filesChannel != null) {
                 block(expected)
+            } else {
+                onDropped?.invoke()
             }
         }
     }

@@ -87,6 +87,13 @@ class BodyScannerQrRegistry {
         );
 
   static const int maxRawBytes = 8 * 1024; // 8 KiB cap
+  static const Set<String> blockedSchemes = {
+    'javascript',
+    'data',
+    'file',
+    'vbscript',
+    'blob',
+  };
 
   final List<BodyScannerQrParser> _parsers;
 
@@ -102,6 +109,18 @@ class BodyScannerQrRegistry {
     } else {
       _parsers.add(parser);
     }
+  }
+
+  static bool _hasBlockedScheme(String cleaned) {
+    final lower = cleaned.toLowerCase();
+    for (final bad in blockedSchemes) {
+      if (lower.startsWith('$bad:')) return true;
+    }
+    final uri = Uri.tryParse(cleaned);
+    if (uri != null && uri.hasScheme) {
+      if (blockedSchemes.contains(uri.scheme.toLowerCase())) return true;
+    }
+    return false;
   }
 
   QrParseResult parse(String raw) {
@@ -120,6 +139,14 @@ class BodyScannerQrRegistry {
         parserId: 'registry',
         vendorName: 'Unknown',
         error: 'QR payload contained no readable content.',
+      );
+    }
+    if (_hasBlockedScheme(cleaned)) {
+      return const QrParseResult(
+        ok: false,
+        parserId: 'registry',
+        vendorName: 'Unknown',
+        error: 'Blocked unsafe URI scheme in QR payload.',
       );
     }
 

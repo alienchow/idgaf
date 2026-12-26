@@ -27,38 +27,41 @@ IDGAF keeps your training simple, measurable, and consistent. Open the app, star
 | :---: | :---: | :---: | :---: |
 | <img src="docs/screenshots/dashboard-light.png" alt="Dashboard Light" width="210" /> | <img src="docs/screenshots/dashboard-dark.png" alt="Dashboard Dark" width="210" /> | <img src="docs/screenshots/active-workout-readiness-light.png" alt="Active Workout Readiness Light" width="210" /> | <img src="docs/screenshots/active-workout-readiness-dark.png" alt="Active Workout Readiness Dark" width="210" /> |
 
-| Coach AI & Routine Evolution | Switchable Routines | Body Metrics & Goals | Exercise Library |
+| Coach AI Inbox | Agent Copy-Paste Bridge | Switchable Routines | Body Metrics & InBody QR |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/coach-ai-light.png" alt="Coach AI" width="210" /> | <img src="docs/screenshots/routines-light.png" alt="Routines" width="210" /> | <img src="docs/screenshots/metrics-dark.png" alt="Body Metrics Dark" width="210" /> | <img src="docs/screenshots/library-light.png" alt="Exercise Library" width="210" /> |
+| <img src="docs/screenshots/coach-ai-light.png" alt="Coach AI" width="210" /> | <img src="docs/screenshots/agent-bridge-light.png" alt="Agent Bridge" width="210" /> | <img src="docs/screenshots/routines-light.png" alt="Routines" width="210" /> | <img src="docs/screenshots/metrics-dark.png" alt="Body Metrics Dark" width="210" /> |
 
 ---
 
 ## Features
 
 ### Guided Workouts That Flow Around the Gym
-- **Clean Active Workout View:** One-thumb set checkoffs, live weight and rep adjustments, and an automatic rest timer that adapts between warm-up and working sets.
+- **Clean Active Workout View:** One-thumb set checkoffs, live weight/rep edits, 1-tap warm-up or set deletion, and an automatic rest timer that adapts between warm-up and working sets.
+- **Collapse-on-Drag Reordering:** Hold any workout's drag handle to smoothly collapse all cards into compact rows with a live dotted drop-slot indicator and continuous top/bottom edge auto-scrolling.
 - **Busy Gym Equipment Swaps:** Tap any lift to swap in a same-muscle backup for today's session, complete with recommended starting weight and reps based on your history.
 - **Built-In Cardio Timers:** Add timed warm-up and post-workout cardio blocks directly to any training day.
-- **Light & Dark Modes:** Paper-light and matte-charcoal themes designed for legibility under gym lighting.
+- **Focused Navigation & Themes:** Persistent top brand bar with quick Settings access, a center-anchored Workout tab cradled in a smooth wavy bottom bar, and paper-light / matte-charcoal themes built for gym lighting.
 
 ### Coach AI
-- **High-Confidence Progression:** Coach AI analyzes your recent training history and bodyweight to recommend weight, rep, or set increases only when your completion confidence reaches **90%+**.
-- **Consistency-First Start-Workout Briefings:** Starting a workout holds your proven working numbers steady by default, surfacing clear before-and-after recommendations only when you are ready to progress or need a recovery trim.
+- **Coach AI Inbox:** Every recommendation and external agent update lands in a clean inbox where you can **Approve**, **Reject**, or **Ignore** in one tap—plus full **1-tap Revert** in the Audit Log.
+- **High-Confidence Progression:** Analyzes your recent training history and bodyweight to recommend weight, rep, or set increases only when your completion confidence reaches **90%+**.
+- **Consistency-First Start-Workout Briefings:** Holds your proven working numbers steady by default, surfacing clear before-and-after recommendations only when you are ready to progress or need a recovery trim.
 - **Adaptive Warm-Up Sets:** Prescribes warm-up sets and short rest intervals tailored to each exercise's position in your workout, which muscles are already warm, and your recent performance.
 - **Instant Revert Controls:** Toggle AI recommendations globally or on any individual lift to switch straight back to your previous workout numbers at any time.
 - **Long-Term Routine Evolution:** Keeps your routine stable for measurable progressive overload, flagging optional exercise rotations only after 3–4+ months of consistent training and a confirmed plateau.
 
 ### Routines & Library
 - **Switchable Gym Environments:** Move smoothly between Commercial Gym, Home Gym, and Hotel/Travel routines while keeping your complete exercise history unified across every split.
-- **Curated Training Splits:** Includes cable-focused, station-grouped **Full Body 3-Day**, **Push / Pull / Legs**, **Upper / Lower**, **PHUL**, **PPLUL**, **5×5 Strength**, **Arnold 6-Day**, and **Hotel Travel**, plus full routine and custom exercise creation.
-- **Exercise Library with Form Guides:** Browse 60+ built-in exercises with fuzzy search, muscle and equipment filters, and tap-to-watch embedded YouTube form videos.
+- **Curated Training Splits:** Includes cable-focused, station-grouped **Full Body 3-Day**, **Push / Pull / Legs**, **Upper / Lower**, **PHUL**, **PPLUL**, **5×5 Strength**, **Arnold 6-Day**, and **Hotel Travel**, plus full routine, training-day, and custom exercise editing.
+- **Exercise Library with Form Guides:** Browse 60+ built-in exercises with fuzzy search (with match highlighting), muscle and equipment dropdown filters, and tap-to-watch embedded YouTube form videos.
 
 ### Body Composition & Adaptive Goals
 - **Progress Charts:** Track body weight, body fat percentage, skeletal muscle mass, and FFMI over time.
 - **Personalized Targets:** Set your age, sex, height, ethnicity, and goal (*Healthy*, *Athletic*, *Jacked*, *Strength*, or *Custom*) to calculate evidence-based target ranges.
-- **QR Scale Import & Manual Logging:** Scan QR codes from supported weighing machines (including InBody, Tanita, and Seca) or enter measurements manually.
+- **InBody QR Camera Scan, Photo Import & Manual Logging:** Scan QR codes live with your camera, **import a QR photo or screenshot directly from your gallery**, or enter body measurements manually—100% on-device.
 
-### Portable Data
+### Portable Data & Settings
+- **Dedicated Settings Page:** Manage appearance, units, AI preferences, backups, and data tools in one clean place via the top-right sprocket icon.
 - **FitNotes CSV Import & Export:** Pick your FitNotes `.csv` export directly from your phone's file picker to import your full history, or export your workouts anytime.
 - **JSON Backups:** Export and restore your entire training log and routines as a single file.
 
@@ -66,9 +69,12 @@ IDGAF keeps your training simple, measurable, and consistent. Open the app, star
 
 ## Agentic Copy-Paste Bridge
 
-IDGAF connects to any external AI assistant (ChatGPT, Claude, Gemini, or local LLMs) through the **Agentic Copy-Paste Bridge**. Copy a full app snapshot to your AI, paste back any JSON or Markdown ```` ```json ```` command block, get immediate copyable JSON for read queries, and review/approve every proposed change in the **Coach AI Inbox** with 1-tap Revert.
+Connect IDGAF to any AI assistant (Gemini, Claude, ChatGPT, or local LLMs) through the dedicated **Agent Bridge** workspace—with zero API keys and zero cloud servers:
+1. Tap **Copy App State** to share your live routines, history, and body metrics with your AI.
+2. Paste your AI's JSON (or Markdown ```` ```json ````) reply back into **Agent Bridge** and tap **Run**.
+3. **Read queries** output clean JSON with 1-tap **Copy Output** to paste back to your AI; **all edits** queue safely in your **Coach AI Inbox** for 1-tap **Approve / Reject** and **1-tap Revert**.
 
-See **[docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md)** for the full 42-command JSON protocol reference and examples.
+See **[docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md)** for the complete 42-command JSON protocol reference and copy-paste prompt.
 
 ---
 

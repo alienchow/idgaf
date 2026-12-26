@@ -25,7 +25,13 @@ class QrImagePickerException implements Exception {
 
 /// Cross-platform QR image picker (Android SAF `image/*` + clean web fallback).
 abstract final class QrImagePicker {
+  static const int minMaxBytes = 1;
   static const int defaultMaxBytes = 15 * 1024 * 1024; // 15 MiB
+  static const int maxAllowedBytes = 25 * 1024 * 1024; // 25 MiB
+
+  /// Clamps [maxBytes] to `[minMaxBytes, maxAllowedBytes]` for Dart/Kotlin parity.
+  static int clampMaxBytes(int maxBytes) =>
+      maxBytes.clamp(minMaxBytes, maxAllowedBytes);
 
   /// Optional test hook to override [pickImage] in widget tests.
   static Future<PickedQrImage?> Function({int maxBytes})?
@@ -35,11 +41,12 @@ abstract final class QrImagePicker {
   static Future<PickedQrImage?> pickImage({
     int maxBytes = defaultMaxBytes,
   }) {
+    final bounded = clampMaxBytes(maxBytes);
     final override = debugPickImageOverride;
     if (override != null) {
-      return override(maxBytes: maxBytes);
+      return override(maxBytes: bounded);
     }
-    return impl.pickQrImage(maxBytes: maxBytes);
+    return impl.pickQrImage(maxBytes: bounded);
   }
 
   /// Best-effort cleanup of the temporary cache file created during import.

@@ -16,19 +16,27 @@ object TextFileReader {
     const val CHANNEL_NAME = "com.ironiq.ironiq_gym_app/files"
     const val METHOD_PICK_TEXT_FILE = "pickTextFile"
     const val METHOD_PICK_IMAGE_FILE = "pickImageFile"
+    const val QR_CACHE_PREFIX = "qr_import_"
     const val MIN_MAX_BYTES = 1
     const val DEFAULT_MAX_BYTES = 5 * 1024 * 1024 // 5 MiB (matches AppStateSnapshot.maxImportBytes)
     const val MAX_ALLOWED_BYTES = 10 * 1024 * 1024 // 10 MiB
     const val DEFAULT_IMAGE_MAX_BYTES = 15 * 1024 * 1024 // 15 MiB for high-res QR photos
     const val MAX_IMAGE_ALLOWED_BYTES = 25 * 1024 * 1024 // 25 MiB
+    const val MAX_IMAGE_DIMENSION_PX = 12_000
+    const val MAX_IMAGE_PIXELS = 64_000_000L // 64 MP ceiling (allows 48-64 MP photos, blocks 400 MP bombs)
     private const val MAX_MIME_TYPES = 16
     private const val MAX_DISPLAY_NAME_LENGTH = 255
     private const val READ_BUFFER_SIZE = 8192
 
     private val MIME_TYPE_REGEX = Regex("^(\\*|[a-zA-Z0-9.+_-]+)/(\\*|[a-zA-Z0-9.+_-]+)$")
+    private val UNSAFE_DISPLAY_CHARS_REGEX =
+        Regex("[\\u0000-\\u001F\\u007F\\u202A-\\u202E\\u2066-\\u2069\\u200E\\u200F\\u061C]")
+    private val ALLOWED_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "heic", "heif", "bmp")
 
     class FileTooLargeException(val maxBytes: Int) :
         IOException("Selected file exceeds the ${formatByteLimit(maxBytes)} limit.")
+
+    class InvalidImageException(message: String) : IOException(message)
 
     fun clampMaxBytes(raw: Any?): Int {
         val parsed = when (raw) {
@@ -51,13 +59,102 @@ object TextFileReader {
     }
 
     /**
+     * Checks that a `/proc/self/fd/<n>` symlink target from a SAF provider does
+     * not point inside this app's private [appDataDir] (confused-deputy guard).
+     * Allows non-filesystem descriptors such as `pipe:[...]` or `anon_inode:...`
+     * and external storage paths.
+     */
+    fun isSafeExternalFdTarget(readlinkTarget: String?, appDataDir: String?): Boolean {
+        val target = readlinkTarget?.trim() ?: return true
+        val dataDir = appDataDir?.trim() ?: return true
+        if (target.isEmpty() || dataDir.isEmpty()) return true
+        if (!target.startsWith("/")) return true
+
+        val normalizedDataDir = normalizeUnixPath(dataDir)
+        val normalizedTarget = normalizeUnixPath(target)
+        if (normalizedTarget == normalizedDataDir ||
+            normalizedTarget.startsWith("$normalizedDataDir/")
+        ) {
+            return false
+        }
+        // Also guard the legacy /data/data/<pkg> alias for /data/user/0/<pkg> and vice versa.
+        val altDataDir = when {
+            normalizedDataDir.startsWith("/data/user/0/") ->
+                "/data/data/" + normalizedDataDir.removePrefix("/data/user/0/")
+            normalizedDataDir.startsWith("/data/data/") ->
+                "/data/user/0/" + normalizedDataDir.removePrefix("/data/data/")
+            else -> null
+        }
+        if (altDataDir != null &&
+            (normalizedTarget == altDataDir || normalizedTarget.startsWith("$altDataDir/"))
+        ) {
+            return false
+        }
+        return true
+    }
+
+    private fun normalizeUnixPath(path: String): String {
+        val parts = ArrayList<String>()
+        for (segment in path.split('/')) {
+            when (segment) {
+                "", "." -> continue
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.size - 1)
+                else -> parts.add(segment)
+            }
+        }
+        return "/" + parts.joinToString("/")
+    }
+
+    /**
+     * Validates raster image dimensions decoded with `inJustDecodeBounds = true`
+     * to reject non-image files and decompression bombs before ML Kit / UI-thread
+     * bitmap decoding.
+     */
+    fun validateImageDimensions(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) {
+            throw InvalidImageException("Selected file is not a supported image.")
+        }
+        if (width > MAX_IMAGE_DIMENSION_PX ||
+            height > MAX_IMAGE_DIMENSION_PX ||
+            width.toLong() * height.toLong() > MAX_IMAGE_PIXELS
+        ) {
+            throw InvalidImageException(
+                "Selected image resolution is too large. Please crop closer to the QR code.",
+            )
+        }
+    }
+
+    /**
+     * Returns an allowlisted raster image extension from [displayName], or `"img"`.
+     */
+    fun sanitizeImageExtension(displayName: String?): String {
+        val safeName = sanitizeDisplayName(displayName, fallback = "")
+        val dotIdx = safeName.lastIndexOf('.')
+        if (dotIdx <= 0 || dotIdx == safeName.length - 1) return "img"
+        val candidate = safeName.substring(dotIdx + 1).lowercase()
+        return if (candidate in ALLOWED_IMAGE_EXTENSIONS) candidate else "img"
+    }
+
+    /**
+     * Removes stale `qr_import_*` regular files in [cacheDir] while preserving
+     * unrelated cache entries.
+     */
+    fun sweepQrCacheFiles(cacheDir: File) {
+        cacheDir.listFiles { f ->
+            f.isFile && f.name.startsWith(QR_CACHE_PREFIX)
+        }?.forEach { it.delete() }
+    }
+
+    /**
      * Copies at most [maxBytes] bytes from [input] into [target]. Throws
-     * [FileTooLargeException] and removes [target] if the stream exceeds [maxBytes].
+     * [FileTooLargeException] and removes [target] if the stream exceeds [maxBytes]
+     * or any failure/interruption occurs.
      */
     fun copyBoundedToFile(input: InputStream, target: File, maxBytes: Int) {
         val limit = clampImageMaxBytes(maxBytes)
         val buffer = ByteArray(READ_BUFFER_SIZE)
-        var total = 0
+        var total = 0L
+        var ok = false
         try {
             FileOutputStream(target).use { out ->
                 while (true) {
@@ -67,15 +164,17 @@ object TextFileReader {
                     val read = input.read(buffer)
                     if (read == -1) break
                     total += read
-                    if (total > limit) {
+                    if (total > limit.toLong()) {
                         throw FileTooLargeException(limit)
                     }
                     out.write(buffer, 0, read)
                 }
             }
-        } catch (e: Exception) {
-            target.delete()
-            throw e
+            ok = true
+        } finally {
+            if (!ok) {
+                target.delete()
+            }
         }
     }
 
@@ -95,11 +194,11 @@ object TextFileReader {
 
     fun sanitizeDisplayName(raw: String?, fallback: String = "selected_file"): String {
         val cleaned = (raw ?: "")
-            .replace('\u0000', '_')
+            .replace(UNSAFE_DISPLAY_CHARS_REGEX, "")
             .substringAfterLast('/')
             .substringAfterLast('\\')
             .trim()
-        if (cleaned.isEmpty()) return fallback
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return fallback
         return if (cleaned.length > MAX_DISPLAY_NAME_LENGTH) {
             cleaned.substring(0, MAX_DISPLAY_NAME_LENGTH)
         } else {

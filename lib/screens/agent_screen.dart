@@ -224,7 +224,12 @@ class _AgentScreenState extends State<AgentScreen> {
           Expanded(
             child: SingleChildScrollView(
               key: const Key('agent-list-view'),
-              padding: const EdgeInsets.fromLTRB(18, 4, 18, 32),
+              padding: EdgeInsets.fromLTRB(
+                18,
+                4,
+                18,
+                32 + MediaQuery.paddingOf(context).bottom,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [

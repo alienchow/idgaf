@@ -118,12 +118,17 @@ void main() {
         'INBODY|WT:NaN|PBF:15.0',
         'javascript:alert(1)',
         'javascript://scale?weight=75',
+        'javascript:alert(1)//INBODY|WT:75|PBF:15',
+        'javascript:alert(1);inbody;wt:75;smm:35;pbf:15',
         'data:text/plain,weight=75',
+        'data:text/html,<script>alert(1)</script>;INBODY;WT:75',
+        'file:///etc/passwd|INBODY|WT:75',
         '<script>alert(1)</script>',
         '{"device":"InBody","weight":"not_a_number"}',
       ];
       for (final raw in badPayloads) {
         final res = registry.parse(raw);
+        expect(res.ok, isFalse, reason: 'Should reject: $raw');
         expect(res.hasUsableMeasurement, isFalse, reason: 'Should reject: $raw');
       }
     });

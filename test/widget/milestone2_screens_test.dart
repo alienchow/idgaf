@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ironiq_gym_app/app.dart';
 import 'package:ironiq_gym_app/models/models.dart';
@@ -328,21 +332,60 @@ void main() {
   });
 
   testWidgets(
-      'QR Scanner: Import QR Photo decodes InBody image, populates fields, saves metric, and handles unreadable photo',
+      'QR Scanner: Import QR Photo handles cancellation, QrImagePickerException, stale-parsed clearing, malicious QR, real temp file cleanup (success/failure/unmount), and save',
       (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(() => QrImagePicker.debugPickImageOverride = null);
 
+    const scannerChannels = [
+      MethodChannel('dev.steenbakker.mobile_scanner/scanner/method'),
+      MethodChannel('dev.steenbakker.mobile_scanner/scanner/event'),
+      MethodChannel('dev.steenbakker.mobile_scanner/scanner/deviceOrientation'),
+    ];
+    for (final ch in scannerChannels) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(ch, (call) async {
+        if (call.method == 'state') return 0;
+        return null;
+      });
+    }
+    addTearDown(() {
+      for (final ch in scannerChannels) {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(ch, null);
+      }
+    });
+
+    final tempDir = Directory.systemTemp.createTempSync('ironiq_qr_widget_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    File makeTempQrFile(String suffix) {
+      final f = File('${tempDir.path}/qr_import_$suffix.png');
+      f.writeAsBytesSync(const [0x89, 0x50, 0x4E, 0x47]);
+      return f;
+    }
+
+    Future<void> flushAsyncCleanup() async {
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      await tester.pumpAndSettle();
+    }
+
     final store = await createSeededStore();
     String? mockDecodedPayload;
 
-    QrImagePicker.debugPickImageOverride = ({int maxBytes = 0}) async =>
-        const PickedQrImage(
-          fileName: 'inbody_570_sheet.jpg',
-          filePath: '/tmp/nonexistent_test_qr.jpg',
-        );
+    // 1. User cancels picker (returns null) -> no error banner shown
+    QrImagePicker.debugPickImageOverride = ({int maxBytes = 0}) async => null;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -356,19 +399,115 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 1. Unreadable photo (no QR found) -> clean inline error, switches to Import tab
+    // Regression (UAT-BUG-01): rapid Camera Scan <-> Import QR toggles must not throw controllerInitializing
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.byKey(const Key('qr-tab-paste')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('qr-tab-camera')));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
     await tester.tap(find.byKey(const Key('qr-camera-import-btn')));
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('qr-image-error')), findsNothing);
+    expect(find.byKey(const Key('qr-imported-filename')), findsNothing);
+
+    // 2. QrImagePickerException on Camera Scan tab -> inline error shown immediately
+    QrImagePicker.debugPickImageOverride = ({int maxBytes = 0}) async =>
+        throw const QrImagePickerException(
+          'FILE_TOO_LARGE',
+          'Selected file exceeds the 15 MB limit.',
+        );
+    await tester.tap(find.byKey(const Key('qr-camera-import-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('qr-image-error')), findsOneWidget);
+    expect(find.text('Selected file exceeds the 15 MB limit.'), findsOneWidget);
+
+    // 3. Unreadable photo (no QR found) -> switches to Import tab, shows filename + inline error, deletes real temp file
+    final unreadableFile = makeTempQrFile('unreadable');
+    QrImagePicker.debugPickImageOverride = ({int maxBytes = 0}) async =>
+        PickedQrImage(
+          fileName: 'inbody_570_sheet.jpg',
+          filePath: unreadableFile.path,
+        );
+    await tester.tap(find.byKey(const Key('qr-camera-import-btn')));
+    await flushAsyncCleanup();
     expect(find.byKey(const Key('qr-imported-filename')), findsOneWidget);
     expect(find.text('inbody_570_sheet.jpg'), findsOneWidget);
     expect(find.byKey(const Key('qr-image-error')), findsOneWidget);
+    expect(unreadableFile.existsSync(), isFalse);
 
-    // 2. Valid InBody 570 QR photo -> auto-populates preview and saves
+    // 4. Malicious decoded QR from photo -> rejected by registry, temp file deleted
+    final maliciousFile = makeTempQrFile('malicious');
+    QrImagePicker.debugPickImageOverride = ({int maxBytes = 0}) async =>
+        PickedQrImage(
+          fileName: 'evil.png',
+          filePath: maliciousFile.path,
+        );
+    mockDecodedPayload = 'javascript:alert(1)//INBODY|WT:75|PBF:15';
+    await tester.tap(find.byKey(const Key('qr-import-image-btn')));
+    await flushAsyncCleanup();
+    expect(maliciousFile.existsSync(), isFalse);
+    final parseErrorFinder = find.byKey(const Key('qr-parse-error'));
+    await tester.scrollUntilVisible(
+      parseErrorFinder,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(parseErrorFinder, findsOneWidget);
+    expect(find.byKey(const Key('qr-confirm-save-btn')), findsNothing);
+
+    // Scroll back up to Import QR Photo button
+    final importImageBtn = find.byKey(const Key('qr-import-image-btn'));
+    await tester.scrollUntilVisible(
+      importImageBtn,
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    // 5. Valid InBody 570 QR photo -> auto-populates preview & deletes temp file
+    final validFile = makeTempQrFile('valid');
+    QrImagePicker.debugPickImageOverride = ({int maxBytes = 0}) async =>
+        PickedQrImage(
+          fileName: 'inbody_570_sheet.jpg',
+          filePath: validFile.path,
+        );
     mockDecodedPayload =
         'INBODY|MODEL:InBody 570|WT:76.5|SMM:36.2|PBF:14.4|VFL:5';
-    await tester.tap(find.byKey(const Key('qr-import-image-btn')));
-    await tester.pumpAndSettle();
+    await tester.tap(importImageBtn);
+    await flushAsyncCleanup();
     expect(find.byKey(const Key('qr-image-error')), findsNothing);
+    expect(validFile.existsSync(), isFalse);
+
+    // 6. Failed re-import (QrImagePickerException) clears stale parsed preview card
+    QrImagePicker.debugPickImageOverride = ({int maxBytes = 0}) async =>
+        throw const QrImagePickerException(
+          'UNSUPPORTED',
+          'Image picker is unavailable on this platform.',
+        );
+    await tester.tap(importImageBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('qr-image-error')), findsOneWidget);
+    expect(
+      find.text('Image picker is unavailable on this platform.'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('qr-confirm-save-btn')), findsNothing);
+
+    // 7. Re-import valid photo and Confirm & Save
+    final saveFile = makeTempQrFile('save');
+    QrImagePicker.debugPickImageOverride = ({int maxBytes = 0}) async =>
+        PickedQrImage(
+          fileName: 'inbody_570_sheet.jpg',
+          filePath: saveFile.path,
+        );
+    await tester.tap(importImageBtn);
+    await flushAsyncCleanup();
+    expect(saveFile.existsSync(), isFalse);
 
     final saveBtn = find.byKey(const Key('qr-confirm-save-btn'));
     await tester.scrollUntilVisible(
@@ -384,6 +523,224 @@ void main() {
     expect(store.bodyMetrics.last.weightKg, closeTo(76.5, 0.1));
     expect(store.bodyMetrics.last.bodyFatPercent, closeTo(14.4, 0.1));
     expect(store.bodyMetrics.last.skeletalMuscleMassKg, closeTo(36.2, 0.1));
+
+    // 8. Unmount during in-flight decode still cleans up real temp file in finally
+    final unmountFile = makeTempQrFile('unmount');
+    final decodeCompleter = Completer<String?>();
+    QrImagePicker.debugPickImageOverride = ({int maxBytes = 0}) async =>
+        PickedQrImage(
+          fileName: 'inbody_unmount.jpg',
+          filePath: unmountFile.path,
+        );
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('unmount-test-app'),
+        home: Scaffold(
+          body: QrBodyScannerSheet(
+            store: store,
+            analyzeQrImageOverride: (_) => decodeCompleter.future,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('qr-camera-import-btn')));
+    await tester.pump();
+    // Unmount sheet while decodeCompleter is still pending
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SizedBox())));
+    decodeCompleter.complete(null);
+    await flushAsyncCleanup();
+    expect(unmountFile.existsSync(), isFalse);
+  });
+
+  testWidgets(
+      'Wavy bottom navbar: seamless gesture-bar fill (0 & 24dp), deck bounds, exact label baseline alignment (selected/unselected + Coach dot), and TextScaler 2.0 at 360x800 & 390x844 in Light & Dark',
+      (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewPadding);
+
+    final store = await createSeededStore();
+    // Queue a pending Coach proposal so the Coach unread badge dot is rendered
+    final propRes = await store.agentController.executeCommand(
+      'propose_adjustment',
+      {
+        'exerciseId': 'ex_barbell_bench_press',
+        'weightKg': 75.0,
+        'reps': 8,
+        'reason': 'Coach badge test',
+      },
+      actor: 'coach-ai',
+    );
+    expect(propRes.ok, isTrue);
+
+    Future<void> verifyNavbarGeometry({
+      required double expectedBottomInset,
+      required String contextDesc,
+    }) async {
+      expect(tester.takeException(), isNull, reason: contextDesc);
+      final navRect = tester.getRect(find.byKey(const Key('ironiq-bottom-nav')));
+      final waveRect =
+          tester.getRect(find.byKey(const Key('ironiq-bottom-nav-wave')));
+      final discRect =
+          tester.getRect(find.byKey(const Key('nav-workout-disc')));
+
+      expect(
+        navRect.height,
+        closeTo(82.0 + expectedBottomInset, 0.1),
+        reason: contextDesc,
+      );
+      expect(waveRect, equals(navRect), reason: contextDesc);
+
+      // Center Workout disc must rise into the 18dp wave crest above the 64dp deck
+      expect(
+        discRect.top,
+        lessThan(navRect.top + 18.0),
+        reason: 'Workout disc should rise into wave crest ($contextDesc)',
+      );
+      expect(
+        discRect.top,
+        greaterThanOrEqualTo(navRect.top),
+        reason: 'Workout disc must not clip above navbar ($contextDesc)',
+      );
+
+      // Flanking tab content must sit cleanly within [navRect.top + 18, navRect.bottom - bottomInset]
+      final routinesRect =
+          tester.getRect(find.byKey(const Key('nav-tab-routines')));
+      expect(routinesRect.top, closeTo(navRect.top + 18.0, 0.1));
+      expect(
+        routinesRect.bottom,
+        closeTo(navRect.bottom - expectedBottomInset, 0.1),
+      );
+
+      // Coach unread dot present without disturbing baseline alignment
+      expect(find.byKey(const Key('nav-coach-unread-dot')), findsOneWidget);
+
+      final labels = ['Routines', 'Library', 'Workout', 'Metrics', 'Coach'];
+      final bottoms = labels
+          .map(
+            (label) => tester
+                .getBottomLeft(
+                  find.descendant(
+                    of: find.byKey(const Key('ironiq-bottom-nav')),
+                    matching: find.text(label),
+                  ),
+                )
+                .dy,
+          )
+          .toList();
+
+      final referenceBottom = bottoms.first;
+      for (var i = 1; i < bottoms.length; i++) {
+        expect(
+          bottoms[i],
+          closeTo(referenceBottom, 0.1),
+          reason:
+              '${labels[i]} label baseline drifted from ${labels.first} ($contextDesc)',
+        );
+      }
+    }
+
+    for (final viewport in [const Size(360, 800), const Size(390, 844)]) {
+      tester.view.physicalSize = viewport;
+      tester.view.devicePixelRatio = 1.0;
+
+      for (final bottomInset in [0.0, 24.0]) {
+        tester.view.padding = FakeViewPadding(bottom: bottomInset);
+        tester.view.viewPadding = FakeViewPadding(bottom: bottomInset);
+
+        for (final mode in [AppThemeMode.light, AppThemeMode.dark]) {
+          await store.setThemeMode(mode);
+          await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+          await tester.pumpAndSettle();
+
+          // Workout selected (default tab 2)
+          final mainScaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
+          expect(mainScaffold.extendBody, isTrue);
+          await verifyNavbarGeometry(
+            expectedBottomInset: bottomInset,
+            contextDesc: '$viewport bottom=$bottomInset $mode Workout-selected',
+          );
+
+          // Tap flanking tab -> Workout unselected
+          await tester.tap(find.byKey(const Key('nav-tab-routines')));
+          await tester.pumpAndSettle();
+          await verifyNavbarGeometry(
+            expectedBottomInset: bottomInset,
+            contextDesc:
+                '$viewport bottom=$bottomInset $mode Workout-unselected',
+          );
+        }
+      }
+    }
+
+    // Verify all 5 tabs' primary scrollables extend behind the wavy navbar (zero flat crop band)
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(bottom: 24);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+    await store.setThemeMode(AppThemeMode.light);
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+    final fullNavRect = tester.getRect(find.byKey(const Key('ironiq-bottom-nav')));
+    for (final tabKey in const [
+      Key('nav-tab-routines'),
+      Key('nav-tab-library'),
+      Key('nav-tab-workout'),
+      Key('nav-tab-metrics'),
+      Key('nav-tab-coach'),
+    ]) {
+      await tester.tap(find.byKey(tabKey));
+      await tester.pumpAndSettle();
+      final verticalScrollables = tester
+          .widgetList<Scrollable>(find.byType(Scrollable))
+          .where((s) => s.axisDirection == AxisDirection.down)
+          .toList();
+      expect(verticalScrollables, isNotEmpty, reason: 'No vertical scrollable on $tabKey');
+      final maxBottom = find
+          .byType(Scrollable)
+          .evaluate()
+          .where((e) => (e.widget as Scrollable).axisDirection == AxisDirection.down)
+          .map((e) => tester.getRect(find.byElementPredicate((el) => el == e)).bottom)
+          .reduce((a, b) => a > b ? a : b);
+      expect(
+        maxBottom,
+        closeTo(fullNavRect.bottom, 0.5),
+        reason: 'Primary scrollable on $tabKey cropped above wavy navbar ($maxBottom vs ${fullNavRect.bottom})',
+      );
+    }
+
+    // Accessibility: TextScaler.linear(2.0) at 360x800 must not overflow and keeps 0.0px baseline alignment
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(bottom: 24);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(360, 800),
+            padding: EdgeInsets.only(bottom: 24),
+            viewPadding: EdgeInsets.only(bottom: 24),
+            textScaler: TextScaler.linear(2.0),
+          ),
+          child: Scaffold(
+            body: const SizedBox.shrink(),
+            bottomNavigationBar: IronIQBottomNav(
+              selectedIndex: 2,
+              hasPendingCoachInbox: true,
+              isDark: false,
+              onSelect: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await verifyNavbarGeometry(
+      expectedBottomInset: 24.0,
+      contextDesc: '360x800 TextScaler.linear(2.0)',
+    );
   });
 
   testWidgets(

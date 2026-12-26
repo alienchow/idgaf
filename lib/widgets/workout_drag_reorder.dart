@@ -575,22 +575,29 @@ class SliverCollapsibleReorderListState
     if (scrollBox == null || !scrollBox.hasSize) return;
 
     // Pad the compact drag target vertically by an edge hot-zone (44px each
-    // side) so dragging near the top or bottom ~72px of the viewport triggers
+    // side) plus any bottom navbar obstruction under Scaffold.extendBody so
+    // dragging near the top or ~72px above the visible bottom navbar triggers
     // smooth auto-scrolling, while guaranteeing rect height < viewport height.
     final viewportHeight = scrollBox.size.height;
     final viewportWidth = scrollBox.size.width;
     const edgePad = 44.0;
-    final targetHeight = math.min(
-      widget.compactRowHeight + edgePad * 2,
-      math.max(24.0, viewportHeight - 16.0),
+    final bottomObstruction = MediaQuery.paddingOf(scrollable.context).bottom;
+    final maxRectHeight = math.max(24.0, viewportHeight - 16.0);
+    final topExtent = math.min(
+      (widget.compactRowHeight / 2) + edgePad,
+      maxRectHeight / 2,
+    );
+    final bottomExtent = math.min(
+      (widget.compactRowHeight / 2) + edgePad + bottomObstruction,
+      math.max(0.0, maxRectHeight - topExtent),
     );
     final targetWidth =
         math.min(_proxyWidth, math.max(24.0, viewportWidth - 4.0));
-    final dragTargetRect = Rect.fromLTWH(
+    final dragTargetRect = Rect.fromLTRB(
       _proxyLeft,
-      _pointerGlobalPosition.dy - (targetHeight / 2),
-      targetWidth,
-      targetHeight,
+      _pointerGlobalPosition.dy - topExtent,
+      _proxyLeft + targetWidth,
+      _pointerGlobalPosition.dy + bottomExtent,
     );
     autoScroller.startAutoScrollIfNecessary(dragTargetRect);
   }
