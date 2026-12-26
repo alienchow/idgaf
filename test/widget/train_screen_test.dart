@@ -3,6 +3,7 @@ import 'package:ironiq_gym_app/app.dart';
 import 'package:ironiq_gym_app/models/models.dart';
 import 'package:ironiq_gym_app/state/gym_store.dart';
 import 'package:ironiq_gym_app/storage/app_storage.dart';
+import 'package:ironiq_gym_app/widgets/workout_drag_reorder.dart';
 import 'package:ironiq_gym_app/widgets/youtube_form_sheet.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -770,7 +771,7 @@ void main() {
             .totalWorkingSets >
         1) {
       if (removeLegPressBtn.evaluate().isEmpty) {
-        await tester.drag(find.byType(ListView).first, const Offset(0, 350));
+        await tester.drag(find.byType(Scrollable).first, const Offset(0, 350));
         await tester.pumpAndSettle();
       }
       await tester.ensureVisible(removeLegPressBtn);
@@ -790,7 +791,7 @@ void main() {
     await store.setAiRecommendationsEnabled(false);
     await tester.pumpAndSettle();
     if (toggleFinder.evaluate().isEmpty) {
-      await tester.drag(find.byType(ListView).first, const Offset(0, 350));
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 350));
       await tester.pumpAndSettle();
     }
     expect(
@@ -934,6 +935,499 @@ void main() {
       isFalse,
     );
     expect(store.activeRoutine.days.first.exercises.length, savedRoutineExCount);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Drag-to-reorder: holding drag icon animates collapse of ALL cards, shows contrast+shadow proxy, moves drop indicator line + dotted outline up & down, recovers on cancel, and expands back in Light & Dark at 360x800',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await store.switchRoutine('routine_full_body');
+    await store.startWorkout(store.activeRoutine.days.first);
+
+    // Ensure at least 7 exercises in the active workout
+    final extraCandidates = store
+        .searchExercises(query: '')
+        .where(
+          (e) => !store.activeSession!.exercises
+              .any((l) => l.exerciseId == e.id),
+        )
+        .toList();
+    for (var i = 0;
+        store.activeSession!.exercises.length < 7 && i < extraCandidates.length;
+        i++) {
+      await store.addExerciseToActiveSession(extraCandidates[i].id);
+    }
+    expect(store.activeSession!.exercises.length, greaterThanOrEqualTo(7));
+
+    await store.setThemeMode(AppThemeMode.light);
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    final firstExId = store.activeSession!.exercises[0].exerciseId;
+    final secondExId = store.activeSession!.exercises[1].exerciseId;
+    final secondSetNum = store.activeSession!.exercises[1].sets.first.setNumber;
+
+    // Scroll to the second exercise's drag handle so both the first card (above)
+    // and second card's drag handle are mounted simultaneously in the viewport.
+    final secondHandle = find.byKey(Key('drag-handle-$secondExId'));
+    await tester.scrollUntilVisible(
+      secondHandle,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(secondHandle);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(Key('set-row-$secondExId-$secondSetNum')), findsOneWidget);
+    expect(find.byKey(Key('compact-drag-card-$secondExId')), findsNothing);
+    expect(find.byKey(const Key('drag-drop-indicator-line')), findsNothing);
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsNothing);
+
+    final firstCardFinder =
+        find.byKey(ValueKey('active-ex-$firstExId'), skipOffstage: false);
+    final expandedFirstHeight = tester.getSize(firstCardFinder).height;
+    expect(expandedFirstHeight, greaterThan(150.0));
+
+    // Tap and hold on the 2nd card's drag icon to enter drag mode
+    final handleCenter = tester.getCenter(secondHandle);
+    final gesture = await tester.startGesture(handleCenter);
+    // 505ms triggers kLongPressTimeout (500ms); 60ms later AnimatedSize is mid-collapse
+    await tester.pump(const Duration(milliseconds: 505));
+    await tester.pump(const Duration(milliseconds: 60));
+
+    final midCollapseHeight = tester.getSize(firstCardFinder).height;
+    expect(midCollapseHeight, greaterThan(68.0));
+    expect(midCollapseHeight, lessThan(expandedFirstHeight - 10.0));
+
+    // Finish the 180ms collapse animation
+    await tester.pump(const Duration(milliseconds: 220));
+    await tester.pump(const Duration(milliseconds: 50));
+    final collapsedFirstHeight = tester.getSize(firstCardFinder).height;
+    expect(collapsedFirstHeight, lessThanOrEqualTo(68.0));
+
+    // ALL cards (including dragged proxy) are collapsed into thin compact rows, hiding set rows
+    final thirdExId = store.activeSession!.exercises[2].exerciseId;
+    expect(
+      find.byKey(Key('compact-drag-card-$firstExId'), skipOffstage: false),
+      findsOneWidget,
+    );
+    expect(find.byKey(Key('compact-drag-card-$secondExId')), findsOneWidget);
+    expect(find.byKey(Key('compact-drag-card-$thirdExId')), findsOneWidget);
+    expect(find.byKey(Key('set-row-$secondExId-$secondSetNum')), findsNothing);
+
+    // Assert dragged proxy styling in Light mode: 56dp height, #FFF4EC contrast surface, #FF4F00 border, shadow
+    final lightProxyContainer = tester.widget<Container>(
+      find.byKey(Key('compact-drag-card-$secondExId')),
+    );
+    expect(
+      tester.getSize(find.byKey(Key('compact-drag-card-$secondExId'))).height,
+      56.0,
+    );
+    final lightProxyDeco = lightProxyContainer.decoration! as BoxDecoration;
+    expect(lightProxyDeco.color, const Color(0xFFFFF4EC));
+    expect(
+      (lightProxyDeco.border! as Border).top.color,
+      const Color(0xFFFF4F00),
+    );
+    expect(find.byType(DraggedCardProxyShell), findsOneWidget);
+    final shadowBox = tester.widget<DecoratedBox>(
+      find
+          .descendant(
+            of: find.byType(DraggedCardProxyShell),
+            matching: find.byType(DecoratedBox),
+          )
+          .first,
+    );
+    expect((shadowBox.decoration as BoxDecoration).boxShadow, isNotEmpty);
+
+    // Live drop indicator line AND dotted border outline are visible
+    final indicatorFinder = find.byKey(const Key('drag-drop-indicator-line'));
+    expect(indicatorFinder, findsOneWidget);
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    final indicatorYStart = tester.getTopLeft(indicatorFinder).dy;
+
+    // Drag downward past the 3rd & 4th compact cards -> indicator moves down
+    await gesture.moveBy(const Offset(0, 70));
+    await tester.pump(const Duration(milliseconds: 60));
+    await gesture.moveBy(const Offset(0, 80));
+    await tester.pump(const Duration(milliseconds: 60));
+
+    expect(indicatorFinder, findsOneWidget);
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsOneWidget);
+    final indicatorYDown = tester.getTopLeft(indicatorFinder).dy;
+    expect(indicatorYDown, greaterThan(indicatorYStart + 30.0));
+
+    // Drag back up one slot -> indicator moves back up
+    await gesture.moveBy(const Offset(0, -95));
+    await tester.pump(const Duration(milliseconds: 60));
+    final indicatorYUp = tester.getTopLeft(indicatorFinder).dy;
+    expect(indicatorYUp, lessThan(indicatorYDown - 20.0));
+
+    // Release -> animates expand-back (intermediate height at 60ms), locks into new position, clears drop indicators
+    await gesture.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final midExpandHeight = tester.getSize(firstCardFinder).height;
+    expect(midExpandHeight, greaterThan(68.0));
+    expect(midExpandHeight, lessThan(expandedFirstHeight - 10.0));
+
+    await tester.pumpAndSettle();
+
+    final newIdx = store.activeSession!.exercises
+        .indexWhere((e) => e.exerciseId == secondExId);
+    expect(newIdx, greaterThan(1));
+    expect(find.byKey(const Key('drag-drop-indicator-line')), findsNothing);
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsNothing);
+    expect(find.byKey(Key('compact-drag-card-$secondExId')), findsNothing);
+    expect(
+      find.byKey(Key('set-row-$secondExId-$secondSetNum'), skipOffstage: false),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    // Verify gesture.cancel() cleanly recovers: expands all cards back, clears indicators, preserves order
+    final orderBeforeCancel =
+        store.activeSession!.exercises.map((e) => e.exerciseId).toList();
+    final cancelTargetId = orderBeforeCancel.first;
+    final cancelHandle = find.byKey(Key('drag-handle-$cancelTargetId'));
+    await tester.ensureVisible(cancelHandle);
+    await tester.pumpAndSettle();
+    final cancelGesture =
+        await tester.startGesture(tester.getCenter(cancelHandle));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 220));
+    await cancelGesture.moveBy(const Offset(0, 90));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsOneWidget);
+
+    await cancelGesture.cancel();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsNothing);
+    expect(find.byKey(const Key('drag-drop-indicator-line')), findsNothing);
+    expect(find.byKey(Key('compact-drag-card-$cancelTargetId')), findsNothing);
+    expect(
+      store.activeSession!.exercises.map((e) => e.exerciseId).toList(),
+      equals(orderBeforeCancel),
+    );
+    expect(tester.takeException(), isNull);
+
+    // Verify Dark theme drag mode renders #282722 contrast proxy cleanly with zero overflow
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    final darkFirstId = store.activeSession!.exercises.first.exerciseId;
+    final darkHandle = find.byKey(Key('drag-handle-$darkFirstId'));
+    await tester.ensureVisible(darkHandle);
+    await tester.pumpAndSettle();
+    final darkGesture = await tester.startGesture(tester.getCenter(darkHandle));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 220));
+    final darkProxyContainer = tester.widget<Container>(
+      find.byKey(Key('compact-drag-card-$darkFirstId')),
+    );
+    final darkProxyDeco = darkProxyContainer.decoration! as BoxDecoration;
+    expect(darkProxyDeco.color, const Color(0xFF282722));
+    expect((darkProxyDeco.border! as Border).top.color, const Color(0xFFFF4F00));
+    expect(find.byKey(const Key('drag-drop-indicator-line')), findsOneWidget);
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await darkGesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Routine Edit Training Day sheet supports collapsible drag-to-reorder with dotted drop outline & indicator line at 360x800',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    // Navigate to Routines tab
+    await tester.tap(find.text('Routines').last);
+    await tester.pumpAndSettle();
+
+    // Expand active routine card and open Edit on the first training day
+    final activeRoutine = store.activeRoutine;
+    final firstDay = activeRoutine.days.first;
+    expect(firstDay.exercises.length, greaterThanOrEqualTo(3));
+    final firstExId = firstDay.exercises[0].exerciseId;
+
+    await tester.tap(find.text(activeRoutine.name));
+    await tester.pumpAndSettle();
+
+    final editDayBtn = find.byTooltip('Edit training day ${firstDay.name}');
+    await tester.ensureVisible(editDayBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(editDayBtn);
+    await tester.pumpAndSettle();
+
+    // Scroll so both the 1st and 2nd routine exercise handles are cleanly visible
+    final routineHandle = find.byKey(Key('routine-drag-handle-$firstExId'));
+    final secondRoutineHandle =
+        find.byKey(Key('routine-drag-handle-${firstDay.exercises[1].exerciseId}'));
+    final sheetScrollable = find
+        .descendant(
+          of: find.byType(CustomScrollView).last,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      secondRoutineHandle,
+      200,
+      scrollable: sheetScrollable,
+    );
+    await tester.ensureVisible(secondRoutineHandle);
+    await tester.ensureVisible(routineHandle);
+    await tester.pumpAndSettle();
+
+    final gesture = await tester.startGesture(tester.getCenter(routineHandle));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 220));
+
+    // All routine exercise cards collapse, drop indicator line + dotted outline appear
+    expect(find.byKey(Key('compact-routine-ex-$firstExId')), findsOneWidget);
+    expect(find.byKey(const Key('drag-drop-indicator-line')), findsOneWidget);
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Drag down directly past the 2nd collapsed exercise's midpoint and release
+    final secondCompactFinder = find.byKey(
+      Key('compact-routine-ex-${firstDay.exercises[1].exerciseId}'),
+    );
+    expect(secondCompactFinder, findsOneWidget);
+    final secondCompactCenter = tester.getCenter(secondCompactFinder);
+    await gesture.moveTo(secondCompactCenter + const Offset(0, 30));
+    await tester.pump(const Duration(milliseconds: 60));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    // Cards expand back, drop indicators clear
+    expect(find.byKey(const Key('drag-drop-indicator-line')), findsNothing);
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsNothing);
+    expect(find.byKey(Key('compact-routine-ex-$firstExId')), findsNothing);
+
+    // Save training day and verify new order persisted
+    await tester.tap(find.byKey(const Key('save-day-btn')));
+    await tester.pumpAndSettle();
+    final updatedDay =
+        store.activeRoutine.days.firstWhere((d) => d.id == firstDay.id);
+    expect(updatedDay.exercises.first.exerciseId, isNot(firstExId));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Drag-to-reorder edge auto-scroll scrolls CustomScrollView automatically near bottom and top edges on a 9-lift workout at 360x800',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await store.switchRoutine('routine_full_body');
+    await store.startWorkout(store.activeRoutine.days.first);
+
+    // Populate 10 exercises so even collapsed (10 x 64px + banners + cardio) exceeds the 360x800 viewport
+    final extraCandidates = store
+        .searchExercises(query: '')
+        .where(
+          (e) => !store.activeSession!.exercises
+              .any((l) => l.exerciseId == e.id),
+        )
+        .toList();
+    for (var i = 0;
+        store.activeSession!.exercises.length < 10 &&
+            i < extraCandidates.length;
+        i++) {
+      await store.addExerciseToActiveSession(extraCandidates[i].id);
+    }
+    expect(store.activeSession!.exercises.length, 10);
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    final scrollViewFinder = find.byKey(const Key('active-workout-scroll-view'));
+    expect(scrollViewFinder, findsOneWidget);
+    final customScrollView = tester.widget<CustomScrollView>(scrollViewFinder);
+    final scrollCtrl = customScrollView.controller!;
+
+    // 1. Hold first exercise drag handle and drag near the bottom edge -> auto-scrolls downward
+    final firstExId = store.activeSession!.exercises.first.exerciseId;
+    final firstHandle = find.byKey(Key('drag-handle-$firstExId'));
+    await tester.ensureVisible(firstHandle);
+    await tester.pumpAndSettle();
+
+    final scrollViewRect = tester.getRect(scrollViewFinder);
+    final startPos = tester.getCenter(firstHandle);
+    final downGesture = await tester.startGesture(startPos);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 220));
+
+    final offsetBeforeDownAutoScroll = scrollCtrl.offset;
+    // Move pointer into the bottom edge auto-scroll zone
+    await downGesture.moveTo(
+      Offset(startPos.dx, scrollViewRect.bottom - 12),
+    );
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    expect(
+      scrollCtrl.offset,
+      greaterThan(offsetBeforeDownAutoScroll + 40),
+    );
+    await downGesture.up();
+    await tester.pumpAndSettle();
+
+    // First exercise should have moved significantly down the list
+    final movedDownIdx = store.activeSession!.exercises
+        .indexWhere((e) => e.exerciseId == firstExId);
+    expect(movedDownIdx, greaterThan(3));
+
+    // 2. Scroll to bottom, hold last exercise drag handle, and drag near top edge -> auto-scrolls upward
+    final lastExId = store.activeSession!.exercises.last.exerciseId;
+    final lastHandle = find.byKey(Key('drag-handle-$lastExId'));
+    await tester.scrollUntilVisible(
+      lastHandle,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(lastHandle);
+    await tester.pumpAndSettle();
+
+    final lastStartPos = tester.getCenter(lastHandle);
+    final upGesture = await tester.startGesture(lastStartPos);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 220));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const Key('drag-drop-dotted-outline')), findsOneWidget);
+
+    final offsetBeforeUpAutoScroll = scrollCtrl.offset;
+    expect(offsetBeforeUpAutoScroll, greaterThan(40));
+    // Move pointer into the top edge auto-scroll zone
+    await upGesture.moveTo(
+      Offset(lastStartPos.dx, scrollViewRect.top + 12),
+    );
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    expect(
+      scrollCtrl.offset,
+      lessThan(offsetBeforeUpAutoScroll - 40),
+    );
+    await upGesture.up();
+    await tester.pumpAndSettle();
+
+    final movedUpIdx = store.activeSession!.exercises
+        .indexWhere((e) => e.exerciseId == lastExId);
+    expect(movedUpIdx, lessThan(store.activeSession!.exercises.length - 3));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Full Body A (7 exercises) at 360x800: single continuous drag moves index 6->0 and 0->6, and middle-item (index 3) hold+jitter release preserves order',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await store.switchRoutine('routine_full_body');
+    await store.startWorkout(store.activeRoutine.days.first);
+    expect(store.activeSession!.exercises.length, 7);
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    final scrollViewFinder = find.byKey(const Key('active-workout-scroll-view'));
+    final scrollViewRect = tester.getRect(scrollViewFinder);
+
+    // 1. Middle-item (index 3) hold + 2px micro-jitter + release preserves index 3
+    final middleExId = store.activeSession!.exercises[3].exerciseId;
+    final middleHandle = find.byKey(Key('drag-handle-$middleExId'));
+    await tester.scrollUntilVisible(
+      middleHandle,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(middleHandle);
+    await tester.pumpAndSettle();
+
+    final middleGesture =
+        await tester.startGesture(tester.getCenter(middleHandle));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 220));
+    await middleGesture.moveBy(const Offset(0, 2));
+    await tester.pump(const Duration(milliseconds: 50));
+    await middleGesture.up();
+    await tester.pumpAndSettle();
+    expect(
+      store.activeSession!.exercises
+          .indexWhere((e) => e.exerciseId == middleExId),
+      3,
+    );
+
+    // 2. Single continuous drag moves bottom exercise (index 6) all the way to index 0
+    final bottomExId = store.activeSession!.exercises[6].exerciseId;
+    final bottomHandle = find.byKey(Key('drag-handle-$bottomExId'));
+    await tester.scrollUntilVisible(
+      bottomHandle,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(bottomHandle);
+    await tester.pumpAndSettle();
+
+    final bottomStart = tester.getCenter(bottomHandle);
+    final toTopGesture = await tester.startGesture(bottomStart);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 220));
+    await toTopGesture.moveTo(Offset(bottomStart.dx, scrollViewRect.top + 10));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    await toTopGesture.up();
+    await tester.pumpAndSettle();
+    expect(
+      store.activeSession!.exercises
+          .indexWhere((e) => e.exerciseId == bottomExId),
+      0,
+    );
+
+    // 3. Single continuous drag moves top exercise (index 0) all the way to index 6
+    final topExId = store.activeSession!.exercises[0].exerciseId;
+    final topHandle = find.byKey(Key('drag-handle-$topExId'));
+    await tester.ensureVisible(topHandle);
+    await tester.pumpAndSettle();
+
+    final topStart = tester.getCenter(topHandle);
+    final toBottomGesture = await tester.startGesture(topStart);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 220));
+    await toBottomGesture
+        .moveTo(Offset(topStart.dx, scrollViewRect.bottom - 10));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    await toBottomGesture.up();
+    await tester.pumpAndSettle();
+    expect(
+      store.activeSession!.exercises
+          .indexWhere((e) => e.exerciseId == topExId),
+      6,
+    );
     expect(tester.takeException(), isNull);
   });
 }

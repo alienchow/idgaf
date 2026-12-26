@@ -4,6 +4,7 @@ import '../models/models.dart';
 import '../state/gym_store.dart';
 import '../storage/app_storage.dart';
 import '../theme/ironiq_theme.dart';
+import 'workout_drag_reorder.dart';
 import 'youtube_form_sheet.dart';
 
 /// Storyboard A Braun Paper Ledger Active Exercise Card.
@@ -24,6 +25,9 @@ class ActiveExerciseCard extends StatefulWidget {
     required this.onResetRest,
     required this.onSetCompleted,
     this.showDragHandle = false,
+    this.dragIndex,
+    this.isReorderMode = false,
+    this.isBeingDragged = false,
   });
 
   final GymStore store;
@@ -36,6 +40,9 @@ class ActiveExerciseCard extends StatefulWidget {
   final VoidCallback onResetRest;
   final ValueChanged<SetEntry> onSetCompleted;
   final bool showDragHandle;
+  final int? dragIndex;
+  final bool isReorderMode;
+  final bool isBeingDragged;
 
   @override
   State<ActiveExerciseCard> createState() => _ActiveExerciseCardState();
@@ -232,30 +239,67 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
       return (set: s, displayNumber: workingCounter);
     }).toList();
 
-    return Container(
-      key: Key('exercise-card-${widget.log.exerciseId}'),
-      margin: const EdgeInsets.only(bottom: 14),
-      decoration: palette.cardDecoration(
-        borderColor: allComplete
-            ? palette.semanticSuccess.withValues(alpha: 0.4)
-            : palette.borderHairline,
-      ),
-      padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 1. Clean Exercise Header: Drag Handle + Vector Icon Badge + Full-Width Title + Remove
-          Row(
-            children: [
-              if (widget.showDragHandle) ...[
-                Icon(
-                  Icons.drag_indicator_rounded,
-                  size: 16,
-                  color: palette.inkMuted,
-                ),
-                const SizedBox(width: 4),
-              ],
-              Expanded(
+    if (widget.isReorderMode) {
+      return AnimatedSize(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: _buildCompactDragCard(
+          context: context,
+          palette: palette,
+          allComplete: allComplete,
+          totalWorkingSets: totalWorkingSets,
+          desiredReps: desiredReps,
+        ),
+      );
+    }
+
+    Widget buildExpandedDragHandle() {
+      final handleVisual = Semantics(
+        label: 'Hold and drag to reorder ${widget.exercise.name}',
+        child: SizedBox(
+          key: Key('drag-handle-${widget.log.exerciseId}'),
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Icon(
+              Icons.drag_indicator_rounded,
+              size: 20,
+              color: palette.inkMuted,
+            ),
+          ),
+        ),
+      );
+      if (widget.dragIndex != null) {
+        return CollapsibleReorderDragHandle(
+          index: widget.dragIndex!,
+          child: handleVisual,
+        );
+      }
+      return handleVisual;
+    }
+
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: Container(
+        key: Key('exercise-card-${widget.log.exerciseId}'),
+        margin: const EdgeInsets.only(bottom: 14),
+        decoration: palette.cardDecoration(
+          borderColor: allComplete
+              ? palette.semanticSuccess.withValues(alpha: 0.4)
+              : palette.borderHairline,
+        ),
+        padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 1. Clean Exercise Header: Drag Handle + Vector Icon Badge + Full-Width Title + Remove
+            Row(
+              children: [
+                if (widget.showDragHandle) buildExpandedDragHandle(),
+                Expanded(
                 child: InkWell(
                   key: Key('video-btn-${widget.log.exerciseId}'),
                   borderRadius: BorderRadius.circular(12),
@@ -1137,6 +1181,94 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                 ),
               ],
             ],
+          ),
+        ],
+      ),
+    ),
+    );
+  }
+
+  Widget _buildCompactDragCard({
+    required BuildContext context,
+    required IronIQPalette palette,
+    required bool allComplete,
+    required int totalWorkingSets,
+    required int desiredReps,
+  }) {
+    final dragged = widget.isBeingDragged;
+    final bgColor = dragged
+        ? (palette.isDark
+            ? const Color(0xFF282722)
+            : const Color(0xFFFFF4EC))
+        : palette.surfaceCard;
+    final draggedPillBg = palette.isDark
+        ? palette.accentSignalTint
+        : const Color(0xFFFFE4D1);
+    final borderColor = dragged
+        ? palette.accentSignal
+        : (allComplete
+            ? palette.semanticSuccess.withValues(alpha: 0.4)
+            : palette.borderHairline);
+
+    return Container(
+      key: Key('compact-drag-card-${widget.exercise.id}'),
+      height: 56,
+      margin: dragged ? EdgeInsets.zero : const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: borderColor,
+          width: dragged ? 1.5 : 1.0,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.drag_indicator_rounded,
+            size: 18,
+            color: dragged ? palette.accentSignal : palette.inkMuted,
+          ),
+          const SizedBox(width: 8),
+          palette.equipmentBadge(
+            widget.exercise.equipment,
+            size: 28,
+            radius: 7,
+            backgroundColor: allComplete
+                ? palette.semanticSuccessTint
+                : (dragged ? draggedPillBg : palette.iconContainer),
+            strokeColor: allComplete
+                ? palette.semanticSuccess
+                : (dragged ? palette.accentSignal : palette.inkPrimary),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              widget.exercise.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: palette.inkPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: dragged ? draggedPillBg : palette.surfaceSubtle,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Text(
+              '$totalWorkingSets×$desiredReps',
+              style: IronIQTheme.tabularNumeric.copyWith(
+                fontSize: 11.5,
+                color: dragged ? palette.accentSignal : palette.inkSecondary,
+              ),
+            ),
           ),
         ],
       ),

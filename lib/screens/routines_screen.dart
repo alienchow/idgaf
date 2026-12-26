@@ -7,6 +7,7 @@ import '../state/gym_store.dart';
 import '../theme/ironiq_theme.dart';
 import '../engine/fuzzy_search.dart';
 import '../widgets/store_scope.dart';
+import '../widgets/workout_drag_reorder.dart';
 
 /// Routines screen in Storyboard A (Braun Paper Ledger) aesthetic:
 /// clean `#FFFFFF` hairline cards with environment vector icon badges,
@@ -911,6 +912,88 @@ class _TrainingDayEditorSheetState extends State<_TrainingDayEditorSheet> {
     if (mounted) Navigator.of(context).pop();
   }
 
+  Widget _buildCompactRoutineExerciseCard(
+    BuildContext context,
+    TrainingDayExercise item,
+    Exercise? ex, {
+    required bool isBeingDragged,
+  }) {
+    final palette = IronIQPalette.of(context);
+    final bgColor = isBeingDragged
+        ? (palette.isDark
+            ? const Color(0xFF282722)
+            : const Color(0xFFFFF4EC))
+        : palette.surfaceCard;
+    final draggedPillBg = palette.isDark
+        ? palette.accentSignalTint
+        : const Color(0xFFFFE4D1);
+    return Container(
+      key: Key('compact-routine-ex-${item.exerciseId}'),
+      height: 54,
+      margin: isBeingDragged ? EdgeInsets.zero : const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isBeingDragged ? palette.accentSignal : palette.borderHairline,
+          width: isBeingDragged ? 1.5 : 1.0,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.drag_indicator_rounded,
+            size: 18,
+            color: isBeingDragged ? palette.accentSignal : palette.inkMuted,
+          ),
+          const SizedBox(width: 8),
+          if (ex != null) ...[
+            palette.equipmentBadge(
+              ex.equipment,
+              size: 28,
+              radius: 7,
+              backgroundColor:
+                  isBeingDragged ? draggedPillBg : palette.iconContainer,
+              strokeColor:
+                  isBeingDragged ? palette.accentSignal : palette.inkPrimary,
+            ),
+            const SizedBox(width: 10),
+          ],
+          Expanded(
+            child: Text(
+              ex?.name ?? item.exerciseId,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: palette.inkPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: isBeingDragged ? draggedPillBg : palette.surfaceSubtle,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Text(
+              '${item.targetSets}×${item.targetReps}',
+              style: IronIQTheme.tabularNumeric.copyWith(
+                fontSize: 11.5,
+                color: isBeingDragged
+                    ? palette.accentSignal
+                    : palette.inkSecondary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return DraggableScrollableSheet(
@@ -921,375 +1004,438 @@ class _TrainingDayEditorSheetState extends State<_TrainingDayEditorSheet> {
         return Column(
           children: [
             Expanded(
-              child: ListView(
+              child: CustomScrollView(
                 controller: scrollCtrl,
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
-                children: [
-                  Center(
-                    child: Container(
-                      width: 38,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: IronIQPalette.of(context).borderStrong,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    widget.existingDay == null
-                        ? 'New Training Day'
-                        : 'Edit Training Day',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w600,
-                      color: IronIQPalette.of(context).inkPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    key: const Key('day-name-input'),
-                    controller: _nameCtrl,
-                    style: const TextStyle(fontSize: 15.5),
-                    decoration: InputDecoration(
-                      labelText: 'Day Name (e.g. Upper Body A)',
-                      errorText: _dayNameError,
-                    ),
-                    onChanged: (_) {
-                      if (_dayNameError != null) {
-                        setState(() => _dayNameError = null);
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _focusCtrl,
-                    style: const TextStyle(fontSize: 15.5),
-                    decoration: const InputDecoration(
-                      labelText: 'Focus (e.g. Chest, Back & Delts)',
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Warm-Up Cardio',
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    subtitle: Text(
-                      _hasWarmup
-                          ? '${_warmupType.label} · $_warmupMins min'
-                          : 'Off',
-                      style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
-                    ),
-                    value: _hasWarmup,
-                    onChanged: (v) => setState(() => _hasWarmup = v),
-                  ),
-                  if (_hasWarmup)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<CardioType>(
-                            initialValue: _warmupType,
-                            isExpanded: true,
-                            decoration: const InputDecoration(isDense: true),
-                            items: CardioType.values
-                                .map(
-                                  (t) => DropdownMenuItem(
-                                    value: t,
-                                    child: Text(
-                                      t.label,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (v) {
-                              if (v != null) setState(() => _warmupType = v);
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton(
-                          onPressed: _warmupMins > 1
-                              ? () => setState(() => _warmupMins--)
-                              : null,
-                          icon: const Icon(Icons.remove_circle_outline),
-                        ),
-                        Text(
-                          '${_warmupMins}m',
-                          style: IronIQTheme.tabularNumeric.copyWith(
-                            fontSize: 15,
-                          ),
-                        ),
-                        IconButton(
-                          onPressed: _warmupMins < 120
-                              ? () => setState(() => _warmupMins++)
-                              : null,
-                          icon: const Icon(Icons.add_circle_outline),
-                        ),
-                      ],
-                    ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Post-Workout Cardio',
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    subtitle: Text(
-                      _hasPost ? '${_postType.label} · $_postMins min' : 'Off',
-                      style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
-                    ),
-                    value: _hasPost,
-                    onChanged: (v) => setState(() => _hasPost = v),
-                  ),
-                  if (_hasPost)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<CardioType>(
-                            initialValue: _postType,
-                            isExpanded: true,
-                            decoration: const InputDecoration(isDense: true),
-                            items: CardioType.values
-                                .map(
-                                  (t) => DropdownMenuItem(
-                                    value: t,
-                                    child: Text(
-                                      t.label,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (v) {
-                              if (v != null) setState(() => _postType = v);
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton(
-                          onPressed: _postMins > 1
-                              ? () => setState(() => _postMins--)
-                              : null,
-                          icon: const Icon(Icons.remove_circle_outline),
-                        ),
-                        Text(
-                          '${_postMins}m',
-                          style: IronIQTheme.tabularNumeric.copyWith(
-                            fontSize: 15,
-                          ),
-                        ),
-                        IconButton(
-                          onPressed: _postMins < 120
-                              ? () => setState(() => _postMins++)
-                              : null,
-                          icon: const Icon(Icons.add_circle_outline),
-                        ),
-                      ],
-                    ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'EXERCISES (${_exercises.length})',
-                          style: IronIQTheme.eyebrowLabel.copyWith(color: IronIQPalette.of(context).inkMuted),
-                        ),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _pickExercise,
-                        icon: const Icon(Icons.add_rounded, size: 17),
-                        label: const Text('Add Exercise'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  ReorderableListView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    buildDefaultDragHandles: false,
-                    proxyDecorator: (child, index, animation) => Material(
-                      color: Colors.transparent,
-                      elevation: 4,
-                      borderRadius: BorderRadius.circular(16),
-                      shadowColor: Colors.black.withValues(alpha: 0.14),
-                      child: child,
-                    ),
-                    itemCount: _exercises.length,
-                    onReorderItem: (oldIndex, newIndex) {
-                      setState(() {
-                        if (oldIndex < 0 ||
-                            oldIndex >= _exercises.length ||
-                            newIndex < 0 ||
-                            newIndex >= _exercises.length ||
-                            oldIndex == newIndex) {
-                          return;
-                        }
-                        final moved = _exercises.removeAt(oldIndex);
-                        _exercises.insert(newIndex, moved);
-                      });
-                    },
-                    itemBuilder: (ctx, i) {
-                      final item = _exercises[i];
-                      final ex = widget.store.exerciseById(item.exerciseId);
-                      final palette = IronIQPalette.of(ctx);
-                      return ReorderableDelayedDragStartListener(
-                        key: ValueKey('edit-day-ex-${item.exerciseId}'),
-                        index: i,
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.all(12),
-                          decoration: palette.cardDecoration(),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  if (_exercises.length > 1) ...[
-                                    Icon(
-                                      Icons.drag_indicator_rounded,
-                                      size: 18,
-                                      color: palette.inkMuted,
-                                    ),
-                                    const SizedBox(width: 6),
-                                  ],
-                                  Expanded(
-                                    child: Text(
-                                      ex?.name ?? item.exerciseId,
-                                      style: const TextStyle(
-                                        fontSize: 15.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Remove exercise',
-                                    onPressed: () =>
-                                        setState(() => _exercises.removeAt(i)),
-                                    icon: const Icon(
-                                      Icons.close_rounded,
-                                      size: 19,
-                                    ),
-                                  ),
-                                ],
+                scrollCacheExtent: const ScrollCacheExtent.pixels(2500),
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Center(
+                            child: Container(
+                              width: 38,
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: IronIQPalette.of(context).borderStrong,
+                                borderRadius: BorderRadius.circular(999),
                               ),
-                              Wrap(
-                                spacing: 12,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        'Sets:',
-                                        style: IronIQTheme.bodySecondary
-                                            .copyWith(
-                                          color: palette.inkSecondary,
-                                        ),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Decrease sets',
-                                        onPressed: item.targetSets > 1
-                                            ? () => setState(() {
-                                                  _exercises[i] = item.copyWith(
-                                                    targetSets:
-                                                        item.targetSets - 1,
-                                                  );
-                                                })
-                                            : null,
-                                        icon: const Icon(
-                                          Icons.remove_circle_outline,
-                                          size: 20,
-                                        ),
-                                      ),
-                                      Text(
-                                        '${item.targetSets}',
-                                        style: IronIQTheme.tabularNumeric
-                                            .copyWith(
-                                          fontSize: 15,
-                                        ),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Increase sets',
-                                        onPressed: item.targetSets < 12
-                                            ? () => setState(() {
-                                                  _exercises[i] = item.copyWith(
-                                                    targetSets:
-                                                        item.targetSets + 1,
-                                                  );
-                                                })
-                                            : null,
-                                        icon: const Icon(
-                                          Icons.add_circle_outline,
-                                          size: 20,
-                                        ),
-                                      ),
-                                    ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            widget.existingDay == null
+                                ? 'New Training Day'
+                                : 'Edit Training Day',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w600,
+                              color: IronIQPalette.of(context).inkPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            key: const Key('day-name-input'),
+                            controller: _nameCtrl,
+                            style: const TextStyle(fontSize: 15.5),
+                            decoration: InputDecoration(
+                              labelText: 'Day Name (e.g. Upper Body A)',
+                              errorText: _dayNameError,
+                            ),
+                            onChanged: (_) {
+                              if (_dayNameError != null) {
+                                setState(() => _dayNameError = null);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _focusCtrl,
+                            style: const TextStyle(fontSize: 15.5),
+                            decoration: const InputDecoration(
+                              labelText: 'Focus (e.g. Chest, Back & Delts)',
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text(
+                              'Warm-Up Cardio',
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            subtitle: Text(
+                              _hasWarmup
+                                  ? '${_warmupType.label} · $_warmupMins min'
+                                  : 'Off',
+                              style: IronIQTheme.bodySecondary.copyWith(
+                                color: IronIQPalette.of(context).inkSecondary,
+                              ),
+                            ),
+                            value: _hasWarmup,
+                            onChanged: (v) => setState(() => _hasWarmup = v),
+                          ),
+                          if (_hasWarmup)
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: DropdownButtonFormField<CardioType>(
+                                    initialValue: _warmupType,
+                                    isExpanded: true,
+                                    decoration:
+                                        const InputDecoration(isDense: true),
+                                    items: CardioType.values
+                                        .map(
+                                          (t) => DropdownMenuItem(
+                                            value: t,
+                                            child: Text(
+                                              t.label,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        )
+                                        .toList(),
+                                    onChanged: (v) {
+                                      if (v != null) {
+                                        setState(() => _warmupType = v);
+                                      }
+                                    },
                                   ),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        'Reps:',
-                                        style: IronIQTheme.bodySecondary
-                                            .copyWith(
-                                          color: palette.inkSecondary,
-                                        ),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Decrease reps',
-                                        onPressed: item.targetReps > 1
-                                            ? () => setState(() {
-                                                  _exercises[i] = item.copyWith(
-                                                    targetReps:
-                                                        item.targetReps - 1,
-                                                  );
-                                                })
-                                            : null,
-                                        icon: const Icon(
-                                          Icons.remove_circle_outline,
-                                          size: 20,
-                                        ),
-                                      ),
-                                      Text(
-                                        '${item.targetReps}',
-                                        style: IronIQTheme.tabularNumeric
-                                            .copyWith(
-                                          fontSize: 15,
-                                        ),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Increase reps',
-                                        onPressed: item.targetReps < 50
-                                            ? () => setState(() {
-                                                  _exercises[i] = item.copyWith(
-                                                    targetReps:
-                                                        item.targetReps + 1,
-                                                  );
-                                                })
-                                            : null,
-                                        icon: const Icon(
-                                          Icons.add_circle_outline,
-                                          size: 20,
-                                        ),
-                                      ),
-                                    ],
+                                ),
+                                const SizedBox(width: 8),
+                                IconButton(
+                                  onPressed: _warmupMins > 1
+                                      ? () => setState(() => _warmupMins--)
+                                      : null,
+                                  icon:
+                                      const Icon(Icons.remove_circle_outline),
+                                ),
+                                Text(
+                                  '${_warmupMins}m',
+                                  style: IronIQTheme.tabularNumeric.copyWith(
+                                    fontSize: 15,
                                   ),
-                                ],
+                                ),
+                                IconButton(
+                                  onPressed: _warmupMins < 120
+                                      ? () => setState(() => _warmupMins++)
+                                      : null,
+                                  icon: const Icon(Icons.add_circle_outline),
+                                ),
+                              ],
+                            ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text(
+                              'Post-Workout Cardio',
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            subtitle: Text(
+                              _hasPost
+                                  ? '${_postType.label} · $_postMins min'
+                                  : 'Off',
+                              style: IronIQTheme.bodySecondary.copyWith(
+                                color: IronIQPalette.of(context).inkSecondary,
+                              ),
+                            ),
+                            value: _hasPost,
+                            onChanged: (v) => setState(() => _hasPost = v),
+                          ),
+                          if (_hasPost)
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: DropdownButtonFormField<CardioType>(
+                                    initialValue: _postType,
+                                    isExpanded: true,
+                                    decoration:
+                                        const InputDecoration(isDense: true),
+                                    items: CardioType.values
+                                        .map(
+                                          (t) => DropdownMenuItem(
+                                            value: t,
+                                            child: Text(
+                                              t.label,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        )
+                                        .toList(),
+                                    onChanged: (v) {
+                                      if (v != null) {
+                                        setState(() => _postType = v);
+                                      }
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                IconButton(
+                                  onPressed: _postMins > 1
+                                      ? () => setState(() => _postMins--)
+                                      : null,
+                                  icon:
+                                      const Icon(Icons.remove_circle_outline),
+                                ),
+                                Text(
+                                  '${_postMins}m',
+                                  style: IronIQTheme.tabularNumeric.copyWith(
+                                    fontSize: 15,
+                                  ),
+                                ),
+                                IconButton(
+                                  onPressed: _postMins < 120
+                                      ? () => setState(() => _postMins++)
+                                      : null,
+                                  icon: const Icon(Icons.add_circle_outline),
+                                ),
+                              ],
+                            ),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'EXERCISES (${_exercises.length})',
+                                  style: IronIQTheme.eyebrowLabel.copyWith(
+                                    color: IronIQPalette.of(context).inkMuted,
+                                  ),
+                                ),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: _pickExercise,
+                                icon: const Icon(Icons.add_rounded, size: 17),
+                                label: const Text('Add Exercise'),
                               ),
                             ],
                           ),
-                        ),
-                      );
-                    },
+                        ],
+                      ),
+                    ),
+                  ),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                    sliver: SliverCollapsibleReorderList(
+                      itemCount: _exercises.length,
+                      itemIdBuilder: (i) => _exercises[i].exerciseId,
+                      compactRowHeight: 54.0,
+                      compactBottomMargin: 8.0,
+                      autoScrollerVelocityScalar: 50.0,
+                      onReorder: (oldIndex, newIndex) {
+                        setState(() {
+                          if (oldIndex < 0 ||
+                              oldIndex >= _exercises.length ||
+                              newIndex < 0 ||
+                              newIndex >= _exercises.length ||
+                              oldIndex == newIndex) {
+                            return;
+                          }
+                          final moved = _exercises.removeAt(oldIndex);
+                          _exercises.insert(newIndex, moved);
+                        });
+                      },
+                      proxyBuilder: (ctx, i) {
+                        final item = _exercises[i];
+                        final ex = widget.store.exerciseById(item.exerciseId);
+                        return _buildCompactRoutineExerciseCard(
+                          ctx,
+                          item,
+                          ex,
+                          isBeingDragged: true,
+                        );
+                      },
+                      itemBuilder: (ctx, i, isReorderMode, isBeingDragged) {
+                        final item = _exercises[i];
+                        final ex = widget.store.exerciseById(item.exerciseId);
+                        final palette = IronIQPalette.of(ctx);
+
+                        if (isReorderMode) {
+                          return AnimatedSize(
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
+                            alignment: Alignment.topCenter,
+                            child: _buildCompactRoutineExerciseCard(
+                              ctx,
+                              item,
+                              ex,
+                              isBeingDragged: isBeingDragged,
+                            ),
+                          );
+                        }
+
+                        return AnimatedSize(
+                          duration: const Duration(milliseconds: 180),
+                          curve: Curves.easeOutCubic,
+                          alignment: Alignment.topCenter,
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(12),
+                            decoration: palette.cardDecoration(),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    if (_exercises.length > 1)
+                                      CollapsibleReorderDragHandle(
+                                        index: i,
+                                        child: SizedBox(
+                                          key: Key(
+                                            'routine-drag-handle-${item.exerciseId}',
+                                          ),
+                                          width: 44,
+                                          height: 44,
+                                          child: Center(
+                                            child: Icon(
+                                              Icons.drag_indicator_rounded,
+                                              size: 20,
+                                              color: palette.inkMuted,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    Expanded(
+                                      child: Text(
+                                        ex?.name ?? item.exerciseId,
+                                        style: const TextStyle(
+                                          fontSize: 15.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Remove exercise',
+                                      onPressed: () => setState(
+                                        () => _exercises.removeAt(i),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 19,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Wrap(
+                                  spacing: 12,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          'Sets:',
+                                          style: IronIQTheme.bodySecondary
+                                              .copyWith(
+                                            color: palette.inkSecondary,
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Decrease sets',
+                                          onPressed: item.targetSets > 1
+                                              ? () => setState(() {
+                                                    _exercises[i] =
+                                                        item.copyWith(
+                                                      targetSets:
+                                                          item.targetSets - 1,
+                                                    );
+                                                  })
+                                              : null,
+                                          icon: const Icon(
+                                            Icons.remove_circle_outline,
+                                            size: 20,
+                                          ),
+                                        ),
+                                        Text(
+                                          '${item.targetSets}',
+                                          style: IronIQTheme.tabularNumeric
+                                              .copyWith(
+                                            fontSize: 15,
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Increase sets',
+                                          onPressed: item.targetSets < 12
+                                              ? () => setState(() {
+                                                    _exercises[i] =
+                                                        item.copyWith(
+                                                      targetSets:
+                                                          item.targetSets + 1,
+                                                    );
+                                                  })
+                                              : null,
+                                          icon: const Icon(
+                                            Icons.add_circle_outline,
+                                            size: 20,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          'Reps:',
+                                          style: IronIQTheme.bodySecondary
+                                              .copyWith(
+                                            color: palette.inkSecondary,
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Decrease reps',
+                                          onPressed: item.targetReps > 1
+                                              ? () => setState(() {
+                                                    _exercises[i] =
+                                                        item.copyWith(
+                                                      targetReps:
+                                                          item.targetReps - 1,
+                                                    );
+                                                  })
+                                              : null,
+                                          icon: const Icon(
+                                            Icons.remove_circle_outline,
+                                            size: 20,
+                                          ),
+                                        ),
+                                        Text(
+                                          '${item.targetReps}',
+                                          style: IronIQTheme.tabularNumeric
+                                              .copyWith(
+                                            fontSize: 15,
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Increase reps',
+                                          onPressed: item.targetReps < 50
+                                              ? () => setState(() {
+                                                    _exercises[i] =
+                                                        item.copyWith(
+                                                      targetReps:
+                                                          item.targetReps + 1,
+                                                    );
+                                                  })
+                                              : null,
+                                          icon: const Icon(
+                                            Icons.add_circle_outline,
+                                            size: 20,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ],
               ),

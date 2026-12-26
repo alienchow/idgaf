@@ -12,6 +12,7 @@ import '../widgets/cardio_timer_card.dart';
 import '../widgets/qr_body_scanner_sheet.dart';
 import '../widgets/rest_timer_bar.dart';
 import '../widgets/store_scope.dart';
+import '../widgets/workout_drag_reorder.dart';
 
 /// Primary IDGAF Central Dashboard (idle) & Active Workout screen in Storyboard A
 /// (Braun Paper Ledger) aesthetic: warm matte stone canvas, flat `#FFFFFF`
@@ -26,6 +27,7 @@ class TrainScreen extends StatefulWidget {
 }
 
 class _TrainScreenState extends State<TrainScreen> {
+  final ScrollController _activeWorkoutScrollCtrl = ScrollController();
   String? _activeRestExerciseId;
   int _restRemainingSeconds = 0;
   int _restTotalSeconds = 90;
@@ -58,6 +60,7 @@ class _TrainScreenState extends State<TrainScreen> {
   @override
   void dispose() {
     _clockTicker?.cancel();
+    _activeWorkoutScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -1246,119 +1249,151 @@ class _TrainScreenState extends State<TrainScreen> {
                 ),
               ),
 
-              // Scrollable Active Session Body
+              // Scrollable Active Session Body (CustomScrollView so edge auto-scroll works natively)
               Expanded(
-                child: ListView(
-                  padding: EdgeInsets.fromLTRB(
-                    18,
-                    8,
-                    18,
-                    showFloatingRest ? 96 : 36,
-                  ),
-                  children: [
-                    // 0. Coach AI 90-Day Readiness Card / Consistency Strip
-                    if (dayPlan != null &&
-                        dayPlan.hasRecommendedChanges &&
-                        !store.activeDayAdjustmentsApplied) ...[
-                      _CoachDayAdjustmentsCard(
-                        plan: dayPlan,
-                        unit: store.weightUnit,
-                        onApply: () async {
-                          final count = dayPlan.recommendedChanges.length;
-                          final applied =
-                              await store.applyActiveDayAdjustments();
-                          if (!applied) {
-                            store.dismissActiveDayAdjustments();
-                          }
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context)
-                              ..hideCurrentSnackBar()
-                              ..showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    applied
-                                        ? 'Applied $count Coach AI adjustment${count == 1 ? '' : 's'} for today.'
-                                        : 'All recommended sets are already completed.',
-                                  ),
-                                ),
-                              );
-                          }
-                        },
-                        onDismiss: store.dismissActiveDayAdjustments,
-                      ),
-                      const SizedBox(height: 12),
-                    ] else if (dayPlan != null &&
-                        !dayPlan.hasRecommendedChanges &&
-                        dayPlan.adjustments.isNotEmpty) ...[
-                      _CoachDayConsistentBanner(
-                        plan: dayPlan,
-                        onDismiss: store.dismissActiveDayAdjustments,
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-
-                    // 1. Warm-Up Cardio Card
-                    CardioTimerCard(
-                      phase: CardioPhase.warmup,
-                      block: active.warmupCardio,
-                      onUpdate: ({
-                        type,
-                        targetMinutes,
-                        actualMinutes,
-                        durationSeconds,
-                        distanceMeters,
-                        completed,
-                        notes,
-                      }) => store.updateActiveCardio(
-                        phase: CardioPhase.warmup,
-                        type: type,
-                        targetMinutes: targetMinutes,
-                        actualMinutes: actualMinutes,
-                        durationSeconds: durationSeconds,
-                        distanceMeters: distanceMeters,
-                        completed: completed,
-                        notes: notes,
+                child: CustomScrollView(
+                  key: const Key('active-workout-scroll-view'),
+                  controller: _activeWorkoutScrollCtrl,
+                  scrollCacheExtent: const ScrollCacheExtent.pixels(2500),
+                  slivers: [
+                    // 0 & 1. Coach AI 90-Day Readiness Card / Consistency Strip + Warm-Up Cardio
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(18, 8, 18, 14),
+                      sliver: SliverToBoxAdapter(
+                        child: Column(
+                          children: [
+                            if (dayPlan != null &&
+                                dayPlan.hasRecommendedChanges &&
+                                !store.activeDayAdjustmentsApplied) ...[
+                              _CoachDayAdjustmentsCard(
+                                plan: dayPlan,
+                                unit: store.weightUnit,
+                                onApply: () async {
+                                  final count =
+                                      dayPlan.recommendedChanges.length;
+                                  final applied =
+                                      await store.applyActiveDayAdjustments();
+                                  if (!applied) {
+                                    store.dismissActiveDayAdjustments();
+                                  }
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context)
+                                      ..hideCurrentSnackBar()
+                                      ..showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            applied
+                                                ? 'Applied $count Coach AI adjustment${count == 1 ? '' : 's'} for today.'
+                                                : 'All recommended sets are already completed.',
+                                          ),
+                                        ),
+                                      );
+                                  }
+                                },
+                                onDismiss: store.dismissActiveDayAdjustments,
+                              ),
+                              const SizedBox(height: 12),
+                            ] else if (dayPlan != null &&
+                                !dayPlan.hasRecommendedChanges &&
+                                dayPlan.adjustments.isNotEmpty) ...[
+                              _CoachDayConsistentBanner(
+                                plan: dayPlan,
+                                onDismiss: store.dismissActiveDayAdjustments,
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                            CardioTimerCard(
+                              phase: CardioPhase.warmup,
+                              block: active.warmupCardio,
+                              onUpdate: ({
+                                type,
+                                targetMinutes,
+                                actualMinutes,
+                                durationSeconds,
+                                distanceMeters,
+                                completed,
+                                notes,
+                              }) => store.updateActiveCardio(
+                                phase: CardioPhase.warmup,
+                                type: type,
+                                targetMinutes: targetMinutes,
+                                actualMinutes: actualMinutes,
+                                durationSeconds: durationSeconds,
+                                distanceMeters: distanceMeters,
+                                completed: completed,
+                                notes: notes,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 14),
 
-                    // 2. Strength Exercises Stack (hold-to-drag reorderable + AnimatedSwitcher for Busy-Gym swaps)
-                    ReorderableListView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      buildDefaultDragHandles: false,
-                      proxyDecorator: (child, index, animation) => Material(
-                        color: Colors.transparent,
-                        elevation: 4,
-                        borderRadius: BorderRadius.circular(16),
-                        shadowColor: Colors.black.withValues(alpha: 0.14),
-                        child: child,
-                      ),
-                      itemCount: active.exercises.length,
-                      onReorderItem: (oldIndex, newIndex) =>
-                          store.reorderExercisesInActiveSession(
-                        oldIndex,
-                        newIndex > oldIndex ? newIndex + 1 : newIndex,
-                      ),
-                      itemBuilder: (ctx, slotIndex) {
-                        final log = active.exercises[slotIndex];
-                        final exercise = store.exerciseById(log.exerciseId);
-                        if (exercise == null) {
-                          return SizedBox.shrink(
-                            key: ValueKey('active-ex-missing-$slotIndex'),
+                    // 2. Strength Exercises Stack (hold drag icon -> instant collapse, edge auto-scroll, dotted drop slot)
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      sliver: SliverCollapsibleReorderList(
+                        itemCount: active.exercises.length,
+                        itemIdBuilder: (i) => active.exercises[i].exerciseId,
+                        compactRowHeight: 56.0,
+                        compactBottomMargin: 8.0,
+                        autoScrollerVelocityScalar: 50.0,
+                        onReorder: (oldIndex, newIndex) =>
+                            store.reorderExercisesInActiveSession(
+                          oldIndex,
+                          newIndex > oldIndex ? newIndex + 1 : newIndex,
+                        ),
+                        proxyBuilder: (ctx, slotIndex) {
+                          final log = active.exercises[slotIndex];
+                          final exercise = store.exerciseById(log.exerciseId);
+                          if (exercise == null) return const SizedBox.shrink();
+                          final defaultRest =
+                              exercise.equipment == EquipmentType.barbell
+                                  ? 150
+                                  : 90;
+                          final isThisRest =
+                              _activeRestExerciseId == log.exerciseId;
+                          return ActiveExerciseCard(
+                            key: ValueKey('dragged-proxy-${log.exerciseId}'),
+                            store: store,
+                            exercise: exercise,
+                            log: log,
+                            showDragHandle: active.exercises.length > 1,
+                            isReorderMode: true,
+                            isBeingDragged: true,
+                            restRemainingSeconds: isThisRest
+                                ? _restRemainingSeconds
+                                : defaultRest,
+                            restTotalSeconds: isThisRest
+                                ? _restTotalSeconds
+                                : defaultRest,
+                            restRunning: isThisRest && _restRunning,
+                            onStartRest: () {},
+                            onResetRest: () {},
+                            onSetCompleted: (_) {},
                           );
-                        }
-                        final defaultRest =
-                            exercise.equipment == EquipmentType.barbell
-                                ? 150
-                                : 90;
-                        final isThisRest =
-                            _activeRestExerciseId == log.exerciseId;
+                        },
+                        itemBuilder: (
+                          ctx,
+                          slotIndex,
+                          isReorderMode,
+                          isBeingDragged,
+                        ) {
+                          final log = active.exercises[slotIndex];
+                          final exercise = store.exerciseById(log.exerciseId);
+                          if (exercise == null) {
+                            return SizedBox.shrink(
+                              key: ValueKey('active-ex-missing-$slotIndex'),
+                            );
+                          }
+                          final defaultRest =
+                              exercise.equipment == EquipmentType.barbell
+                                  ? 150
+                                  : 90;
+                          final isThisRest =
+                              _activeRestExerciseId == log.exerciseId;
 
-                        return ReorderableDelayedDragStartListener(
-                          key: ValueKey('active-ex-reorder-${log.exerciseId}'),
-                          index: slotIndex,
-                          child: AnimatedSwitcher(
+                          return AnimatedSwitcher(
                             duration: const Duration(milliseconds: 320),
                             reverseDuration: const Duration(milliseconds: 260),
                             switchInCurve: Curves.easeInOutCubic,
@@ -1385,6 +1420,9 @@ class _TrainScreenState extends State<TrainScreen> {
                               exercise: exercise,
                               log: log,
                               showDragHandle: active.exercises.length > 1,
+                              dragIndex: slotIndex,
+                              isReorderMode: isReorderMode,
+                              isBeingDragged: isBeingDragged,
                               restRemainingSeconds: isThisRest
                                   ? _restRemainingSeconds
                                   : defaultRest,
@@ -1410,58 +1448,69 @@ class _TrainScreenState extends State<TrainScreen> {
                                 );
                               },
                             ),
-                          ),
-                        );
-                      },
-                    ),
-
-                    // 3. Add Exercise Mid-Workout
-                    SizedBox(
-                      width: double.infinity,
-                      height: 48,
-                      child: OutlinedButton.icon(
-                        key: const Key('add-exercise-mid-workout-btn'),
-                        onPressed: () => _showAddExerciseSheet(context, store),
-                        icon: const Icon(Icons.add_rounded, size: 20),
-                        label: const Text('Add Exercise'),
+                          );
+                        },
                       ),
                     ),
-                    const SizedBox(height: 14),
 
-                    // 4. Post-Workout Cardio Card
-                    CardioTimerCard(
-                      phase: CardioPhase.cooldown,
-                      block: active.postCardio,
-                      onUpdate: ({
-                        type,
-                        targetMinutes,
-                        actualMinutes,
-                        durationSeconds,
-                        distanceMeters,
-                        completed,
-                        notes,
-                      }) => store.updateActiveCardio(
-                        phase: CardioPhase.cooldown,
-                        type: type,
-                        targetMinutes: targetMinutes,
-                        actualMinutes: actualMinutes,
-                        durationSeconds: durationSeconds,
-                        distanceMeters: distanceMeters,
-                        completed: completed,
-                        notes: notes,
+                    // 3, 4, 5. Add Exercise + Post-Workout Cardio + Finish Workout CTA
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(
+                        18,
+                        0,
+                        18,
+                        showFloatingRest ? 96 : 36,
                       ),
-                    ),
-                    const SizedBox(height: 18),
-
-                    // 5. Full-Width Finish Workout Pill CTA
-                    SizedBox(
-                      width: double.infinity,
-                      height: 52,
-                      child: FilledButton.icon(
-                        key: const Key('finish-workout-bottom-btn'),
-                        onPressed: () => _finishWorkout(context, store),
-                        icon: const Icon(Icons.check_rounded, size: 20),
-                        label: const Text('Finish Workout'),
+                      sliver: SliverToBoxAdapter(
+                        child: Column(
+                          children: [
+                            SizedBox(
+                              width: double.infinity,
+                              height: 48,
+                              child: OutlinedButton.icon(
+                                key: const Key('add-exercise-mid-workout-btn'),
+                                onPressed: () =>
+                                    _showAddExerciseSheet(context, store),
+                                icon: const Icon(Icons.add_rounded, size: 20),
+                                label: const Text('Add Exercise'),
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            CardioTimerCard(
+                              phase: CardioPhase.cooldown,
+                              block: active.postCardio,
+                              onUpdate: ({
+                                type,
+                                targetMinutes,
+                                actualMinutes,
+                                durationSeconds,
+                                distanceMeters,
+                                completed,
+                                notes,
+                              }) => store.updateActiveCardio(
+                                phase: CardioPhase.cooldown,
+                                type: type,
+                                targetMinutes: targetMinutes,
+                                actualMinutes: actualMinutes,
+                                durationSeconds: durationSeconds,
+                                distanceMeters: distanceMeters,
+                                completed: completed,
+                                notes: notes,
+                              ),
+                            ),
+                            const SizedBox(height: 18),
+                            SizedBox(
+                              width: double.infinity,
+                              height: 52,
+                              child: FilledButton.icon(
+                                key: const Key('finish-workout-bottom-btn'),
+                                onPressed: () => _finishWorkout(context, store),
+                                icon: const Icon(Icons.check_rounded, size: 20),
+                                label: const Text('Finish Workout'),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
