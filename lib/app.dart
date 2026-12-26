@@ -259,12 +259,13 @@ class _IronIQShellState extends State<IronIQShell> {
   }
 }
 
-/// Custom 5-tab bottom navigation bar with a raised circular `Workout` CTA
-/// in the exact center (index 2).
+/// Custom 5-tab bottom navigation bar with a smooth, continuous cubic-Bézier
+/// wavy curve rising around the center `Workout` button (index 2).
 ///
-/// Uses an 80dp hit-safe Stack (64dp deck + 16dp upward bulge) inside
-/// `SafeArea(top: false)` so 100% of the protruding disc is inside the
-/// `RenderBox` bounds for Flutter hit-testing and zero clipping.
+/// The wave crest (`18dp` rise above the `64dp` deck) and the bottom system
+/// gesture inset are painted as one seamless `surfaceCard` silhouette with a
+/// continuous `1dp` top hairline contour—zero straight-line cuts behind the
+/// center button and zero dark gap below the gesture bar.
 class _CenterBulgeBottomNav extends StatelessWidget {
   const _CenterBulgeBottomNav({
     required this.selectedIndex,
@@ -272,6 +273,10 @@ class _CenterBulgeBottomNav extends StatelessWidget {
     required this.isDark,
     required this.onSelect,
   });
+
+  static const double _waveRise = 18.0;
+  static const double _deckHeight = 64.0;
+  static const double _barHeight = _waveRise + _deckHeight; // 82dp
 
   final int selectedIndex;
   final bool hasPendingCoachInbox;
@@ -281,87 +286,180 @@ class _CenterBulgeBottomNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = IronIQPalette.of(context);
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
 
-    return ColoredBox(
-      color: Colors.transparent,
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          key: const Key('ironiq-bottom-nav'),
-          height: 80,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              // Bottom Deck (64dp)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: 64,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: p.surfaceCard,
-                    border: Border(
-                      top: BorderSide(color: p.borderHairline, width: 1.0),
-                    ),
-                  ),
-                ),
+    return SizedBox(
+      key: const Key('ironiq-bottom-nav'),
+      height: _barHeight + bottomInset,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          // Continuous wavy-curve navbar surface + top hairline contour
+          // extending seamlessly behind the bottom system gesture bar.
+          Positioned.fill(
+            child: CustomPaint(
+              key: const Key('ironiq-bottom-nav-wave'),
+              painter: _WavyCenterBulgeNavPainter(
+                fillColor: p.surfaceCard,
+                borderColor: p.borderHairline,
+                deckTop: _waveRise,
+                isDark: isDark,
               ),
-
-              // 5-Column Row (72dp each on 360px, all >= 44dp touch targets)
-              Positioned.fill(
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _FlankingNavTab(
-                        tabKey: const Key('nav-tab-routines'),
-                        label: 'Routines',
-                        icon: Icons.calendar_today_outlined,
-                        selectedIcon: Icons.calendar_today_rounded,
-                        selected: selectedIndex == 0,
-                        onTap: () => onSelect(0),
-                      ),
-                      _FlankingNavTab(
-                        tabKey: const Key('nav-tab-library'),
-                        label: 'Library',
-                        icon: Icons.menu_book_outlined,
-                        selectedIcon: Icons.menu_book_rounded,
-                        selected: selectedIndex == 1,
-                        onTap: () => onSelect(1),
-                      ),
-                      _CenterWorkoutBulgeTab(
-                        selected: selectedIndex == 2,
-                        isDark: isDark,
-                        onTap: () => onSelect(2),
-                      ),
-                      _FlankingNavTab(
-                        tabKey: const Key('nav-tab-metrics'),
-                        label: 'Metrics',
-                        icon: Icons.bar_chart_outlined,
-                        selectedIcon: Icons.bar_chart_rounded,
-                        selected: selectedIndex == 3,
-                        onTap: () => onSelect(3),
-                      ),
-                      _FlankingNavTab(
-                        tabKey: const Key('nav-tab-coach'),
-                        label: 'Coach',
-                        icon: Icons.chat_bubble_outline_rounded,
-                        selectedIcon: Icons.chat_bubble_rounded,
-                        selected: selectedIndex == 4,
-                        showBadgeDot: hasPendingCoachInbox,
-                        onTap: () => onSelect(4),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
+
+          // 5-Column Row positioned inside the 82dp interactive area above
+          // the system gesture inset.
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            height: _barHeight,
+            child: Material(
+              type: MaterialType.transparency,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _FlankingNavTab(
+                    tabKey: const Key('nav-tab-routines'),
+                    label: 'Routines',
+                    icon: Icons.calendar_today_outlined,
+                    selectedIcon: Icons.calendar_today_rounded,
+                    selected: selectedIndex == 0,
+                    topOffset: _waveRise,
+                    onTap: () => onSelect(0),
+                  ),
+                  _FlankingNavTab(
+                    tabKey: const Key('nav-tab-library'),
+                    label: 'Library',
+                    icon: Icons.menu_book_outlined,
+                    selectedIcon: Icons.menu_book_rounded,
+                    selected: selectedIndex == 1,
+                    topOffset: _waveRise,
+                    onTap: () => onSelect(1),
+                  ),
+                  _CenterWorkoutBulgeTab(
+                    selected: selectedIndex == 2,
+                    isDark: isDark,
+                    onTap: () => onSelect(2),
+                  ),
+                  _FlankingNavTab(
+                    tabKey: const Key('nav-tab-metrics'),
+                    label: 'Metrics',
+                    icon: Icons.bar_chart_outlined,
+                    selectedIcon: Icons.bar_chart_rounded,
+                    selected: selectedIndex == 3,
+                    topOffset: _waveRise,
+                    onTap: () => onSelect(3),
+                  ),
+                  _FlankingNavTab(
+                    tabKey: const Key('nav-tab-coach'),
+                    label: 'Coach',
+                    icon: Icons.chat_bubble_outline_rounded,
+                    selectedIcon: Icons.chat_bubble_rounded,
+                    selected: selectedIndex == 4,
+                    topOffset: _waveRise,
+                    showBadgeDot: hasPendingCoachInbox,
+                    onTap: () => onSelect(4),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
+  }
+}
+
+/// Paints a smooth, C1-continuous convex wavy hill in the center of the bottom
+/// navigation bar so the top border flows organically up and over the center
+/// `Workout` button instead of cutting behind it.
+class _WavyCenterBulgeNavPainter extends CustomPainter {
+  const _WavyCenterBulgeNavPainter({
+    required this.fillColor,
+    required this.borderColor,
+    required this.deckTop,
+    required this.isDark,
+  });
+
+  final Color fillColor;
+  final Color borderColor;
+  final double deckTop;
+  final bool isDark;
+
+  Path _buildTopContourPath(Size size) {
+    final cx = size.width / 2;
+    // Wide, gentle S-curve shoulders cradling the 48dp center button.
+    final halfSpan = (size.width * 0.175).clamp(56.0, 68.0);
+    const peakY = 1.0;
+
+    final leftStart = cx - halfSpan;
+    final rightEnd = cx + halfSpan;
+
+    return Path()
+      ..moveTo(0, deckTop)
+      ..lineTo(leftStart, deckTop)
+      // Smooth upward S-curve from left flat edge to crest
+      ..cubicTo(
+        cx - halfSpan * 0.56,
+        deckTop,
+        cx - halfSpan * 0.46,
+        peakY,
+        cx,
+        peakY,
+      )
+      // Mirror smooth downward S-curve from crest to right flat edge
+      ..cubicTo(
+        cx + halfSpan * 0.46,
+        peakY,
+        cx + halfSpan * 0.56,
+        deckTop,
+        rightEnd,
+        deckTop,
+      )
+      ..lineTo(size.width, deckTop);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final topContour = _buildTopContourPath(size);
+    final fillPath = Path.from(topContour)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+
+    // Subtle soft upward shadow along the wavy edge for depth.
+    final shadowPaint = Paint()
+      ..color = isDark ? const Color(0x40000000) : const Color(0x12171614)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
+    canvas.save();
+    canvas.translate(0, -1.5);
+    canvas.drawPath(fillPath, shadowPaint);
+    canvas.restore();
+
+    // Seamless surface fill down to the bottom edge (including gesture inset).
+    final surfacePaint = Paint()
+      ..color = fillColor
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(fillPath, surfacePaint);
+
+    // Continuous 1dp hairline border following the exact wavy contour.
+    final borderPaint = Paint()
+      ..color = borderColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(topContour, borderPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _WavyCenterBulgeNavPainter oldDelegate) {
+    return oldDelegate.fillColor != fillColor ||
+        oldDelegate.borderColor != borderColor ||
+        oldDelegate.deckTop != deckTop ||
+        oldDelegate.isDark != isDark;
   }
 }
 
@@ -372,6 +470,7 @@ class _FlankingNavTab extends StatelessWidget {
     required this.icon,
     required this.selectedIcon,
     required this.selected,
+    required this.topOffset,
     required this.onTap,
     this.showBadgeDot = false,
   });
@@ -381,6 +480,7 @@ class _FlankingNavTab extends StatelessWidget {
   final IconData icon;
   final IconData selectedIcon;
   final bool selected;
+  final double topOffset;
   final VoidCallback onTap;
   final bool showBadgeDot;
 
@@ -390,7 +490,7 @@ class _FlankingNavTab extends StatelessWidget {
 
     return Expanded(
       child: Padding(
-        padding: const EdgeInsets.only(top: 16),
+        padding: EdgeInsets.only(top: topOffset),
         child: Semantics(
           button: true,
           selected: selected,
@@ -400,8 +500,10 @@ class _FlankingNavTab extends StatelessWidget {
             onTap: onTap,
             splashColor: p.accentSignalTint,
             highlightColor: Colors.transparent,
+            hoverColor: Colors.transparent,
+            focusColor: Colors.transparent,
             child: Column(
-              mainAxisAlignment: MainAxisAlignment.end,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Stack(
                   clipBehavior: Clip.none,
@@ -441,7 +543,7 @@ class _FlankingNavTab extends StatelessWidget {
                       ),
                   ],
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 4),
                 Text(
                   label,
                   maxLines: 1,
@@ -454,7 +556,6 @@ class _FlankingNavTab extends StatelessWidget {
                     height: 1.15,
                   ),
                 ),
-                const SizedBox(height: 6),
               ],
             ),
           ),
@@ -491,50 +592,38 @@ class _CenterWorkoutBulgeTab extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.start,
             children: [
-              // Outer Cradle (56x56dp) protruding 16dp above 64dp deck
+              // Nestled organically inside the smooth wavy crest (48x48dp disc).
+              const SizedBox(height: 7),
               Container(
-                width: 56,
-                height: 56,
-                padding: const EdgeInsets.all(3),
+                width: 48,
+                height: 48,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: p.surfaceCard,
-                  border: Border.all(
-                    color: selected
-                        ? p.accentSignal.withValues(alpha: 0.35)
-                        : p.borderHairline,
-                    width: 1.0,
-                  ),
+                  color: selected ? p.accentSignal : p.darkPill,
+                  border: selected
+                      ? null
+                      : Border.all(color: p.borderStrong, width: 1.0),
                   boxShadow: [
                     BoxShadow(
-                      color: isDark
-                          ? const Color(0x55000000)
-                          : const Color(0x22171614),
-                      blurRadius: isDark ? 14 : 12,
-                      offset: Offset(0, isDark ? 4 : 3),
+                      color: selected
+                          ? p.accentSignal.withValues(alpha: isDark ? 0.35 : 0.28)
+                          : (isDark
+                              ? const Color(0x44000000)
+                              : const Color(0x1C171614)),
+                      blurRadius: selected ? 12 : 8,
+                      offset: const Offset(0, 3),
                     ),
                   ],
                 ),
-                child: Container(
-                  width: 50,
-                  height: 50,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: selected ? p.accentSignal : p.darkPill,
-                    border: selected
-                        ? null
-                        : Border.all(color: p.borderStrong, width: 1.2),
-                  ),
-                  child: Icon(
-                    selected
-                        ? Icons.fitness_center_rounded
-                        : Icons.fitness_center_outlined,
-                    size: selected ? 23 : 22,
-                    color: selected ? Colors.white : p.darkPillInk,
-                  ),
+                child: Icon(
+                  selected
+                      ? Icons.fitness_center_rounded
+                      : Icons.fitness_center_outlined,
+                  size: 22,
+                  color: selected ? Colors.white : p.darkPillInk,
                 ),
               ),
-              const Spacer(),
+              const SizedBox(height: 4),
               Text(
                 'Workout',
                 maxLines: 1,
@@ -547,7 +636,6 @@ class _CenterWorkoutBulgeTab extends StatelessWidget {
                   height: 1.15,
                 ),
               ),
-              const SizedBox(height: 6),
             ],
           ),
         ),
