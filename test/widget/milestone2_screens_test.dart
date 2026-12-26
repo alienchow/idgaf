@@ -3,6 +3,8 @@ import 'package:ironiq_gym_app/app.dart';
 import 'package:ironiq_gym_app/models/models.dart';
 import 'package:ironiq_gym_app/state/gym_store.dart';
 import 'package:ironiq_gym_app/storage/app_storage.dart';
+import 'package:ironiq_gym_app/storage/qr_image_picker.dart';
+import 'package:ironiq_gym_app/widgets/qr_body_scanner_sheet.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
@@ -323,6 +325,65 @@ void main() {
 
     expect(store.bodyMetrics.last.sourceDevice, contains('InBody 570'));
     expect(store.bodyMetrics.last.weightKg, closeTo(74.2, 0.1));
+  });
+
+  testWidgets(
+      'QR Scanner: Import QR Photo decodes InBody image, populates fields, saves metric, and handles unreadable photo',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(() => QrImagePicker.debugPickImageOverride = null);
+
+    final store = await createSeededStore();
+    String? mockDecodedPayload;
+
+    QrImagePicker.debugPickImageOverride = ({int maxBytes = 0}) async =>
+        const PickedQrImage(
+          fileName: 'inbody_570_sheet.jpg',
+          filePath: '/tmp/nonexistent_test_qr.jpg',
+        );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: QrBodyScannerSheet(
+            store: store,
+            analyzeQrImageOverride: (_) async => mockDecodedPayload,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Unreadable photo (no QR found) -> clean inline error, switches to Import tab
+    await tester.tap(find.byKey(const Key('qr-camera-import-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('qr-imported-filename')), findsOneWidget);
+    expect(find.text('inbody_570_sheet.jpg'), findsOneWidget);
+    expect(find.byKey(const Key('qr-image-error')), findsOneWidget);
+
+    // 2. Valid InBody 570 QR photo -> auto-populates preview and saves
+    mockDecodedPayload =
+        'INBODY|MODEL:InBody 570|WT:76.5|SMM:36.2|PBF:14.4|VFL:5';
+    await tester.tap(find.byKey(const Key('qr-import-image-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('qr-image-error')), findsNothing);
+
+    final saveBtn = find.byKey(const Key('qr-confirm-save-btn'));
+    await tester.scrollUntilVisible(
+      saveBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+
+    expect(store.bodyMetrics.last.sourceDevice, contains('InBody 570'));
+    expect(store.bodyMetrics.last.weightKg, closeTo(76.5, 0.1));
+    expect(store.bodyMetrics.last.bodyFatPercent, closeTo(14.4, 0.1));
+    expect(store.bodyMetrics.last.skeletalMuscleMassKg, closeTo(36.2, 0.1));
   });
 
   testWidgets(

@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -16,6 +17,8 @@ import java.util.concurrent.RejectedExecutionException
 class MainActivity : FlutterActivity() {
     companion object {
         private const val REQUEST_CODE_PICK_TEXT_FILE = 41021
+        private const val REQUEST_CODE_PICK_IMAGE_FILE = 41022
+        private const val QR_CACHE_PREFIX = "qr_import_"
     }
 
     private data class DocumentMetadata(
@@ -40,6 +43,10 @@ class MainActivity : FlutterActivity() {
                     val mimeTypes = TextFileReader.sanitizeMimeTypes(call.argument<Any?>("mimeTypes"))
                     val maxBytes = TextFileReader.clampMaxBytes(call.argument<Any?>("maxBytes"))
                     launchTextFilePicker(mimeTypes, maxBytes, result)
+                }
+                TextFileReader.METHOD_PICK_IMAGE_FILE -> {
+                    val maxBytes = TextFileReader.clampImageMaxBytes(call.argument<Any?>("maxBytes"))
+                    launchImageFilePicker(maxBytes, result)
                 }
                 else -> result.notImplemented()
             }
@@ -82,9 +89,47 @@ class MainActivity : FlutterActivity() {
 
         pendingFileResult = result
         pendingMaxBytes = maxBytes
+        launchPickerIntent(intent, REQUEST_CODE_PICK_TEXT_FILE, result)
+    }
+
+    private fun launchImageFilePicker(
+        maxBytes: Int,
+        result: MethodChannel.Result,
+    ) {
+        if (pendingFileResult != null) {
+            result.error("PICKER_BUSY", "A file picker request is already in progress.", null)
+            return
+        }
+
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf(
+                    "image/png",
+                    "image/jpeg",
+                    "image/webp",
+                    "image/heic",
+                    "image/heif",
+                    "image/bmp",
+                ),
+            )
+        }
+
+        pendingFileResult = result
+        pendingMaxBytes = maxBytes
+        launchPickerIntent(intent, REQUEST_CODE_PICK_IMAGE_FILE, result)
+    }
+
+    private fun launchPickerIntent(
+        intent: Intent,
+        requestCode: Int,
+        result: MethodChannel.Result,
+    ) {
         try {
             @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQUEST_CODE_PICK_TEXT_FILE)
+            startActivityForResult(intent, requestCode)
         } catch (_: ActivityNotFoundException) {
             resolvePendingFileResult(result) {
                 it.error(
@@ -114,7 +159,9 @@ class MainActivity : FlutterActivity() {
 
     @Deprecated("Deprecated in Android API; FlutterActivity still routes SAF results here")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode != REQUEST_CODE_PICK_TEXT_FILE) {
+        if (requestCode != REQUEST_CODE_PICK_TEXT_FILE &&
+            requestCode != REQUEST_CODE_PICK_IMAGE_FILE
+        ) {
             @Suppress("DEPRECATION")
             super.onActivityResult(requestCode, resultCode, data)
             return
@@ -130,6 +177,8 @@ class MainActivity : FlutterActivity() {
 
         val maxBytes = pendingMaxBytes
         val resolver = applicationContext.contentResolver
+        val cacheDir = applicationContext.cacheDir
+        val isImage = requestCode == REQUEST_CODE_PICK_IMAGE_FILE
         try {
             fileIoExecutor.execute {
                 try {
@@ -138,22 +187,58 @@ class MainActivity : FlutterActivity() {
                     if (reportedSize != null && reportedSize > maxBytes.toLong()) {
                         throw TextFileReader.FileTooLargeException(maxBytes)
                     }
-                    val content = resolver.openInputStream(uri)?.use { stream ->
-                        TextFileReader.readUtf8Bounded(stream, maxBytes)
-                    }
-                    if (content == null) {
-                        resolvePendingFileResult(callback) {
-                            it.error("READ_ERROR", "Unable to open the selected file.", null)
-                        }
-                        return@execute
-                    }
-                    resolvePendingFileResult(callback) {
-                        it.success(
-                            mapOf(
-                                "fileName" to metadata.displayName,
-                                "content" to content,
-                            ),
+                    if (isImage) {
+                        cacheDir.listFiles { f ->
+                            f.isFile && f.name.startsWith(QR_CACHE_PREFIX)
+                        }?.forEach { it.delete() }
+
+                        val ext = metadata.displayName
+                            .substringAfterLast('.', "img")
+                            .lowercase()
+                            .replace(Regex("[^a-z0-9]"), "")
+                            .ifEmpty { "img" }
+                            .take(6)
+                        val tempFile = File(
+                            cacheDir,
+                            "${QR_CACHE_PREFIX}${System.currentTimeMillis()}.$ext",
                         )
+                        val opened = resolver.openInputStream(uri)?.use { stream ->
+                            TextFileReader.copyBoundedToFile(stream, tempFile, maxBytes)
+                            true
+                        } ?: false
+                        if (!opened) {
+                            tempFile.delete()
+                            resolvePendingFileResult(callback) {
+                                it.error("READ_ERROR", "Unable to open the selected image.", null)
+                            }
+                            return@execute
+                        }
+                        resolvePendingFileResult(callback) {
+                            it.success(
+                                mapOf(
+                                    "fileName" to metadata.displayName,
+                                    "filePath" to tempFile.absolutePath,
+                                ),
+                            )
+                        }
+                    } else {
+                        val content = resolver.openInputStream(uri)?.use { stream ->
+                            TextFileReader.readUtf8Bounded(stream, maxBytes)
+                        }
+                        if (content == null) {
+                            resolvePendingFileResult(callback) {
+                                it.error("READ_ERROR", "Unable to open the selected file.", null)
+                            }
+                            return@execute
+                        }
+                        resolvePendingFileResult(callback) {
+                            it.success(
+                                mapOf(
+                                    "fileName" to metadata.displayName,
+                                    "content" to content,
+                                ),
+                            )
+                        }
                     }
                 } catch (e: TextFileReader.FileTooLargeException) {
                     resolvePendingFileResult(callback) {

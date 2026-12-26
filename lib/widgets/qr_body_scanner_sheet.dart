@@ -3,6 +3,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../engine/qr_equipment_parser.dart';
 import '../state/gym_store.dart';
+import '../storage/qr_image_picker.dart';
 import '../theme/ironiq_theme.dart';
 
 /// Sample InBody 570 structured QR payload for camera-less / UAT testing.
@@ -20,16 +21,23 @@ Future<void> showQrBodyScannerSheet(BuildContext context, GymStore store) {
 
 /// Extensible Equipment QR Code Scanner modal sheet (Braun Paper Ledger style).
 class QrBodyScannerSheet extends StatefulWidget {
-  const QrBodyScannerSheet({super.key, required this.store});
+  const QrBodyScannerSheet({
+    super.key,
+    required this.store,
+    this.analyzeQrImageOverride,
+  });
 
   final GymStore store;
+
+  /// Optional test hook overriding on-device QR image decoding.
+  final Future<String?> Function(String filePath)? analyzeQrImageOverride;
 
   @override
   State<QrBodyScannerSheet> createState() => _QrBodyScannerSheetState();
 }
 
 class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
-  int _modeIndex = 0; // 0 = Camera Scan, 1 = Paste / Test QR
+  int _modeIndex = 0; // 0 = Camera Scan, 1 = Import QR Photo
   final TextEditingController _rawQrCtrl = TextEditingController();
   final TextEditingController _weightCtrl = TextEditingController();
   final TextEditingController _bfCtrl = TextEditingController();
@@ -39,6 +47,9 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
 
   MobileScannerController? _scannerController;
   bool _torchOn = false;
+  bool _importingImage = false;
+  String? _importedFileName;
+  String? _imageImportError;
   QrParseResult? _parsed;
   String? _saveError;
 
@@ -91,12 +102,92 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
     }
   }
 
+  Future<String?> _decodeQrFromImagePath(String filePath) async {
+    final override = widget.analyzeQrImageOverride;
+    if (override != null) {
+      return override(filePath);
+    }
+    final capture = await _scannerController?.analyzeImage(filePath);
+    if (capture == null) return null;
+    for (final barcode in capture.barcodes) {
+      final raw = barcode.rawValue;
+      if (raw != null && raw.trim().isNotEmpty) {
+        return raw.trim();
+      }
+    }
+    return null;
+  }
+
+  Future<void> _importQrFromPhoto() async {
+    if (_importingImage) return;
+    setState(() {
+      _importingImage = true;
+      _imageImportError = null;
+    });
+
+    PickedQrImage? picked;
+    try {
+      picked = await QrImagePicker.pickImage();
+      if (!mounted) return;
+      if (picked == null) {
+        setState(() => _importingImage = false);
+        return;
+      }
+
+      if (_modeIndex != 1) {
+        await _switchMode(1);
+        if (!mounted) return;
+      }
+
+      setState(() {
+        _importedFileName = picked!.fileName;
+      });
+
+      final rawPayload = await _decodeQrFromImagePath(picked.filePath);
+      if (!mounted) return;
+      if (rawPayload == null || rawPayload.trim().isEmpty) {
+        setState(() {
+          _importingImage = false;
+          _parsed = null;
+          _imageImportError =
+              'No QR code found in "${picked!.fileName}". Try cropping closer to the QR code or use Camera Scan.';
+        });
+        return;
+      }
+
+      _rawQrCtrl.text = rawPayload;
+      setState(() {
+        _importingImage = false;
+        _imageImportError = null;
+      });
+      _handleRawPayload(rawPayload);
+    } on QrImagePickerException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _importingImage = false;
+        _imageImportError = e.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _importingImage = false;
+        _imageImportError =
+            'Could not read a QR code from the selected image.';
+      });
+    } finally {
+      if (picked != null) {
+        await QrImagePicker.cleanupTempFile(picked.filePath);
+      }
+    }
+  }
+
   void _handleRawPayload(String raw) {
     final unit = widget.store.weightUnit;
     final result = widget.store.parseQrMeasurement(raw);
     setState(() {
       _parsed = result;
       _saveError = null;
+      _imageImportError = null;
       _weightCtrl.text = result.weightKg != null
           ? unit.formatWeight(result.weightKg!)
           : '';
@@ -331,8 +422,8 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
                     Expanded(
                       child: _ModeTabButton(
                         key: const Key('qr-tab-paste'),
-                        label: 'Paste / Test QR',
-                        icon: Icons.paste_rounded,
+                        label: 'Import QR',
+                        icon: Icons.photo_library_outlined,
                         selected: _modeIndex == 1,
                         onTap: () => _switchMode(1),
                       ),
@@ -356,6 +447,7 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
   }
 
   Widget _buildCameraView() {
+    final palette = IronIQPalette.of(context);
     return Column(
       children: [
         ClipRRect(
@@ -380,7 +472,7 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
                   },
                   errorBuilder: (ctx, error) {
                     return Container(
-                      color: IronIQPalette.of(context).darkPill,
+                      color: palette.darkPill,
                       padding: const EdgeInsets.all(18),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -388,7 +480,7 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
                           Icon(
                             Icons.videocam_off_outlined,
                             size: 32,
-                            color: IronIQPalette.of(context).inkMuted,
+                            color: palette.inkMuted,
                           ),
                           const SizedBox(height: 10),
                           const Text(
@@ -402,17 +494,23 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Use Paste / Test QR to import an InBody or smart-scale QR code.',
+                            'Import a photo or screenshot of your InBody QR code instead.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 13,
-                              color: IronIQPalette.of(context).inkMuted,
+                              color: palette.inkMuted,
                             ),
                           ),
                           const SizedBox(height: 12),
-                          FilledButton(
-                            onPressed: () => _switchMode(1),
-                            child: const Text('Switch to Paste QR'),
+                          FilledButton.icon(
+                            onPressed: _importingImage
+                                ? null
+                                : _importQrFromPhoto,
+                            icon: const Icon(
+                              Icons.add_photo_alternate_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('Import QR Photo'),
                           ),
                         ],
                       ),
@@ -431,8 +529,8 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: _torchOn
-                            ? IronIQPalette.of(context).accentSignal
-                            : IronIQPalette.of(context).darkPill.withValues(alpha: 0.8),
+                            ? palette.accentSignal
+                            : palette.darkPill.withValues(alpha: 0.8),
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
@@ -452,18 +550,28 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: () {
-              _switchMode(1);
-              _rawQrCtrl.text = kSampleInBody570Qr;
-              _handleRawPayload(kSampleInBody570Qr);
-            },
-            icon: Icon(
-              Icons.bolt_rounded,
-              size: 18,
-              color: IronIQPalette.of(context).accentSignal,
+          child: FilledButton.icon(
+            key: const Key('qr-camera-import-btn'),
+            onPressed: _importingImage ? null : _importQrFromPhoto,
+            style: FilledButton.styleFrom(
+              backgroundColor: palette.accentSignal,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 48),
+              shape: const StadiumBorder(),
             ),
-            label: const Text('Try Sample InBody 570 QR'),
+            icon: _importingImage
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.add_photo_alternate_outlined, size: 19),
+            label: Text(
+              _importingImage ? 'Scanning QR Photo…' : 'Import QR Photo / Screenshot',
+            ),
           ),
         ),
       ],
@@ -471,20 +579,172 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
   }
 
   Widget _buildPasteView() {
+    final palette = IronIQPalette.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: palette.cardDecoration(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  palette.iconBadge(
+                    Icons.add_photo_alternate_outlined,
+                    size: 38,
+                    iconSize: 19,
+                    backgroundColor: palette.accentSignalTint,
+                    iconColor: palette.accentSignal,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Import QR Photo',
+                          style: IronIQTheme.cardTitle.copyWith(
+                            color: palette.inkPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Pick a photo or screenshot of your InBody sheet QR code from Gallery or Files.',
+                          style: IronIQTheme.bodySecondary.copyWith(
+                            color: palette.inkSecondary,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (_importedFileName != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  key: const Key('qr-imported-filename'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: palette.borderHairline),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.image_outlined,
+                        size: 16,
+                        color: palette.inkSecondary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _importedFileName!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: palette.inkPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  key: const Key('qr-import-image-btn'),
+                  onPressed: _importingImage ? null : _importQrFromPhoto,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: palette.accentSignal,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 48),
+                    shape: const StadiumBorder(),
+                  ),
+                  icon: _importingImage
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.photo_library_outlined, size: 19),
+                  label: Text(
+                    _importingImage
+                        ? 'Decoding QR…'
+                        : 'Choose QR Photo / Screenshot',
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_imageImportError != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            key: const Key('qr-image-error'),
+            padding: const EdgeInsets.all(14),
+            decoration: palette.cardDecoration(
+              color: palette.semanticDangerTint,
+              borderColor: palette.semanticDanger.withValues(alpha: 0.35),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.error_outline_rounded,
+                  color: palette.semanticDanger,
+                  size: 20,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _imageImportError!,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      color: palette.inkPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 16),
+        Text(
+          'MANUAL / TEST QR PAYLOAD',
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.6,
+            color: palette.inkSecondary,
+          ),
+        ),
+        const SizedBox(height: 8),
         TextField(
           key: const Key('qr-raw-input'),
           controller: _rawQrCtrl,
-          maxLines: 3,
-          style: const TextStyle(fontFamily: 'monospace', fontSize: 13.5),
+          maxLines: 2,
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
           decoration: const InputDecoration(
-            labelText: 'QR Code Payload (InBody, Tanita, Seca)',
-            hintText: 'Paste InBody QR string or URL...',
+            labelText: 'Raw QR text (optional)',
+            hintText: 'INBODY|MODEL:InBody 570|WT:74.2|...',
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         Row(
           children: [
             Expanded(
@@ -497,7 +757,7 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
                 icon: Icon(
                   Icons.qr_code_2_rounded,
                   size: 18,
-                  color: IronIQPalette.of(context).accentSignal,
+                  color: palette.accentSignal,
                 ),
                 label: Semantics(
                   label: 'Load sample InBody 570 QR',
@@ -508,7 +768,7 @@ class _QrBodyScannerSheetState extends State<QrBodyScannerSheet> {
             ),
             const SizedBox(width: 10),
             Expanded(
-              child: FilledButton(
+              child: OutlinedButton(
                 key: const Key('qr-parse-btn'),
                 onPressed: () => _handleRawPayload(_rawQrCtrl.text),
                 child: Semantics(
