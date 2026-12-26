@@ -692,12 +692,12 @@ class PresetTemplates {
           ],
         ),
 
-        // 5. Full Body 3-Day (FitNotes-Biased, Station-Grouped Cable Hypertrophy)
+        // 5. Full Body 3-Day (FitNotes-Biased, Station-Grouped 2-Set Cable Hypertrophy)
         Routine(
           id: 'routine_full_body',
           name: 'Full Body 3-Day',
           description:
-              'Station-grouped 3x/wk cable-focused hypertrophy split (7 lifts × 3 sets = 21 sets/day): 45-Degree Leg Press, Incline/Flat DB Press, Cable Row, Lat Pulldown, Cable Chest Fly, Single-Arm Cable Rear Delt Fly, and constant-tension cable arms/abs.',
+              'Station-grouped 3x/wk cable-focused high-intensity hypertrophy split (2 hard sets per lift): 45-Degree Leg Press, Incline DB Press, Machine Chest Press, Cable Row, Lat Pulldown, T-Bar Row, Single-Arm Cable Rear Delt Fly, 45-Degree Calf Press, and constant-tension cable arms/abs.',
           environment: RoutineEnvironment.gym,
           createdAt: _epoch,
           days: const [
@@ -705,7 +705,7 @@ class PresetTemplates {
               id: 'day_fb_1',
               name: 'Full Body A',
               focus:
-                  '45° Leg Press → Incline Bench (DB Press + Incline Curl) → Cable Stack (Row + Lat Raise + Crunch) → Lying Leg Curl',
+                  '45° Leg Press → Incline Bench (DB Press + Incline Curl) → Cable Stack (Row + Lat Raise + Pushdown + Crunch) → Lying Leg Curl',
               warmupCardio: CardioBlock(
                 id: 'cardio_fb_1_warm',
                 phase: CardioPhase.warmup,
@@ -722,48 +722,54 @@ class PresetTemplates {
                 // Station 1: 45-Degree Leg Press
                 TrainingDayExercise(
                   exerciseId: 'ex_leg_press',
-                  targetSets: 3,
+                  targetSets: 2,
                   targetReps: 10,
-                  restSeconds: 120,
+                  restSeconds: 180,
                 ),
                 // Station 2: Incline Bench + Dumbbells (same bench)
                 TrainingDayExercise(
                   exerciseId: 'ex_incline_db_press',
-                  targetSets: 3,
+                  targetSets: 2,
                   targetReps: 10,
-                  restSeconds: 90,
+                  restSeconds: 120,
                 ),
                 TrainingDayExercise(
                   exerciseId: 'ex_incline_db_curl',
-                  targetSets: 3,
-                  targetReps: 12,
-                  restSeconds: 60,
+                  targetSets: 2,
+                  targetReps: 10,
+                  restSeconds: 90,
                 ),
-                // Station 3: Cable Stack (3 consecutive cable lifts, same tower)
+                // Station 3: Cable Stack (4 consecutive cable lifts, same tower)
                 TrainingDayExercise(
                   exerciseId: 'ex_seated_cable_row',
-                  targetSets: 3,
+                  targetSets: 2,
+                  targetReps: 11,
+                  restSeconds: 120,
+                ),
+                TrainingDayExercise(
+                  exerciseId: 'ex_cable_lateral_raise',
+                  targetSets: 2,
+                  targetReps: 12,
+                  restSeconds: 75,
+                ),
+                TrainingDayExercise(
+                  exerciseId: 'ex_cable_tricep_pushdown',
+                  targetSets: 2,
                   targetReps: 10,
                   restSeconds: 90,
                 ),
                 TrainingDayExercise(
-                  exerciseId: 'ex_cable_lateral_raise',
-                  targetSets: 3,
-                  targetReps: 15,
-                  restSeconds: 60,
-                ),
-                TrainingDayExercise(
                   exerciseId: 'ex_cable_crunch',
-                  targetSets: 3,
-                  targetReps: 15,
-                  restSeconds: 60,
+                  targetSets: 2,
+                  targetReps: 12,
+                  restSeconds: 90,
                 ),
                 // Station 4: Hamstring Machine
                 TrainingDayExercise(
                   exerciseId: 'ex_lying_leg_curl',
-                  targetSets: 3,
-                  targetReps: 12,
-                  restSeconds: 75,
+                  targetSets: 2,
+                  targetReps: 11,
+                  restSeconds: 90,
                 ),
               ],
             ),
@@ -771,7 +777,7 @@ class PresetTemplates {
               id: 'day_fb_2',
               name: 'Full Body B',
               focus:
-                  'Hinge (RDL) → Cable Tower 4-in-1 (Pulldown, Chest Fly, Overhead Tri, Rear Delt Fly) → Single-Leg Ext & Calf',
+                  'Hinge (RDL) → Chest Press & T-Bar Row → Cable Tower (Pulldown, Overhead Tri, Rear Delt Fly) → Single-Leg Ext & 45° Calf Press',
               warmupCardio: CardioBlock(
                 id: 'cardio_fb_2_warm',
                 phase: CardioPhase.warmup,
@@ -788,47 +794,54 @@ class PresetTemplates {
                 // Station 1: Hinge
                 TrainingDayExercise(
                   exerciseId: 'ex_romanian_deadlift',
-                  targetSets: 3,
+                  targetSets: 2,
                   targetReps: 8,
                   restSeconds: 150,
                 ),
-                // Station 2: Cable Tower (4 consecutive cable lifts, zero walking)
+                // Station 2: Upper-Body Machines
+                TrainingDayExercise(
+                  exerciseId: 'ex_machine_chest_press',
+                  targetSets: 2,
+                  targetReps: 8,
+                  restSeconds: 120,
+                ),
+                TrainingDayExercise(
+                  exerciseId: 'ex_t_bar_row',
+                  targetSets: 2,
+                  targetReps: 10,
+                  restSeconds: 120,
+                ),
+                // Station 3: Cable Tower (3 consecutive cable lifts, zero walking)
                 TrainingDayExercise(
                   exerciseId: 'ex_lat_pulldown',
-                  targetSets: 3,
+                  targetSets: 2,
+                  targetReps: 10,
+                  restSeconds: 120,
+                ),
+                TrainingDayExercise(
+                  exerciseId: 'ex_overhead_cable_extension',
+                  targetSets: 2,
                   targetReps: 10,
                   restSeconds: 90,
                 ),
                 TrainingDayExercise(
-                  exerciseId: 'ex_cable_chest_fly',
-                  targetSets: 3,
+                  exerciseId: 'ex_cable_rear_delt_fly',
+                  targetSets: 2,
                   targetReps: 12,
                   restSeconds: 75,
                 ),
-                TrainingDayExercise(
-                  exerciseId: 'ex_overhead_cable_extension',
-                  targetSets: 3,
-                  targetReps: 12,
-                  restSeconds: 60,
-                ),
-                TrainingDayExercise(
-                  exerciseId: 'ex_cable_rear_delt_fly',
-                  targetSets: 3,
-                  targetReps: 15,
-                  restSeconds: 60,
-                ),
-                // Station 3: Lower-Body Machines
+                // Station 4: Lower-Body Machines
                 TrainingDayExercise(
                   exerciseId: 'ex_single_leg_extension',
-                  targetSets: 3,
+                  targetSets: 2,
                   targetReps: 12,
                   restSeconds: 75,
                 ),
                 TrainingDayExercise(
-                  exerciseId: 'ex_seated_calf_raise',
-                  targetSets: 3,
-                  targetReps: 15,
-                  restSeconds: 60,
+                  exerciseId: 'ex_calf_press',
+                  targetSets: 2,
+                  targetReps: 12,
+                  restSeconds: 90,
                 ),
               ],
             ),
@@ -853,47 +866,47 @@ class PresetTemplates {
                 // Station 1: Rack
                 TrainingDayExercise(
                   exerciseId: 'ex_barbell_back_squat',
-                  targetSets: 3,
+                  targetSets: 2,
                   targetReps: 8,
-                  restSeconds: 150,
+                  restSeconds: 180,
                 ),
                 // Station 2: Free-Weight Upper Compounds
                 TrainingDayExercise(
                   exerciseId: 'ex_flat_db_press',
-                  targetSets: 3,
+                  targetSets: 2,
                   targetReps: 10,
-                  restSeconds: 90,
+                  restSeconds: 120,
                 ),
                 TrainingDayExercise(
                   exerciseId: 'ex_t_bar_row',
-                  targetSets: 3,
+                  targetSets: 2,
                   targetReps: 10,
-                  restSeconds: 90,
+                  restSeconds: 120,
                 ),
                 // Station 3: Cable Stack (4 consecutive cable lifts, zero walking)
                 TrainingDayExercise(
                   exerciseId: 'ex_cable_lateral_raise',
-                  targetSets: 3,
-                  targetReps: 15,
-                  restSeconds: 60,
+                  targetSets: 2,
+                  targetReps: 12,
+                  restSeconds: 75,
                 ),
                 TrainingDayExercise(
                   exerciseId: 'ex_cable_curl',
-                  targetSets: 3,
-                  targetReps: 12,
-                  restSeconds: 60,
+                  targetSets: 2,
+                  targetReps: 10,
+                  restSeconds: 90,
                 ),
                 TrainingDayExercise(
                   exerciseId: 'ex_cable_tricep_pushdown',
-                  targetSets: 3,
-                  targetReps: 12,
-                  restSeconds: 60,
+                  targetSets: 2,
+                  targetReps: 10,
+                  restSeconds: 90,
                 ),
                 TrainingDayExercise(
                   exerciseId: 'ex_cable_crunch',
-                  targetSets: 3,
-                  targetReps: 15,
-                  restSeconds: 60,
+                  targetSets: 2,
+                  targetReps: 12,
+                  restSeconds: 90,
                 ),
               ],
             ),

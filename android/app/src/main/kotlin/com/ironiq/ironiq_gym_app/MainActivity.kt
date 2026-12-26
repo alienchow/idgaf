@@ -5,7 +5,6 @@ import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
 import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -24,46 +23,13 @@ class MainActivity : FlutterActivity() {
         val reportedSizeBytes: Long?,
     )
 
-    private var agentChannel: MethodChannel? = null
     private var filesChannel: MethodChannel? = null
     private var pendingFileResult: MethodChannel.Result? = null
     private var pendingMaxBytes: Int = TextFileReader.DEFAULT_MAX_BYTES
     private val fileIoExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) {
-            handleIncomingDeepLink(intent)
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIncomingDeepLink(intent)
-    }
-
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        val channel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            AgentIntentValidator.CHANNEL_NAME,
-        )
-        channel.setMethodCallHandler { call, result ->
-            when (call.method) {
-                "drainPendingAgentCommands" -> {
-                    result.success(AgentCommandBus.markDartReadyAndDrain())
-                }
-                "getInitialAgentCommand" -> {
-                    val all = AgentCommandBus.markDartReadyAndDrain()
-                    result.success(all.firstOrNull())
-                }
-                else -> result.notImplemented()
-            }
-        }
-        agentChannel = channel
-        AgentCommandBus.attach(this)
-
         val fileChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             TextFileReader.CHANNEL_NAME,
@@ -82,9 +48,6 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        AgentCommandBus.detach(this)
-        agentChannel?.setMethodCallHandler(null)
-        agentChannel = null
         filesChannel?.setMethodCallHandler(null)
         filesChannel = null
         pendingFileResult = null
@@ -261,42 +224,6 @@ class MainActivity : FlutterActivity() {
             if (!isDestroyed && !isFinishing && filesChannel != null) {
                 block(expected)
             }
-        }
-    }
-
-    internal fun deliverAgentPayload(payload: Any) {
-        runOnUiThread {
-            val channel = agentChannel
-            if (channel == null) {
-                AgentCommandBus.requeueFront(payload)
-                return@runOnUiThread
-            }
-            val callback = object : MethodChannel.Result {
-                override fun success(result: Any?) = Unit
-                override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = Unit
-                override fun notImplemented() {
-                    AgentCommandBus.requeueFront(payload)
-                }
-            }
-            when (payload) {
-                is String -> channel.invokeMethod("handleDeepLink", payload, callback)
-                is Map<*, *> -> channel.invokeMethod("handleIntentCommand", payload, callback)
-            }
-        }
-    }
-
-    /**
-     * MainActivity is exported without signature permission for LAUNCHER / BROWSABLE
-     * deep links, so it ONLY accepts validated `ACTION_VIEW` (`idgaf://agent/...`)
-     * deep links. Signature-protected `ACTION_AGENT_COMMAND` broadcasts are handled
-     * exclusively by [AgentIntentReceiver].
-     */
-    private fun handleIncomingDeepLink(incoming: Intent?) {
-        if (incoming == null) return
-        if (incoming.action != Intent.ACTION_VIEW) return
-        val validUri = AgentIntentValidator.validateDeepLinkUri(incoming.dataString)
-        if (validUri != null) {
-            AgentCommandBus.dispatchOrQueue(validUri)
         }
     }
 }

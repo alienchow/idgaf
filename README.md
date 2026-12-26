@@ -13,7 +13,7 @@
   <a href="#features">Features</a> ·
   <a href="#coach-ai">Coach AI</a> ·
   <a href="#routines--library">Routines</a> ·
-  <a href="#agent-automations">Agent Automations</a> ·
+  <a href="#agentic-copy-paste-bridge">Agent Bridge</a> ·
   <a href="#building-from-source">Build</a>
 </p>
 
@@ -64,11 +64,11 @@ IDGAF keeps your training simple, measurable, and consistent. Open the app, star
 
 ---
 
-## Agent Automations
+## Agentic Copy-Paste Bridge
 
-IDGAF supports on-device automation through `idgaf://agent/<command>` deep links and Android Intents, allowing mobile agents to read workout state, plan sessions, adjust settings, and edit routines with safety guardrails and a full 1-tap revert Audit Log.
+IDGAF connects to any external AI assistant (ChatGPT, Claude, Gemini, or local LLMs) through the **Agentic Copy-Paste Bridge**. Copy a full app snapshot to your AI, paste back any JSON or Markdown ```` ```json ```` command block, get immediate copyable JSON for read queries, and review/approve every proposed change in the **Coach AI Inbox** with 1-tap Revert.
 
-See **[docs/DEEPLINK_MCP.md](docs/DEEPLINK_MCP.md)** for the full command reference and examples.
+See **[docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md)** for the full 42-command JSON protocol reference and examples.
 
 ---
 

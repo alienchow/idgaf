@@ -5,6 +5,7 @@ import 'dart:js_interop_unsafe';
 import 'package:web/web.dart' as web;
 
 import 'agent_controller.dart';
+import 'agent_paste_protocol.dart';
 import 'agent_safety.dart';
 
 /// Exposes `window.IronIQAgent` on Flutter Web via `dart:js_interop`.
@@ -47,12 +48,13 @@ void registerWebAgentBridgeImpl(AgentController controller) {
   );
 
   bridge.setProperty(
-    'handleDeepLink'.toJS,
-    ((JSString rawUri) {
-      return controller
-          .handleDeepLink(rawUri.toDart, actorOverride: 'web-agent')
-          .then<JSString>((res) => jsonEncode(res.toJson()).toJS)
-          .toJS;
+    'executePastedInput'.toJS,
+    ((JSString rawText) {
+      return AgentPasteProtocol.executePastedInput(
+        controller,
+        rawText.toDart,
+        actor: 'web-agent',
+      ).then<JSString>((res) => jsonEncode(res.toJson()).toJS).toJS;
     }).toJS,
   );
 

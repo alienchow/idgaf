@@ -1,0 +1,119 @@
+# IDGAF Universal Agentic Copy-Paste Bridge (`idgaf-agent-v2`)
+
+IDGAF connects to **any** external AI assistant (ChatGPT, Claude, Gemini, local LLMs, etc.) with zero deep-link plumbing, zero cloud servers, and zero silent state mutations.
+
+## How It Works
+
+1. **Copy Context to AI:** In the dedicated **Agent Bridge** workspace (reachable from **Coach AI** or **Settings**), copy your full app snapshot (`get_full_snapshot`) and paste it into your preferred AI chat.
+2. **Paste AI Response Back:** Paste the AI's reply (plain JSON or Markdown ```` ```json ... ``` ```` code block inside normal prose) into the **Agent Bridge**.
+3. **Strict Read/Write Split:**
+   - **Read-only commands** execute immediately and output clean formatted JSON ready for **1-tap Copy** back to the AI.
+   - **Mutating commands** (even a single write command) **ALWAYS** queue into a single pending approval card in the **Coach AI Inbox** — nothing modifies your routines, history, body metrics, or settings until you tap **Approve**.
+   - **Mixed packets** (reads + writes in one paste) both execute the reads immediately and queue the writes for Inbox approval.
+   - Every approved change supports **1-tap Revert** from the Audit Log without wiping post-batch workouts or unrelated records.
+
+---
+
+## Accepted Paste Formats
+
+### 1. Single Command
+```json
+{
+  "command": "get_full_snapshot",
+  "args": { "historyLimit": 20, "metricsLimit": 20 }
+}
+```
+
+### 2. Multi-Command Envelope (Recommended)
+```json
+{
+  "actor": "claude-coach",
+  "stopOnError": false,
+  "ops": [
+    { "command": "get_active_workout" },
+    { "command": "update_routine_exercise", "args": { "dayId": "day_fb_1", "exerciseId": "ex_incline_db_press", "targetSets": 3, "targetReps": 10 } }
+  ]
+}
+```
+
+### 3. Raw Command Array
+```json
+[
+  { "command": "get_state" },
+  { "command": "get_body_metrics", "args": { "limit": 10 } }
+]
+```
+
+### 4. Markdown Code Block Inside AI Prose
+Any ```` ```json ... ``` ```` fenced block embedded in a normal chat explanation is extracted automatically (case-insensitive; selects the first command-shaped JSON block).
+
+---
+
+## Security & Safety Guardrails
+
+- **Max payload size:** 128 KiB (`131,072` characters, checked before trimming).
+- **Max operations per paste:** `25` operations.
+- **Forbidden keys rejected fail-fast (deep check):** `__proto__`, `constructor`, `prototype`, control characters in keys, or nesting depth > 32.
+- **Blocked inside pasted payloads & `batch`:** nested `batch`, `approve_proposal`, `reject_proposal`, `ignore_proposal`, `revert_audit_entry` (governance controls are human-only in Coach AI Inbox / Audit Log), unknown commands, and unknown op keys.
+- **Safety bounds:** load overrides clamped to ±25% of true ML baseline (`0..500 kg`, `1..50 reps`), body composition bounds (`weightKg` `20..350`, `bodyFatPercent` `2..70`, `skeletalMuscleMassKg` `5..120` and `<= 75%` of `weightKg`), routines must keep ≥1 routine and ≥1 day per routine, days must keep ≥1 exercise on removal.
+
+---
+
+## Complete Command Reference (42 Commands)
+
+### Read-Only Commands (Execute Immediately → Copyable JSON)
+
+| Command | Parameters | Description |
+|---|---|---|
+| `get_schema` | — | Return protocol metadata and all discoverable tool schemas. |
+| `get_state` | — | Read active routine, routine summaries, settings, overrides, and body metric trend. |
+| `get_full_snapshot` | `historyLimit?` (1..100, default 30), `metricsLimit?` (1..100, default 30) | Compact full app snapshot: active routine, all routines with days/exercises, recent workouts, body metrics, profile, physique targets, settings, active workout summary, and pending Inbox proposals. |
+| `get_all_history` | `limit?` (1..100, default 30), `exerciseId?`, `sinceDate?` (ISO-8601) | Return completed workout sessions/logs across all exercises. |
+| `get_active_workout` | — | Return the currently in-progress workout session (warmups, working sets, completion state) or `null`. |
+| `list_exercises` | `query?`, `muscle?`, `equipment?` | Search built-in and custom exercise catalog. |
+| `get_history` | `exerciseId` (required), `limit?` (1..50, default 10) | Read workout history for a specific exercise across all routines. |
+| `get_body_metrics` | `limit?` (1..100, default 20) | Read body measurement entries and computed lean-mass trends. |
+| `get_prediction` | `exerciseId` (required), `desiredReps?` (1..50) | Run on-device ML progression engine for an exercise. |
+| `preview_rep_adjustment` | `exerciseId`, `fromReps`, `toReps`, `currentWeightKg?` | Preview dynamic load adjustment when changing target reps. |
+| `get_audit_log` | `limit?` (1..100, default 25) | Read agent audit log entries. |
+| `get_profile` | — | Read user demographic profile and physique goal preset. |
+| `get_physique_targets` | — | Compute healthy BMI/BF% bands and target weight/BF%/SMM/FFMI. |
+| `evaluate_routine_evolution` | `routineId?`, `minTenureDays?` (90..180) | Stability-first ML routine evolution audit. |
+| `plan_day_adjustments` | `dayId?`, `routineId?`, `recentWindowDays?` (30..180) | Consistency-first 90-day ML readiness planner for a training day. |
+
+### Write Commands (Always Queue in Coach AI Inbox → Approve / Reject / 1-Tap Revert)
+
+| Command | Parameters | Description |
+|---|---|---|
+| `create_routine` | `name`, `description?`, `environment?`, `days`: `[{name, focus?, exercises: [{exerciseId, targetSets?, targetReps?, restSeconds?}]}]` | Create a new custom routine (1..14 days, 1..30 exercises/day). |
+| `delete_routine` | `routineId` | Delete a routine (rejects deleting the last remaining routine). |
+| `rename_routine` | `routineId`, `name`, `description?` | Rename a routine and optionally update its description. |
+| `switch_routine` | `routineId` | Switch the active training routine (preserves all history). |
+| `add_routine_day` | `routineId?`, `name`, `focus?`, `exercises?` | Add a training day to a routine. |
+| `remove_routine_day` | `routineId?`, `dayId` | Remove a training day (keeps ≥1 day per routine). |
+| `reorder_routine_days` | `routineId?`, `dayIds` | Reorder training days using an exact permutation of existing `dayIds`. |
+| `reorder_routine_exercises` | `routineId?`, `dayId`, `exerciseIds` | Reorder exercises in a day using an exact permutation of existing `exerciseIds`. |
+| `add_routine_exercise` | `routineId?`, `dayId`, `exerciseId`, `targetSets?`, `targetReps?`, `restSeconds?`, `position?` | Add an exercise to a routine day. |
+| `update_routine_exercise` | `routineId?`, `dayId`, `exerciseId`, `targetSets?`, `targetReps?`, `restSeconds?` | Update sets, reps, or rest interval of a routine exercise. |
+| `remove_routine_exercise` | `routineId?`, `dayId`, `exerciseId` | Remove an exercise from a routine day (keeps ≥1 exercise). |
+| `apply_routine_swap` | `routineId?`, `dayId`, `fromExerciseId`, `toExerciseId`, `reason?` | Swap one exercise in a routine day template. |
+| `propose_adjustment` | `exerciseId`, `weightKg`, `reps`, `reason?` | Safety-bounded weight/rep override (normalized to single-card Inbox approval on paste). |
+| `apply_adjustment` | `exerciseId`, `weightKg`, `reps`, `reason?`, `expiresAfterSessions?` | Apply a safety-bounded weight/rep override (queued via Inbox on paste). |
+| `log_body_measurement` | `weightKg` (20..350), `bodyFatPercent?` (2..70), `skeletalMuscleMassKg?` (5..120, ≤75% weightKg), `date?`, `notes?` | Log a body composition measurement. |
+| `delete_body_measurement` | `measurementId` | Delete a body measurement entry. |
+| `import_qr_measurement` | `rawQr`, `dryRun?` | Parse an equipment QR payload (InBody, Tanita, Seca) and optionally log it. |
+| `add_custom_exercise` | `name`, `primaryMuscle`, `equipment`, `secondaryMuscles?`, `notes?` | Add a custom exercise to the catalog. |
+| `delete_workout_session` | `sessionId` | Delete a completed workout session from history. |
+| `update_profile` | `age?`, `sex?`, `ethnicity?`, `heightCm?`, `goalPreset?`, `customTargetWeightKg?`, `customTargetBodyFatPercent?`, `customTargetSmmKg?` | Update demographic profile and recalculate physique targets. |
+| `update_settings` | `weightUnit?`, `themeMode?`, `aiRecommendationsEnabled?`, `trainingPhase?` | Update app preferences. |
+| `set_aggressiveness` | `aggressiveness` (`conservative` \| `balanced` \| `aggressive`) | Set ML progression pace. |
+
+### UI-Only Governance & Batch Commands (Blocked Inside Pasted Payloads & `batch`)
+
+| Command | Parameters | Description |
+|---|---|---|
+| `approve_proposal` | `auditId` | Human-only Coach AI Inbox Approve action. |
+| `reject_proposal` | `auditId` | Human-only Coach AI Inbox Reject action. |
+| `ignore_proposal` | `auditId` | Human-only Coach AI Inbox Ignore action. |
+| `revert_audit_entry` | `auditId` | Human-only Audit Log 1-tap Revert action. |
+| `batch` | `ops`, `stopOnError?` | Internal batch envelope used by Coach AI Inbox queuing. |

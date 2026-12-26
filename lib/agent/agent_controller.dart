@@ -8,7 +8,6 @@ import '../models/models.dart';
 import '../state/gym_store.dart';
 import '../storage/app_storage.dart';
 import 'agent_safety.dart';
-import 'deep_link_parser.dart';
 
 /// Structured agentic controller for IronIQ.
 ///
@@ -302,9 +301,161 @@ class AgentController {
           safetyBounds: 'Day must retain at least 1 exercise',
         ),
         AgentToolSchema(
+          name: 'get_full_snapshot',
+          description:
+              'Return a compact full app snapshot (active routine, all routines with days/exercises, recent workout history, body metrics, profile, physique targets, settings, active workout summary, pending inbox proposals).',
+          parameters: {
+            'historyLimit': 'int 1..100 (optional, default 30)',
+            'metricsLimit': 'int 1..100 (optional, default 30)',
+          },
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'get_all_history',
+          description:
+              'Return workout sessions and exercise logs across all exercises with optional limit, exerciseId, and sinceDate filters.',
+          parameters: {
+            'limit': 'int 1..100 (optional, default 30)',
+            'exerciseId': 'string (optional)',
+            'sinceDate': 'ISO-8601 date string (optional)',
+          },
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'get_active_workout',
+          description:
+              'Return the currently in-progress workout session (day, exercises, warmups, working sets, completion state) or null.',
+          parameters: {},
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'create_routine',
+          description:
+              'Create a new custom training routine with days and exercises (audited + revertible).',
+          parameters: {
+            'name': 'string (required)',
+            'description': 'string (optional)',
+            'environment': 'gym | home | hotel | custom (optional, default custom)',
+            'days':
+                'List<{name, focus?, exercises: [{exerciseId, targetSets?, targetReps?, restSeconds?}]}> (required, 1..14 days)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              '1..14 days, 1..30 valid catalog/custom exercises per day (no duplicates within a day), targetSets 1..10, targetReps 1..50, restSeconds 15..300',
+        ),
+        AgentToolSchema(
+          name: 'delete_routine',
+          description:
+              'Delete a training routine by ID (audited + revertible; rejects deleting the last remaining routine).',
+          parameters: {'routineId': 'string (required)'},
+          mutatesState: true,
+          safetyBounds: 'Must retain at least 1 routine in the app',
+        ),
+        AgentToolSchema(
+          name: 'rename_routine',
+          description:
+              'Rename an existing routine and optionally update its description (audited + revertible).',
+          parameters: {
+            'routineId': 'string (required)',
+            'name': 'string (required)',
+            'description': 'string (optional)',
+          },
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'add_routine_day',
+          description:
+              'Add a new training day to a routine with optional exercises (audited + revertible).',
+          parameters: {
+            'routineId': 'string (optional, defaults to active routine)',
+            'name': 'string (required)',
+            'focus': 'string (optional)',
+            'exercises':
+                'List<{exerciseId, targetSets?, targetReps?, restSeconds?}> (optional)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              'Valid exercise IDs (no duplicates within day), targetSets 1..10, targetReps 1..50, restSeconds 15..300',
+        ),
+        AgentToolSchema(
+          name: 'remove_routine_day',
+          description:
+              'Remove a training day from a routine (audited + revertible; keeps >= 1 day per routine).',
+          parameters: {
+            'routineId': 'string (optional, defaults to active routine)',
+            'dayId': 'string (required)',
+          },
+          mutatesState: true,
+          safetyBounds: 'Routine must retain at least 1 training day',
+        ),
+        AgentToolSchema(
+          name: 'reorder_routine_days',
+          description:
+              'Reorder training days in a routine by providing the exact permutation of dayIds (audited + revertible).',
+          parameters: {
+            'routineId': 'string (optional, defaults to active routine)',
+            'dayIds': 'List<string> (required, exact permutation of existing day IDs)',
+          },
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'reorder_routine_exercises',
+          description:
+              'Reorder exercises within a routine day by providing the exact permutation of exerciseIds (audited + revertible).',
+          parameters: {
+            'routineId': 'string (optional, defaults to active routine)',
+            'dayId': 'string (required)',
+            'exerciseIds':
+                'List<string> (required, exact permutation of existing exercise IDs in the day)',
+          },
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'log_body_measurement',
+          description:
+              'Log a body composition measurement (weight, optional body fat %, skeletal muscle mass, date, notes) with audit & revert.',
+          parameters: {
+            'weightKg': 'double 20..350 (required)',
+            'bodyFatPercent': 'double 2..70 (optional)',
+            'skeletalMuscleMassKg': 'double 5..120 (optional, <= 75% of weightKg)',
+            'date': 'ISO-8601 date string (optional)',
+            'notes': 'string (optional)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              'weightKg 20..350, bodyFatPercent 2..70, skeletalMuscleMassKg 5..120 and <= 75% of weightKg',
+        ),
+        AgentToolSchema(
+          name: 'delete_body_measurement',
+          description:
+              'Delete a body measurement entry by ID (audited + revertible).',
+          parameters: {'measurementId': 'string (required)'},
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'add_custom_exercise',
+          description:
+              'Create a custom exercise in the exercise catalog (audited + revertible).',
+          parameters: {
+            'name': 'string (required)',
+            'primaryMuscle': 'MuscleGroup name (required)',
+            'equipment': 'EquipmentType name (required)',
+            'secondaryMuscles': 'List<MuscleGroup name> (optional)',
+            'notes': 'string (optional)',
+          },
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'delete_workout_session',
+          description:
+              'Delete a completed workout session from history by sessionId (audited + revertible).',
+          parameters: {'sessionId': 'string (required)'},
+          mutatesState: true,
+        ),
+        AgentToolSchema(
           name: 'batch',
           description:
-              'Queue 1..25 mutating commands for 1-tap user confirmation in Coach AI Inbox (or execute read-only batches immediately) via idgaf://agent/batch?ops=[...].',
+              'Queue 1..25 mutating commands for 1-tap user confirmation in Coach AI Inbox (or execute read-only batches immediately).',
           parameters: {
             'ops':
                 'List<{command, args?}> or JSON-encoded array string (required, 1..25 ops)',
@@ -312,49 +463,19 @@ class AgentController {
           },
           mutatesState: true,
           safetyBounds:
-              '1..25 operations per batch; mutating batches require Inbox approval and support 1-tap revert; nested batch calls, unknown op keys, and forbidden keys are rejected fail-fast',
+              '1..25 operations per batch; mutating batches require Inbox approval and support 1-tap revert; nested batch calls, governance commands (approve/reject/ignore/revert), unknown op keys, and forbidden keys are rejected fail-fast',
         ),
       ];
 
-  /// Executes an `idgaf://agent/...` deep link URI directly.
-  Future<AgentCommandResult> handleDeepLink(
-    String rawUri, {
-    String? actorOverride,
-  }) async {
-    try {
-      final parsed = AgentDeepLinkParser.parseUri(rawUri);
-      return await executeCommand(
-        parsed.command,
-        parsed.args,
-        actor: actorOverride ?? parsed.actor,
-      );
-    } on DeepLinkParseException catch (e) {
-      return AgentCommandResult(
-        ok: false,
-        command: 'deep_link',
-        error: e.message,
-      );
-    }
-  }
+  /// Canonical set of all supported agent command names derived from [getToolSchemas].
+  Set<String> get allowedCommands =>
+      getToolSchemas().map((s) => s.name).toSet();
 
-  /// Executes an Android Intent extras payload.
-  Future<AgentCommandResult> handleIntentPayload(
-    Map<dynamic, dynamic> payload,
-  ) async {
-    try {
-      final parsed = AgentDeepLinkParser.parseIntentPayload(payload);
-      return await executeCommand(
-        parsed.command,
-        parsed.args,
-        actor: parsed.actor,
-      );
-    } on DeepLinkParseException catch (e) {
-      return AgentCommandResult(
-        ok: false,
-        command: 'android_intent',
-        error: e.message,
-      );
-    }
+  /// Returns true if [command] mutates user/app state according to its schema.
+  bool isMutatingCommand(String command) {
+    final schema =
+        getToolSchemas().firstWhereOrNull((s) => s.name == command);
+    return schema?.mutatesState ?? true;
   }
 
   // Safe parameter extractors preventing uncaught TypeError/UnsupportedError.
@@ -417,8 +538,8 @@ class AgentController {
           ok: true,
           command: command,
           data: {
-            'version': '1.0',
-            'deepLinkScheme': 'idgaf://agent/<command>',
+            'version': '2.0',
+            'protocol': 'copy-paste-json',
             'tools': getToolSchemas().map((t) => t.toJson()).toList(),
           },
         );
@@ -737,6 +858,48 @@ class AgentController {
 
       case 'remove_routine_exercise':
         return _handleRemoveRoutineExercise(args, actor: cleanActor);
+
+      case 'get_full_snapshot':
+        return _handleGetFullSnapshot(args);
+
+      case 'get_all_history':
+        return _handleGetAllHistory(args);
+
+      case 'get_active_workout':
+        return _handleGetActiveWorkout();
+
+      case 'create_routine':
+        return _handleCreateRoutine(args, actor: cleanActor);
+
+      case 'delete_routine':
+        return _handleDeleteRoutine(args, actor: cleanActor);
+
+      case 'rename_routine':
+        return _handleRenameRoutine(args, actor: cleanActor);
+
+      case 'add_routine_day':
+        return _handleAddRoutineDay(args, actor: cleanActor);
+
+      case 'remove_routine_day':
+        return _handleRemoveRoutineDay(args, actor: cleanActor);
+
+      case 'reorder_routine_days':
+        return _handleReorderRoutineDays(args, actor: cleanActor);
+
+      case 'reorder_routine_exercises':
+        return _handleReorderRoutineExercises(args, actor: cleanActor);
+
+      case 'log_body_measurement':
+        return _handleLogBodyMeasurement(args, actor: cleanActor);
+
+      case 'delete_body_measurement':
+        return _handleDeleteBodyMeasurement(args, actor: cleanActor);
+
+      case 'add_custom_exercise':
+        return _handleAddCustomExercise(args, actor: cleanActor);
+
+      case 'delete_workout_session':
+        return _handleDeleteWorkoutSession(args, actor: cleanActor);
 
       case 'batch':
         return _handleBatch(args, actor: cleanActor);
@@ -1311,6 +1474,206 @@ class AgentController {
               'Could not revert routine change "$auditId" (routine or day no longer exists).',
         );
       }
+    } else if (entry.action == 'create_routine') {
+      final routineId = prev?['routineId'] ?? entry.payload['routineId'];
+      if (routineId is! String || !AgentSafety.isValidId(routineId)) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Audit entry "$auditId" has malformed routineId.',
+        );
+      }
+      final deleted = await _store.deleteRoutine(routineId);
+      if (!deleted) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Could not revert create_routine "$auditId" (routine missing or is the last remaining routine).',
+        );
+      }
+    } else if (entry.action == 'delete_routine') {
+      final rawRoutine = prev?['routine'];
+      if (rawRoutine is! Map<String, dynamic>) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Audit entry "$auditId" is missing deleted routine snapshot.',
+        );
+      }
+      final prevIndex = prev?['index'] is int ? prev!['index'] as int : null;
+      final prevActiveId = prev?['previousActiveRoutineId'] as String?;
+      final restored = await _store.restoreRoutine(
+        Routine.fromJson(rawRoutine),
+        index: prevIndex,
+        restoreActiveRoutineId: prevActiveId,
+      );
+      if (!restored) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Could not restore deleted routine "$auditId".',
+        );
+      }
+    } else if (entry.action == 'rename_routine') {
+      final routineId = prev?['routineId'] ?? entry.payload['routineId'];
+      final prevName = prev?['name'];
+      final prevDesc = prev?['description'];
+      if (routineId is! String ||
+          prevName is! String ||
+          prevDesc is! String) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Audit entry "$auditId" has malformed rename_routine snapshot.',
+        );
+      }
+      final current =
+          _store.routines.firstWhereOrNull((r) => r.id == routineId);
+      if (current == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Routine "$routineId" no longer exists.',
+        );
+      }
+      await _store.updateRoutine(
+        current.copyWith(name: prevName, description: prevDesc),
+      );
+    } else if (entry.action == 'add_routine_day') {
+      final routineId = prev?['routineId'] ?? entry.payload['routineId'];
+      final dayId = prev?['dayId'] ?? entry.payload['dayId'];
+      if (routineId is! String || dayId is! String) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Audit entry "$auditId" has malformed add_routine_day metadata.',
+        );
+      }
+      final routine =
+          _store.routines.firstWhereOrNull((r) => r.id == routineId);
+      if (routine == null || routine.days.length <= 1) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Could not revert add_routine_day "$auditId" (routine missing or must retain >=1 training day).',
+        );
+      }
+      final removed =
+          await _store.removeTrainingDayFromRoutine(routineId, dayId);
+      if (!removed) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Could not revert add_routine_day "$auditId" (routine or day missing).',
+        );
+      }
+    } else if (entry.action == 'remove_routine_day') {
+      final routineId = prev?['routineId'] ?? entry.payload['routineId'];
+      final rawDay = prev?['day'];
+      final prevIndex = prev?['index'] is int ? prev!['index'] as int : null;
+      if (routineId is! String || rawDay is! Map<String, dynamic>) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Audit entry "$auditId" has malformed remove_routine_day snapshot.',
+        );
+      }
+      final restored = await _store.insertTrainingDayInRoutine(
+        routineId,
+        TrainingDayTemplate.fromJson(rawDay),
+        index: prevIndex,
+      );
+      if (!restored) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Could not restore removed day "$auditId" (routine missing or day already exists).',
+        );
+      }
+    } else if (entry.action == 'reorder_routine_days') {
+      final routineId = prev?['routineId'] ?? entry.payload['routineId'];
+      final rawPrevIds = prev?['dayIds'];
+      if (routineId is! String || rawPrevIds is! List) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Audit entry "$auditId" has malformed reorder_routine_days snapshot.',
+        );
+      }
+      final prevIds = rawPrevIds.whereType<String>().toList();
+      final restored =
+          await _store.reorderTrainingDaysByIds(routineId, prevIds);
+      if (!restored) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Could not revert reorder_routine_days "$auditId" (routine days changed).',
+        );
+      }
+    } else if (entry.action == 'reorder_routine_exercises') {
+      final routineId = prev?['routineId'];
+      final prevDayRaw = prev?['day'];
+      if (routineId is! String ||
+          !AgentSafety.isValidId(routineId) ||
+          prevDayRaw is! Map<String, dynamic>) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Audit entry "$auditId" has malformed reorder_routine_exercises snapshot.',
+        );
+      }
+      final restored = await _store.updateTrainingDayInRoutine(
+        routineId,
+        TrainingDayTemplate.fromJson(prevDayRaw),
+      );
+      if (!restored) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Could not revert reorder_routine_exercises "$auditId" (routine or day missing).',
+        );
+      }
+    } else if (entry.action == 'log_body_measurement') {
+      final entryId = entry.payload['id'];
+      if (entryId is String && entryId.isNotEmpty) {
+        await _store.deleteBodyMetric(entryId);
+      }
+    } else if (entry.action == 'delete_body_measurement') {
+      final rawMetric = prev?['entry'];
+      if (rawMetric is! Map<String, dynamic>) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Audit entry "$auditId" is missing deleted body measurement snapshot.',
+        );
+      }
+      await _store.restoreBodyMetric(BodyMetricEntry.fromJson(rawMetric));
+    } else if (entry.action == 'add_custom_exercise') {
+      final exId = entry.payload['exerciseId'];
+      if (exId is String && exId.isNotEmpty) {
+        await _store.deleteCustomExercise(exId);
+      }
+    } else if (entry.action == 'delete_workout_session') {
+      final rawSession = prev?['session'];
+      if (rawSession is! Map<String, dynamic>) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Audit entry "$auditId" is missing deleted workout session snapshot.',
+        );
+      }
+      await _store.restoreWorkoutSession(WorkoutSession.fromJson(rawSession));
     } else if (entry.action == 'batch') {
       final rawDomain = prev?['domainState'];
       if (rawDomain is! Map<String, dynamic>) {
@@ -1421,6 +1784,23 @@ class AgentController {
       final addedBodyMetricIds = prev?['addedBodyMetricIds'] is List
           ? (prev!['addedBodyMetricIds'] as List).whereType<String>().toList()
           : const <String>[];
+      final deletedBodyMetrics = prev?['deletedBodyMetrics'] is List
+          ? (prev!['deletedBodyMetrics'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(BodyMetricEntry.fromJson)
+              .toList()
+          : const <BodyMetricEntry>[];
+      final addedCustomExerciseIds = prev?['addedCustomExerciseIds'] is List
+          ? (prev!['addedCustomExerciseIds'] as List)
+              .whereType<String>()
+              .toList()
+          : const <String>[];
+      final deletedSessions = prev?['deletedSessions'] is List
+          ? (prev!['deletedSessions'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(WorkoutSession.fromJson)
+              .toList()
+          : const <WorkoutSession>[];
       final childAuditIds = prev?['childAuditIds'] is List
           ? (prev!['childAuditIds'] as List).whereType<String>().toList()
           : const <String>[];
@@ -1436,6 +1816,9 @@ class AgentController {
         userProfile: UserProfile.fromJson(rawProfile),
         validatedOverrides: validatedOverrides,
         addedBodyMetricIds: addedBodyMetricIds,
+        deletedBodyMetrics: deletedBodyMetrics,
+        addedCustomExerciseIds: addedCustomExerciseIds,
+        deletedSessions: deletedSessions,
         childAuditIds: childAuditIds,
       );
     }
@@ -2699,14 +3082,17 @@ class AgentController {
           error: 'Nested "batch" operations are not allowed (op #$i).',
         );
       }
-      if (opCmd == 'approve_proposal') {
+      if (opCmd == 'approve_proposal' ||
+          opCmd == 'reject_proposal' ||
+          opCmd == 'ignore_proposal' ||
+          opCmd == 'revert_audit_entry') {
         return (
           ops: null,
           error:
-              'Command "approve_proposal" is not allowed inside a batch (op #$i).',
+              'Governance command "$opCmd" is not allowed inside a batch (op #$i).',
         );
       }
-      if (!AgentDeepLinkParser.allowedCommands.contains(opCmd)) {
+      if (!allowedCommands.contains(opCmd)) {
         return (
           ops: null,
           error: 'Unknown or disallowed command "$opCmd" in batch op #$i.',
@@ -2753,6 +3139,49 @@ class AgentController {
             ? _store.routines.firstWhereOrNull((r) => r.id == id)
             : null;
         raw = 'Switch routine → ${routine?.name ?? id ?? 'unknown'}';
+      case 'create_routine':
+        final name = args['name']?.toString().trim();
+        final dayCount = args['days'] is List ? (args['days'] as List).length : 0;
+        raw =
+            'Create routine "${name != null && name.isNotEmpty ? name : 'Custom'}" ($dayCount ${dayCount == 1 ? 'day' : 'days'})';
+      case 'delete_routine':
+        final id = args['routineId'];
+        final routine = id is String
+            ? _store.routines.firstWhereOrNull((r) => r.id == id)
+            : null;
+        raw = 'Delete routine "${routine?.name ?? id ?? 'unknown'}"';
+      case 'rename_routine':
+        final id = args['routineId'];
+        final routine = id is String
+            ? _store.routines.firstWhereOrNull((r) => r.id == id)
+            : null;
+        raw =
+            'Rename routine "${routine?.name ?? id ?? 'unknown'}" → "${args['name'] ?? '?'}"';
+      case 'add_routine_day':
+        raw = 'Add day "${args['name'] ?? 'New Day'}" to routine';
+      case 'remove_routine_day':
+        final dayId = args['dayId']?.toString() ?? 'unknown';
+        raw = 'Remove day "$dayId" from routine';
+      case 'reorder_routine_days':
+        raw = 'Reorder training days in routine';
+      case 'reorder_routine_exercises':
+        raw = 'Reorder exercises in day "${args['dayId'] ?? 'unknown'}"';
+      case 'log_body_measurement':
+        final parts = <String>['${args['weightKg'] ?? '?'} kg'];
+        if (args['bodyFatPercent'] != null) {
+          parts.add('${args['bodyFatPercent']}% BF');
+        }
+        if (args['skeletalMuscleMassKg'] != null) {
+          parts.add('${args['skeletalMuscleMassKg']} kg SMM');
+        }
+        raw = 'Log body measurement (${parts.join(', ')})';
+      case 'delete_body_measurement':
+        raw = 'Delete body measurement "${args['measurementId'] ?? 'unknown'}"';
+      case 'add_custom_exercise':
+        raw =
+            'Add custom exercise "${args['name'] ?? 'Custom'}" (${args['primaryMuscle'] ?? '?'} · ${args['equipment'] ?? '?'})';
+      case 'delete_workout_session':
+        raw = 'Delete workout session "${args['sessionId'] ?? 'unknown'}"';
       case 'update_routine_exercise':
         final exId = args['exerciseId'];
         final ex = exId is String ? _store.exerciseById(exId) : null;
@@ -2903,8 +3332,8 @@ class AgentController {
     final validatedOps = validation.ops!;
 
     // Security gate: any batch containing direct state/audit mutations MUST be
-    // confirmed by the user in Coach AI Inbox before applying so a deep link
-    // can never accidentally overwrite routines or settings.
+    // confirmed by the user in Coach AI Inbox before applying so an external
+    // agent payload can never accidentally overwrite routines or settings.
     final needsConfirmation =
         validatedOps.any((op) => _requiresBatchConfirmation(op.command));
     if (needsConfirmation) {
@@ -3021,6 +3450,9 @@ class AgentController {
     final results = <Map<String, dynamic>>[];
     final childAuditIds = <String>[];
     final addedBodyMetricIds = <String>[];
+    final deletedBodyMetrics = <Map<String, dynamic>>[];
+    final addedCustomExerciseIds = <String>[];
+    final deletedSessions = <Map<String, dynamic>>[];
 
     for (var i = 0; i < validatedOps.length; i++) {
       final op = validatedOps[i];
@@ -3035,6 +3467,26 @@ class AgentController {
           final loggedEntry = res.data?['entry'];
           if (loggedEntry is Map && loggedEntry['id'] is String) {
             addedBodyMetricIds.add(loggedEntry['id'] as String);
+          }
+        } else if (op.command == 'log_body_measurement') {
+          final loggedEntry = res.data?['entry'];
+          if (loggedEntry is Map && loggedEntry['id'] is String) {
+            addedBodyMetricIds.add(loggedEntry['id'] as String);
+          }
+        } else if (op.command == 'delete_body_measurement') {
+          final deletedEntry = res.data?['deletedEntry'];
+          if (deletedEntry is Map<String, dynamic>) {
+            deletedBodyMetrics.add(deletedEntry);
+          }
+        } else if (op.command == 'add_custom_exercise') {
+          final ex = res.data?['exercise'];
+          if (ex is Map && ex['id'] is String) {
+            addedCustomExerciseIds.add(ex['id'] as String);
+          }
+        } else if (op.command == 'delete_workout_session') {
+          final deletedSession = res.data?['deletedSession'];
+          if (deletedSession is Map<String, dynamic>) {
+            deletedSessions.add(deletedSession);
           }
         }
       } else {
@@ -3057,6 +3509,11 @@ class AgentController {
           'domainState': preBatchDomainState,
           if (addedBodyMetricIds.isNotEmpty)
             'addedBodyMetricIds': addedBodyMetricIds,
+          if (deletedBodyMetrics.isNotEmpty)
+            'deletedBodyMetrics': deletedBodyMetrics,
+          if (addedCustomExerciseIds.isNotEmpty)
+            'addedCustomExerciseIds': addedCustomExerciseIds,
+          if (deletedSessions.isNotEmpty) 'deletedSessions': deletedSessions,
           if (childAuditIds.isNotEmpty) 'childAuditIds': childAuditIds,
         },
       );
@@ -3077,6 +3534,1420 @@ class AgentController {
         'failed': failed,
         'results': results,
         'auditEntry': finalEntry.toJson(),
+      },
+    );
+  }
+
+  // ==================== FULL SNAPSHOT, HISTORY & ACTIVE WORKOUT ====================
+
+  AgentCommandResult _handleGetFullSnapshot(Map<String, dynamic> args) {
+    final histLimRes = _optInt(args, 'historyLimit');
+    final metLimRes = _optInt(args, 'metricsLimit');
+    final err = histLimRes.error ?? metLimRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'get_full_snapshot',
+        error: err,
+      );
+    }
+    final historyLimit = histLimRes.value ?? 30;
+    if (historyLimit < 1 || historyLimit > 100) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'get_full_snapshot',
+        error: 'Parameter "historyLimit" must be between 1 and 100.',
+      );
+    }
+    final metricsLimit = metLimRes.value ?? 30;
+    if (metricsLimit < 1 || metricsLimit > 100) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'get_full_snapshot',
+        error: 'Parameter "metricsLimit" must be between 1 and 100.',
+      );
+    }
+
+    final sortedSessions = [..._store.sessions]
+      ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
+    final recentWorkouts =
+        sortedSessions.take(historyLimit).map((s) => s.toJson()).toList();
+    final recentMetrics =
+        _store.bodyMetrics.reversed.take(metricsLimit).map((m) => m.toJson()).toList();
+    final pendingProposals = _store.agentAuditLog
+        .where((e) => e.status == AgentAuditStatus.proposed)
+        .map((e) => e.toJson())
+        .toList();
+
+    final active = _store.activeSession;
+    Map<String, dynamic>? activeWorkoutSummary;
+    if (active != null) {
+      var completedWorking = 0;
+      var totalWorking = 0;
+      for (final ex in active.exercises) {
+        for (final st in ex.sets) {
+          if (!st.isWarmup) {
+            totalWorking++;
+            if (st.completed) completedWorking++;
+          }
+        }
+      }
+      activeWorkoutSummary = {
+        'id': active.id,
+        'routineId': active.routineId,
+        'trainingDayId': active.trainingDayId,
+        'dayName': active.dayName,
+        'startedAt': active.startedAt.toIso8601String(),
+        'exerciseCount': active.exercises.length,
+        'completedWorkingSets': completedWorking,
+        'totalWorkingSets': totalWorking,
+      };
+    }
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'get_full_snapshot',
+      data: {
+        'activeRoutineId': _store.activeRoutineId,
+        'activeRoutine': _store.activeRoutine.toJson(),
+        'routines': _store.routines.map((r) => r.toJson()).toList(),
+        'recentWorkouts': recentWorkouts,
+        'totalWorkoutCount': _store.sessions.length,
+        'bodyMetrics': {
+          'trend': _store.bodyMetricTrend.toJson(),
+          'entries': recentMetrics,
+          'totalCount': _store.bodyMetrics.length,
+        },
+        'profile': _store.userProfile.toJson(),
+        'physiqueTargets': _store.physiqueTargets.toJson(),
+        'settings': {
+          'aggressiveness': _store.aggressiveness.name,
+          'weightUnit': _store.weightUnit.name,
+          'themeMode': _store.themeMode.name,
+          'aiRecommendationsEnabled': _store.aiRecommendationsEnabled,
+          'trainingPhase': _store.trainingPhase,
+        },
+        'activeWorkout': activeWorkoutSummary,
+        'pendingProposals': pendingProposals,
+        'activeOverrides':
+            _store.agentOverrides.map((k, v) => MapEntry(k, v.toJson())),
+        'customExerciseCount': _store.customExercises.length,
+      },
+    );
+  }
+
+  AgentCommandResult _handleGetAllHistory(Map<String, dynamic> args) {
+    final limRes = _optInt(args, 'limit');
+    final exRes = _optString(args, 'exerciseId');
+    final sinceRes = _optString(args, 'sinceDate');
+    final err = limRes.error ?? exRes.error ?? sinceRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'get_all_history',
+        error: err,
+      );
+    }
+
+    final limit = limRes.value ?? 30;
+    if (limit < 1 || limit > 100) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'get_all_history',
+        error: 'Parameter "limit" must be between 1 and 100.',
+      );
+    }
+    final filterExId =
+        exRes.value != null && exRes.value!.isNotEmpty ? exRes.value! : null;
+    if (filterExId != null && !AgentSafety.isValidId(filterExId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'get_all_history',
+        error: 'Invalid exerciseId "$filterExId".',
+      );
+    }
+
+    DateTime? since;
+    if (sinceRes.value != null && sinceRes.value!.trim().isNotEmpty) {
+      since = DateTime.tryParse(sinceRes.value!.trim());
+      if (since == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'get_all_history',
+          error:
+              'Invalid sinceDate "${sinceRes.value}". Expected ISO-8601 date string.',
+        );
+      }
+    }
+
+    final sorted = [..._store.sessions]
+      ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
+    final filtered = <Map<String, dynamic>>[];
+    for (final s in sorted) {
+      if (since != null && s.startedAt.isBefore(since)) continue;
+      if (filterExId != null) {
+        final matchingLogs =
+            s.exercises.where((e) => e.exerciseId == filterExId).toList();
+        if (matchingLogs.isEmpty) continue;
+        filtered.add({
+          'id': s.id,
+          'routineId': s.routineId,
+          'trainingDayId': s.trainingDayId,
+          'dayName': s.dayName,
+          'startedAt': s.startedAt.toIso8601String(),
+          if (s.completedAt != null)
+            'completedAt': s.completedAt!.toIso8601String(),
+          'exercises': matchingLogs.map((e) => e.toJson()).toList(),
+        });
+      } else {
+        filtered.add(s.toJson());
+      }
+      if (filtered.length >= limit) break;
+    }
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'get_all_history',
+      data: {
+        'count': filtered.length,
+        'totalSessions': _store.sessions.length,
+        'sessions': filtered,
+      },
+    );
+  }
+
+  AgentCommandResult _handleGetActiveWorkout() {
+    final active = _store.activeSession;
+    if (active == null) {
+      return const AgentCommandResult(
+        ok: true,
+        command: 'get_active_workout',
+        data: {'activeWorkout': null},
+      );
+    }
+    var completedWorking = 0;
+    var totalWorking = 0;
+    var completedWarmups = 0;
+    var totalWarmups = 0;
+    for (final ex in active.exercises) {
+      for (final st in ex.sets) {
+        if (st.isWarmup) {
+          totalWarmups++;
+          if (st.completed) completedWarmups++;
+        } else {
+          totalWorking++;
+          if (st.completed) completedWorking++;
+        }
+      }
+    }
+    return AgentCommandResult(
+      ok: true,
+      command: 'get_active_workout',
+      data: {
+        'activeWorkout': {
+          ...active.toJson(),
+          'completedWorkingSets': completedWorking,
+          'totalWorkingSets': totalWorking,
+          'completedWarmupSets': completedWarmups,
+          'totalWarmupSets': totalWarmups,
+        },
+      },
+    );
+  }
+
+  // ==================== NEW WRITE COMMANDS (AUDITED & REVERTIBLE) ====================
+
+  ({List<TrainingDayExercise>? exercises, String? error})
+      _parseDayExercisesList(
+    dynamic rawExercises, {
+    required bool allowEmpty,
+  }) {
+    if (rawExercises == null) {
+      if (allowEmpty) return (exercises: const [], error: null);
+      return (
+        exercises: null,
+        error: 'Each day must include a non-empty "exercises" list.',
+      );
+    }
+    if (rawExercises is! List) {
+      return (exercises: null, error: 'Parameter "exercises" must be a list.');
+    }
+    if (!allowEmpty && rawExercises.isEmpty) {
+      return (
+        exercises: null,
+        error: 'Each day must contain at least 1 exercise.',
+      );
+    }
+    if (rawExercises.length > 30) {
+      return (
+        exercises: null,
+        error: 'A training day cannot exceed 30 exercises.',
+      );
+    }
+
+    final parsed = <TrainingDayExercise>[];
+    final seenIds = <String>{};
+    for (var i = 0; i < rawExercises.length; i++) {
+      final rawItem = rawExercises[i];
+      if (rawItem is! Map) {
+        return (
+          exercises: null,
+          error: 'Exercise #$i must be an object with "exerciseId".',
+        );
+      }
+      final item = Map<String, dynamic>.from(rawItem);
+      final exIdRes = _optString(item, 'exerciseId');
+      final setsRes = _optInt(item, 'targetSets');
+      final repsRes = _optInt(item, 'targetReps');
+      final restRes = _optInt(item, 'restSeconds');
+      final err =
+          exIdRes.error ?? setsRes.error ?? repsRes.error ?? restRes.error;
+      if (err != null) return (exercises: null, error: err);
+
+      final exId = exIdRes.value;
+      if (!AgentSafety.isValidId(exId) || _store.exerciseById(exId!) == null) {
+        return (
+          exercises: null,
+          error: 'Unknown or invalid exerciseId "$exId" at index $i.',
+        );
+      }
+      if (!seenIds.add(exId)) {
+        return (
+          exercises: null,
+          error: 'Duplicate exerciseId "$exId" in training day.',
+        );
+      }
+      final sets = setsRes.value ?? 3;
+      final reps = repsRes.value ?? 10;
+      final rest = restRes.value ?? 90;
+      if (sets < 1 || sets > 10) {
+        return (
+          exercises: null,
+          error: 'Parameter "targetSets" must be between 1 and 10.',
+        );
+      }
+      if (reps < 1 || reps > 50) {
+        return (
+          exercises: null,
+          error: 'Parameter "targetReps" must be between 1 and 50.',
+        );
+      }
+      if (rest < 15 || rest > 300) {
+        return (
+          exercises: null,
+          error: 'Parameter "restSeconds" must be between 15 and 300.',
+        );
+      }
+      parsed.add(
+        TrainingDayExercise(
+          exerciseId: exId,
+          targetSets: sets,
+          targetReps: reps,
+          restSeconds: rest,
+        ),
+      );
+    }
+    return (exercises: parsed, error: null);
+  }
+
+  Future<AgentCommandResult> _handleCreateRoutine(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final nameRes = _optString(args, 'name');
+    final descRes = _optString(args, 'description');
+    final envRes = _optString(args, 'environment');
+    final err = nameRes.error ?? descRes.error ?? envRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'create_routine',
+        error: err,
+      );
+    }
+    final cleanName = AgentSafety.sanitizeText(nameRes.value, maxLength: 80);
+    if (cleanName.isEmpty) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'create_routine',
+        error: 'Parameter "name" is required and must not be empty.',
+      );
+    }
+    final cleanDesc =
+        AgentSafety.sanitizeText(descRes.value, fallback: '', maxLength: 256);
+
+    RoutineEnvironment environment = RoutineEnvironment.custom;
+    if (envRes.value != null && envRes.value!.isNotEmpty) {
+      final env = RoutineEnvironment.values
+          .firstWhereOrNull((e) => e.name == envRes.value!.toLowerCase());
+      if (env == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'create_routine',
+          error:
+              'Invalid environment "${envRes.value}". Expected one of: gym, home, hotel, custom.',
+        );
+      }
+      environment = env;
+    }
+
+    final rawDays = args['days'];
+    if (rawDays is! List || rawDays.isEmpty) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'create_routine',
+        error: 'Parameter "days" must be a non-empty list of training days.',
+      );
+    }
+    if (rawDays.length > 14) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'create_routine',
+        error: 'A routine cannot exceed 14 training days.',
+      );
+    }
+
+    final days = <TrainingDayTemplate>[];
+    for (var i = 0; i < rawDays.length; i++) {
+      final rawDay = rawDays[i];
+      if (rawDay is! Map) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'create_routine',
+          error: 'Day #$i must be an object with "name" and "exercises".',
+        );
+      }
+      final dayMap = Map<String, dynamic>.from(rawDay);
+      final dayNameRes = _optString(dayMap, 'name');
+      final focusRes = _optString(dayMap, 'focus');
+      if (dayNameRes.error != null || focusRes.error != null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'create_routine',
+          error: dayNameRes.error ?? focusRes.error,
+        );
+      }
+      final dayName =
+          AgentSafety.sanitizeText(dayNameRes.value, maxLength: 80);
+      if (dayName.isEmpty) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'create_routine',
+          error: 'Day #$i requires a non-empty "name".',
+        );
+      }
+      final focus = AgentSafety.sanitizeText(
+        focusRes.value,
+        fallback: dayName,
+        maxLength: 120,
+      );
+      final exResult = _parseDayExercisesList(
+        dayMap['exercises'],
+        allowEmpty: false,
+      );
+      if (exResult.error != null || exResult.exercises == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'create_routine',
+          error: 'Day #$i: ${exResult.error}',
+        );
+      }
+      days.add(
+        TrainingDayTemplate(
+          id: 'day_${_uuid.v4().substring(0, 8)}',
+          name: dayName,
+          focus: focus,
+          exercises: exResult.exercises!,
+        ),
+      );
+    }
+
+    final routine = await _store.addCustomRoutine(
+      name: cleanName,
+      description: cleanDesc,
+      environment: environment,
+      days: days,
+    );
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'create_routine',
+      summary: 'Created routine "${routine.name}" (${days.length} days)',
+      payload: {
+        'routineId': routine.id,
+        'name': routine.name,
+        'dayCount': days.length,
+      },
+      previousState: {
+        'routineId': routine.id,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'create_routine',
+      auditId: auditId,
+      data: {
+        'routine': routine.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleDeleteRoutine(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final idRes = _optString(args, 'routineId');
+    if (idRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_routine',
+        error: idRes.error,
+      );
+    }
+    final routineId = idRes.value;
+    if (!AgentSafety.isValidId(routineId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_routine',
+        error: 'Invalid routineId "$routineId".',
+      );
+    }
+    final idx = _store.routines.indexWhere((r) => r.id == routineId);
+    if (idx < 0) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_routine',
+        error: 'Routine "$routineId" not found.',
+      );
+    }
+    if (_store.routines.length <= 1) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'delete_routine',
+        error: 'Cannot delete the last remaining routine.',
+      );
+    }
+
+    final target = _store.routines[idx];
+    final prevActiveId = _store.activeRoutineId;
+    final deleted = await _store.deleteRoutine(target.id);
+    if (!deleted) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'delete_routine',
+        error: 'Failed to delete routine.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'delete_routine',
+      summary: 'Deleted routine "${target.name}"',
+      payload: {
+        'routineId': target.id,
+        'name': target.name,
+      },
+      previousState: {
+        'routine': target.toJson(),
+        'index': idx,
+        if (prevActiveId == target.id) 'previousActiveRoutineId': prevActiveId,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'delete_routine',
+      auditId: auditId,
+      data: {
+        'deletedRoutineId': target.id,
+        'activeRoutineId': _store.activeRoutineId,
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleRenameRoutine(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final idRes = _optString(args, 'routineId');
+    final nameRes = _optString(args, 'name');
+    final descRes = _optString(args, 'description');
+    final err = idRes.error ?? nameRes.error ?? descRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'rename_routine',
+        error: err,
+      );
+    }
+    final routineId = idRes.value;
+    if (!AgentSafety.isValidId(routineId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'rename_routine',
+        error: 'Invalid routineId "$routineId".',
+      );
+    }
+    final cleanName = AgentSafety.sanitizeText(nameRes.value, maxLength: 80);
+    if (cleanName.isEmpty) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'rename_routine',
+        error: 'Parameter "name" is required and must not be empty.',
+      );
+    }
+    final routine = _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (routine == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'rename_routine',
+        error: 'Routine "$routineId" not found.',
+      );
+    }
+    final nextDesc = descRes.value != null
+        ? AgentSafety.sanitizeText(descRes.value, fallback: '', maxLength: 256)
+        : routine.description;
+
+    final prevName = routine.name;
+    final prevDesc = routine.description;
+    final updated = routine.copyWith(name: cleanName, description: nextDesc);
+    final ok = await _store.updateRoutine(updated);
+    if (!ok) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'rename_routine',
+        error: 'Failed to rename routine.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'rename_routine',
+      summary: 'Renamed routine "$prevName" → "$cleanName"',
+      payload: {
+        'routineId': routine.id,
+        'name': cleanName,
+        'description': nextDesc,
+      },
+      previousState: {
+        'routineId': routine.id,
+        'name': prevName,
+        'description': prevDesc,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'rename_routine',
+      auditId: auditId,
+      data: {
+        'routine': updated.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleAddRoutineDay(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final routineIdRes = _optString(args, 'routineId');
+    final nameRes = _optString(args, 'name');
+    final focusRes = _optString(args, 'focus');
+    final err = routineIdRes.error ?? nameRes.error ?? focusRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_day',
+        error: err,
+      );
+    }
+    final routineId =
+        (routineIdRes.value != null && routineIdRes.value!.isNotEmpty)
+            ? routineIdRes.value!
+            : _store.activeRoutineId;
+    if (!AgentSafety.isValidId(routineId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_day',
+        error: 'Invalid routineId "$routineId".',
+      );
+    }
+    final cleanName = AgentSafety.sanitizeText(nameRes.value, maxLength: 80);
+    if (cleanName.isEmpty) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'add_routine_day',
+        error: 'Parameter "name" is required and must not be empty.',
+      );
+    }
+    final routine = _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (routine == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_day',
+        error: 'Routine "$routineId" not found.',
+      );
+    }
+    if (routine.days.length >= 14) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'add_routine_day',
+        error: 'Routine already has the maximum of 14 training days.',
+      );
+    }
+
+    final exResult = _parseDayExercisesList(
+      args['exercises'],
+      allowEmpty: true,
+    );
+    if (exResult.error != null || exResult.exercises == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_day',
+        error: exResult.error,
+      );
+    }
+
+    final newDay = TrainingDayTemplate(
+      id: 'day_${_uuid.v4().substring(0, 8)}',
+      name: cleanName,
+      focus: AgentSafety.sanitizeText(
+        focusRes.value,
+        fallback: cleanName,
+        maxLength: 120,
+      ),
+      exercises: exResult.exercises!,
+    );
+    final ok = await _store.addTrainingDayToRoutine(routine.id, newDay);
+    if (!ok) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'add_routine_day',
+        error: 'Failed to add training day to routine.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'add_routine_day',
+      summary: 'Added day "${newDay.name}" to ${routine.name}',
+      payload: {
+        'routineId': routine.id,
+        'dayId': newDay.id,
+        'name': newDay.name,
+        'exerciseCount': newDay.exercises.length,
+      },
+      previousState: {
+        'routineId': routine.id,
+        'dayId': newDay.id,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'add_routine_day',
+      auditId: auditId,
+      data: {
+        'routineId': routine.id,
+        'day': newDay.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleRemoveRoutineDay(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final routineIdRes = _optString(args, 'routineId');
+    final dayIdRes = _optString(args, 'dayId');
+    final err = routineIdRes.error ?? dayIdRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_day',
+        error: err,
+      );
+    }
+    final routineId =
+        (routineIdRes.value != null && routineIdRes.value!.isNotEmpty)
+            ? routineIdRes.value!
+            : _store.activeRoutineId;
+    final dayId = dayIdRes.value;
+    if (!AgentSafety.isValidId(routineId) || !AgentSafety.isValidId(dayId)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_day',
+        error: 'routineId and dayId must be valid IDs.',
+      );
+    }
+    final routine = _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (routine == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_day',
+        error: 'Routine "$routineId" not found.',
+      );
+    }
+    final dayIdx = routine.days.indexWhere((d) => d.id == dayId);
+    if (dayIdx < 0) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_day',
+        error: 'Training day "$dayId" not found in routine "${routine.id}".',
+      );
+    }
+    if (routine.days.length <= 1) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_day',
+        error:
+            'Cannot remove the last training day from routine "${routine.id}" (must keep ≥1 day).',
+      );
+    }
+
+    final targetDay = routine.days[dayIdx];
+    final ok =
+        await _store.removeTrainingDayFromRoutine(routine.id, targetDay.id);
+    if (!ok) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'remove_routine_day',
+        error: 'Failed to remove training day.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'remove_routine_day',
+      summary: 'Removed day "${targetDay.name}" from ${routine.name}',
+      payload: {
+        'routineId': routine.id,
+        'dayId': targetDay.id,
+      },
+      previousState: {
+        'routineId': routine.id,
+        'day': targetDay.toJson(),
+        'index': dayIdx,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'remove_routine_day',
+      auditId: auditId,
+      data: {
+        'routineId': routine.id,
+        'removedDayId': targetDay.id,
+        'remainingDays': routine.days.length - 1,
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleReorderRoutineDays(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final routineIdRes = _optString(args, 'routineId');
+    if (routineIdRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_days',
+        error: routineIdRes.error,
+      );
+    }
+    final routineId =
+        (routineIdRes.value != null && routineIdRes.value!.isNotEmpty)
+            ? routineIdRes.value!
+            : _store.activeRoutineId;
+    if (!AgentSafety.isValidId(routineId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_days',
+        error: 'Invalid routineId "$routineId".',
+      );
+    }
+    final rawDayIds = args['dayIds'];
+    if (rawDayIds is! List || rawDayIds.isEmpty) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_days',
+        error: 'Parameter "dayIds" must be a non-empty list of day IDs.',
+      );
+    }
+    final dayIds = <String>[];
+    for (final item in rawDayIds) {
+      if (item is! String || !AgentSafety.isValidId(item)) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'reorder_routine_days',
+          error: 'All items in "dayIds" must be valid ID strings.',
+        );
+      }
+      dayIds.add(item);
+    }
+
+    final routine = _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (routine == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_days',
+        error: 'Routine "$routineId" not found.',
+      );
+    }
+    final prevDayIds = routine.days.map((d) => d.id).toList();
+    if (dayIds.length != prevDayIds.length ||
+        dayIds.toSet().length != prevDayIds.length ||
+        !prevDayIds.toSet().containsAll(dayIds)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_days',
+        error:
+            'Parameter "dayIds" must be an exact permutation of the routine\'s existing day IDs.',
+      );
+    }
+
+    final ok = await _store.reorderTrainingDaysByIds(routine.id, dayIds);
+    if (!ok) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_days',
+        error: 'Failed to reorder routine days.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'reorder_routine_days',
+      summary: 'Reordered days in ${routine.name}',
+      payload: {
+        'routineId': routine.id,
+        'dayIds': dayIds,
+      },
+      previousState: {
+        'routineId': routine.id,
+        'dayIds': prevDayIds,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'reorder_routine_days',
+      auditId: auditId,
+      data: {
+        'routineId': routine.id,
+        'dayIds': dayIds,
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleReorderRoutineExercises(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final routineIdRes = _optString(args, 'routineId');
+    final dayIdRes = _optString(args, 'dayId');
+    final err = routineIdRes.error ?? dayIdRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_exercises',
+        error: err,
+      );
+    }
+    final routineId =
+        (routineIdRes.value != null && routineIdRes.value!.isNotEmpty)
+            ? routineIdRes.value!
+            : _store.activeRoutineId;
+    final dayId = dayIdRes.value;
+    if (!AgentSafety.isValidId(routineId) || !AgentSafety.isValidId(dayId)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_exercises',
+        error: 'routineId and dayId must be valid IDs.',
+      );
+    }
+
+    final rawExIds = args['exerciseIds'];
+    if (rawExIds is! List || rawExIds.isEmpty) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_exercises',
+        error:
+            'Parameter "exerciseIds" must be a non-empty list of exercise IDs.',
+      );
+    }
+    final exIds = <String>[];
+    for (final item in rawExIds) {
+      if (item is! String || !AgentSafety.isValidId(item)) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'reorder_routine_exercises',
+          error: 'All items in "exerciseIds" must be valid ID strings.',
+        );
+      }
+      exIds.add(item);
+    }
+
+    final routine = _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (routine == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_exercises',
+        error: 'Routine "$routineId" not found.',
+      );
+    }
+    final day = routine.days.firstWhereOrNull((d) => d.id == dayId);
+    if (day == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_exercises',
+        error: 'Training day "$dayId" not found in routine "${routine.id}".',
+      );
+    }
+    final prevExIds = day.exercises.map((e) => e.exerciseId).toList();
+    if (exIds.length != prevExIds.length ||
+        exIds.toSet().length != prevExIds.length ||
+        !prevExIds.toSet().containsAll(exIds)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_exercises',
+        error:
+            'Parameter "exerciseIds" must be an exact permutation of the day\'s existing exercise IDs.',
+      );
+    }
+
+    final byId = {for (final e in day.exercises) e.exerciseId: e};
+    final reordered = [for (final id in exIds) byId[id]!];
+    final previousDaySnapshot = day.toJson();
+    final updatedDay = day.copyWith(exercises: reordered);
+
+    final ok = await _store.updateTrainingDayInRoutine(routine.id, updatedDay);
+    if (!ok) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'reorder_routine_exercises',
+        error: 'Failed to reorder exercises in routine day.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'reorder_routine_exercises',
+      summary: 'Reordered exercises in ${routine.name} (${day.name})',
+      payload: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'exerciseIds': exIds,
+      },
+      previousState: {
+        'routineId': routine.id,
+        'day': previousDaySnapshot,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'reorder_routine_exercises',
+      auditId: auditId,
+      data: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'exerciseIds': exIds,
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleLogBodyMeasurement(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final weightRes = _optDouble(args, 'weightKg');
+    final bfRes = _optDouble(args, 'bodyFatPercent');
+    final smmRes = _optDouble(args, 'skeletalMuscleMassKg');
+    final dateRes = _optString(args, 'date');
+    final notesRes = _optString(args, 'notes');
+    final err = weightRes.error ??
+        bfRes.error ??
+        smmRes.error ??
+        dateRes.error ??
+        notesRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'log_body_measurement',
+        error: err,
+      );
+    }
+    final weightKg = weightRes.value;
+    if (weightKg == null || weightKg < 20.0 || weightKg > 350.0) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'log_body_measurement',
+        error: 'Parameter "weightKg" is required and must be between 20 and 350.',
+      );
+    }
+    final bf = bfRes.value;
+    if (bf != null && (bf < 2.0 || bf > 70.0)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'log_body_measurement',
+        error: 'Parameter "bodyFatPercent" must be between 2 and 70.',
+      );
+    }
+    final smm = smmRes.value;
+    if (smm != null && (smm < 5.0 || smm > 120.0)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'log_body_measurement',
+        error: 'Parameter "skeletalMuscleMassKg" must be between 5 and 120.',
+      );
+    }
+    if (smm != null && smm > weightKg * 0.75) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'log_body_measurement',
+        error:
+            'Parameter "skeletalMuscleMassKg" ($smm kg) cannot exceed 75% of body weight ($weightKg kg).',
+      );
+    }
+
+    DateTime? recordedAt;
+    if (dateRes.value != null && dateRes.value!.trim().isNotEmpty) {
+      recordedAt = DateTime.tryParse(dateRes.value!.trim());
+      if (recordedAt == null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'log_body_measurement',
+          error:
+              'Invalid date "${dateRes.value}". Expected ISO-8601 date string.',
+        );
+      }
+    }
+
+    final cleanNotes = notesRes.value != null
+        ? AgentSafety.sanitizeText(notesRes.value, maxLength: 256)
+        : null;
+
+    final metric = await _store.addBodyMetric(
+      weightKg: weightKg,
+      bodyFatPercent: bf,
+      skeletalMuscleMassKg: smm,
+      recordedAt: recordedAt,
+      notes: cleanNotes != null && cleanNotes.isNotEmpty ? cleanNotes : null,
+    );
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'log_body_measurement',
+      summary: 'Logged body measurement: ${metric.weightKg} kg'
+          '${metric.bodyFatPercent != null ? ', ${metric.bodyFatPercent}% BF' : ''}'
+          '${metric.skeletalMuscleMassKg != null ? ', ${metric.skeletalMuscleMassKg} kg SMM' : ''}',
+      payload: metric.toJson(),
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'log_body_measurement',
+      auditId: auditId,
+      data: {
+        'entry': metric.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleDeleteBodyMeasurement(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final idRes = _optString(args, 'measurementId');
+    if (idRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_body_measurement',
+        error: idRes.error,
+      );
+    }
+    final measurementId = idRes.value;
+    if (!AgentSafety.isValidId(measurementId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_body_measurement',
+        error: 'Invalid measurementId "$measurementId".',
+      );
+    }
+    final existing =
+        _store.bodyMetrics.firstWhereOrNull((m) => m.id == measurementId);
+    if (existing == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_body_measurement',
+        error: 'Body measurement "$measurementId" not found.',
+      );
+    }
+
+    final deleted = await _store.deleteBodyMetric(existing.id);
+    if (!deleted) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'delete_body_measurement',
+        error: 'Failed to delete body measurement.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'delete_body_measurement',
+      summary: 'Deleted body measurement (${existing.weightKg} kg)',
+      payload: {'measurementId': existing.id},
+      previousState: {'entry': existing.toJson()},
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'delete_body_measurement',
+      auditId: auditId,
+      data: {
+        'deletedMeasurementId': existing.id,
+        'deletedEntry': existing.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleAddCustomExercise(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final nameRes = _optString(args, 'name');
+    final muscleRes = _optString(args, 'primaryMuscle');
+    final equipRes = _optString(args, 'equipment');
+    final notesRes = _optString(args, 'notes');
+    final err =
+        nameRes.error ?? muscleRes.error ?? equipRes.error ?? notesRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_custom_exercise',
+        error: err,
+      );
+    }
+
+    final cleanName = AgentSafety.sanitizeText(nameRes.value, maxLength: 80);
+    if (cleanName.isEmpty) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'add_custom_exercise',
+        error: 'Parameter "name" is required and must not be empty.',
+      );
+    }
+    final primaryMuscle = MuscleGroup.values
+        .firstWhereOrNull((m) => m.name == muscleRes.value);
+    if (primaryMuscle == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_custom_exercise',
+        error:
+            'Invalid primaryMuscle "${muscleRes.value}". Expected one of: ${MuscleGroup.values.map((m) => m.name).join(', ')}.',
+      );
+    }
+    final equipment = EquipmentType.values
+        .firstWhereOrNull((e) => e.name == equipRes.value);
+    if (equipment == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_custom_exercise',
+        error:
+            'Invalid equipment "${equipRes.value}". Expected one of: ${EquipmentType.values.map((e) => e.name).join(', ')}.',
+      );
+    }
+
+    final secondaryMuscles = <MuscleGroup>[];
+    final rawSec = args['secondaryMuscles'];
+    if (rawSec != null) {
+      if (rawSec is! List) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'add_custom_exercise',
+          error: 'Parameter "secondaryMuscles" must be a list of MuscleGroup names.',
+        );
+      }
+      for (final item in rawSec) {
+        if (item is! String) {
+          return const AgentCommandResult(
+            ok: false,
+            command: 'add_custom_exercise',
+            error: 'All items in "secondaryMuscles" must be strings.',
+          );
+        }
+        final mg = MuscleGroup.values.firstWhereOrNull((m) => m.name == item);
+        if (mg == null) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'add_custom_exercise',
+            error: 'Invalid secondary muscle "$item".',
+          );
+        }
+        if (mg != primaryMuscle && !secondaryMuscles.contains(mg)) {
+          secondaryMuscles.add(mg);
+        }
+      }
+    }
+
+    final cleanNotes = notesRes.value != null
+        ? AgentSafety.sanitizeText(notesRes.value, maxLength: 256)
+        : '';
+
+    final exercise = await _store.addCustomExercise(
+      name: cleanName,
+      primaryMuscle: primaryMuscle,
+      secondaryMuscles: secondaryMuscles,
+      equipment: equipment,
+      instructions: cleanNotes.isNotEmpty ? [cleanNotes] : const [],
+    );
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'add_custom_exercise',
+      summary:
+          'Added custom exercise "${exercise.name}" (${primaryMuscle.name} · ${equipment.name})',
+      payload: {
+        'exerciseId': exercise.id,
+        'name': exercise.name,
+        'primaryMuscle': primaryMuscle.name,
+        'equipment': equipment.name,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'add_custom_exercise',
+      auditId: auditId,
+      data: {
+        'exercise': exercise.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleDeleteWorkoutSession(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final idRes = _optString(args, 'sessionId');
+    if (idRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_workout_session',
+        error: idRes.error,
+      );
+    }
+    final sessionId = idRes.value;
+    if (!AgentSafety.isValidId(sessionId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_workout_session',
+        error: 'Invalid sessionId "$sessionId".',
+      );
+    }
+    final existing =
+        _store.sessions.firstWhereOrNull((s) => s.id == sessionId);
+    if (existing == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_workout_session',
+        error: 'Workout session "$sessionId" not found.',
+      );
+    }
+
+    final deleted = await _store.deleteWorkoutSession(existing.id);
+    if (!deleted) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'delete_workout_session',
+        error: 'Failed to delete workout session.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'delete_workout_session',
+      summary: 'Deleted workout session "${existing.dayName}" (${existing.id})',
+      payload: {'sessionId': existing.id},
+      previousState: {'session': existing.toJson()},
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'delete_workout_session',
+      auditId: auditId,
+      data: {
+        'deletedSessionId': existing.id,
+        'deletedSession': existing.toJson(),
+        'auditEntry': entry.toJson(),
       },
     );
   }

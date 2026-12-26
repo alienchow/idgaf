@@ -499,90 +499,65 @@ class _TrainScreenState extends State<TrainScreen> {
     final topActivities = activities.take(4).toList();
 
     return SafeArea(
+      top: false,
       bottom: false,
       child: Column(
         children: [
-          // Top IDGAF Brand Bar + Active Routine Switcher Pill
+          // Compact Context Bar: Training Phase dropdown + Active Routine Switcher Pill
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
             child: Row(
               children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: IronIQPalette.of(context).borderHairline,
-                      width: 1.0,
-                    ),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Image.asset(
-                    'assets/images/idgaf_icon.png',
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => ColoredBox(
-                      color: IronIQPalette.of(context).iconContainer,
-                      child: Icon(
-                        Icons.fitness_center_rounded,
-                        size: 18,
-                        color: IronIQPalette.of(context).inkPrimary,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'IDGAF',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.4,
-                          color: IronIQPalette.of(context).inkPrimary,
-                          height: 1.1,
-                        ),
-                      ),
-                      InkWell(
-                        borderRadius: BorderRadius.circular(6),
-                        onTap: () => _showTrainingPhaseDialog(context, store),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: IronIQPalette.of(context).accentSignal,
-                              ),
-                            ),
-                            const SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                store.trainingPhase,
-                                key: const Key('training-phase-badge'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w500,
-                                  color: IronIQPalette.of(context).inkSecondary,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () => _showTrainingPhaseDialog(context, store),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 40),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 6,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: IronIQPalette.of(context).accentSignal,
                                 ),
                               ),
-                            ),
-                            Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 14,
-                              color: IronIQPalette.of(context).inkMuted,
-                            ),
-                          ],
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  store.trainingPhase,
+                                  key: const Key('training-phase-badge'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color:
+                                        IronIQPalette.of(context).inkPrimary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                size: 16,
+                                color: IronIQPalette.of(context).inkMuted,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -596,12 +571,13 @@ class _TrainScreenState extends State<TrainScreen> {
                       borderRadius: BorderRadius.circular(999),
                       onTap: () => _showRoutineSwitcher(context, store),
                       child: Container(
-                        constraints: const BoxConstraints(minHeight: 38),
+                        constraints: const BoxConstraints(minHeight: 40),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 11,
                           vertical: 7,
                         ),
-                        decoration: IronIQPalette.of(context).cardDecoration(radius: 999),
+                        decoration:
+                            IronIQPalette.of(context).cardDecoration(radius: 999),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -1142,6 +1118,7 @@ class _TrainScreenState extends State<TrainScreen> {
     final dayPlan = store.activeDayAdjustmentPlan;
 
     return SafeArea(
+      top: false,
       bottom: false,
       child: Stack(
         children: [

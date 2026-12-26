@@ -229,12 +229,13 @@ class _ExercisesScreenState extends State<ExercisesScreen> {
         _selectedMuscles.isNotEmpty || _selectedEquipments.isNotEmpty;
 
     return SafeArea(
+      top: false,
       bottom: false,
       child: Column(
         children: [
           // Storyboard A Header
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 8),
             child: Row(
               children: [
                 Expanded(

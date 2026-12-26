@@ -128,7 +128,7 @@ void main() {
       }
     });
 
-    test('GymStore.logMeasurementFromQr, deep-link dryRun=true, and revert_audit_entry work end-to-end',
+    test('GymStore.logMeasurementFromQr, dryRun=true, and revert_audit_entry work end-to-end',
         () async {
       final store = GymStore(storage: InMemoryStorage(), seedInitialData: false);
       await store.init();
@@ -136,11 +136,13 @@ void main() {
       const qr =
           'INBODY|MODEL:InBody 570|WT:79.1|SMM:37.4|PBF:15.2|VFL:5';
 
-      // Deep-link with dryRun=true boolean coercion
-      final dryDl = await store.agentController.handleDeepLink(
-        'idgaf://agent/import_qr_measurement?rawQr=${Uri.encodeQueryComponent(qr)}&dryRun=true',
+      // dryRun=true validates without logging
+      final dryRes = await store.agentController.executeCommand(
+        'import_qr_measurement',
+        {'rawQr': qr, 'dryRun': true},
+        actor: 'qr-agent',
       );
-      expect(dryDl.ok, isTrue);
+      expect(dryRes.ok, isTrue);
       expect(store.bodyMetrics, isEmpty);
 
       final live = await store.agentController.executeCommand(

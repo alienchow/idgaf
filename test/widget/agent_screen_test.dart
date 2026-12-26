@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ironiq_gym_app/app.dart';
 import 'package:ironiq_gym_app/models/models.dart';
@@ -213,10 +214,10 @@ void main() {
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Coach AI'));
+    await tester.tap(find.byKey(const Key('top-nav-settings-btn')));
     await tester.pumpAndSettle();
 
-    final openSheetBtn = find.text('Import FitNotes CSV');
+    final openSheetBtn = find.byKey(const Key('import-fitnotes-btn'));
     await tester.scrollUntilVisible(
       openSheetBtn,
       200,
@@ -285,10 +286,10 @@ void main() {
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Coach AI'));
+    await tester.tap(find.byKey(const Key('top-nav-settings-btn')));
     await tester.pumpAndSettle();
 
-    final openSheetBtn = find.text('Import FitNotes CSV');
+    final openSheetBtn = find.byKey(const Key('import-fitnotes-btn'));
     await tester.scrollUntilVisible(
       openSheetBtn,
       200,
@@ -346,7 +347,7 @@ void main() {
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Coach AI'));
+    await tester.tap(find.byKey(const Key('top-nav-settings-btn')));
     await tester.pumpAndSettle();
 
     final openJsonBtn = find.byKey(const Key('import-json-btn'));
@@ -414,10 +415,10 @@ void main() {
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Coach AI'));
+    await tester.tap(find.byKey(const Key('top-nav-settings-btn')));
     await tester.pumpAndSettle();
 
-    final openSheetBtn = find.text('Import FitNotes CSV');
+    final openSheetBtn = find.byKey(const Key('import-fitnotes-btn'));
     await tester.scrollUntilVisible(
       openSheetBtn,
       200,
@@ -460,7 +461,7 @@ void main() {
   });
 
   testWidgets(
-      'Preferences & Data renders AI Recommendations switch, AI Progression Pace, and 2x2 data buttons without overflow at 360x800',
+      'Settings renders AI Recommendations switch, AI Progression Pace, and Data & Imports buttons without overflow at 360x800',
       (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -472,7 +473,7 @@ void main() {
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Coach AI'));
+    await tester.tap(find.byKey(const Key('top-nav-settings-btn')));
     await tester.pumpAndSettle();
 
     final aiSwitch = find.byKey(const Key('global-ai-recommendations-switch'));
@@ -654,11 +655,12 @@ void main() {
   });
 
   testWidgets(
-      'Mutating bulk deep link queues Bulk Update Proposal in Coach Inbox with bullet preview, applies on Approve, and reverts in 1 tap at 360x800',
+      'Mutating bulk batch queues Bulk Update Proposal in Coach Inbox with bullet preview, applies on Approve, and reverts in 1 tap at 360x800',
       (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
 
     final store = await createSeededStore();
     final initialRoutineId = store.activeRoutineId;
@@ -670,7 +672,7 @@ void main() {
     await tester.tap(find.text('Coach AI').first);
     await tester.pumpAndSettle();
 
-    // Queue a 3-op mutating batch via deep link
+    // Queue a 3-op mutating batch via AgentController
     final batchRes = await store.agentController.executeCommand(
       'batch',
       {
@@ -739,6 +741,565 @@ void main() {
 
     expect(store.activeRoutineId, initialRoutineId);
     expect(store.themeMode, initialTheme);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Persistent top navbar, baseline-aligned center-bulge Workout navbar, 3-surface separation, and tab wiring work in Light & Dark at 360x800 and 390x844',
+      (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    for (final size in [const Size(360, 800), const Size(390, 844)]) {
+      // Unmount previous shell so _IronIQShellState initializes fresh per viewport.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      final store = await createSeededStore();
+      await store.setThemeMode(AppThemeMode.light);
+      await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+      await tester.pumpAndSettle();
+
+      // Default launch tab is center Workout (index 2)
+      expect(find.byKey(const Key('dashboard-hero-card')), findsOneWidget);
+      expect(find.byKey(const Key('ironiq-top-nav')), findsOneWidget);
+      expect(find.byKey(const Key('top-nav-app-icon')), findsOneWidget);
+      expect(find.byKey(const Key('top-nav-brand-title')), findsOneWidget);
+      expect(find.byKey(const Key('top-nav-settings-btn')), findsOneWidget);
+      expect(find.text('IDGAF'), findsOneWidget);
+
+      // Verify exact center-bulge horizontal ordering: Routines < Library < Workout < Metrics < Coach
+      final routinesX =
+          tester.getCenter(find.byKey(const Key('nav-tab-routines'))).dx;
+      final libraryX =
+          tester.getCenter(find.byKey(const Key('nav-tab-library'))).dx;
+      final workoutX =
+          tester.getCenter(find.byKey(const Key('nav-tab-workout'))).dx;
+      final metricsX =
+          tester.getCenter(find.byKey(const Key('nav-tab-metrics'))).dx;
+      final coachX =
+          tester.getCenter(find.byKey(const Key('nav-tab-coach'))).dx;
+      expect(routinesX, lessThan(libraryX));
+      expect(libraryX, lessThan(workoutX));
+      expect(workoutX, lessThan(metricsX));
+      expect(metricsX, lessThan(coachX));
+
+      // Verify all 5 bottom tab labels align on the exact same bottom Y coordinate (<= 0.5dp)
+      final navBar = find.byKey(const Key('ironiq-bottom-nav'));
+      final workoutLabelBottom = tester
+          .getBottomLeft(
+            find.descendant(of: navBar, matching: find.text('Workout')),
+          )
+          .dy;
+      for (final label in ['Routines', 'Library', 'Metrics', 'Coach']) {
+        final labelBottom = tester
+            .getBottomLeft(
+              find.descendant(of: navBar, matching: find.text(label)),
+            )
+            .dy;
+        expect(
+          (labelBottom - workoutLabelBottom).abs(),
+          lessThanOrEqualTo(0.5),
+          reason: '$label label bottom ($labelBottom) should align with Workout ($workoutLabelBottom)',
+        );
+      }
+
+      // Sweep all 5 tabs in BOTH Light and Dark modes
+      for (final mode in [AppThemeMode.light, AppThemeMode.dark]) {
+        await store.setThemeMode(mode);
+        await tester.pumpAndSettle();
+
+        for (final tabKey in [
+          const Key('nav-tab-routines'),
+          const Key('nav-tab-library'),
+          const Key('nav-tab-metrics'),
+          const Key('nav-tab-coach'),
+          const Key('nav-tab-workout'),
+        ]) {
+          await tester.tap(find.byKey(tabKey));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('ironiq-top-nav')), findsOneWidget);
+          expect(find.byKey(const Key('top-nav-brand-title')), findsOneWidget);
+          expect(find.byKey(const Key('top-nav-settings-btn')), findsOneWidget);
+
+          // Full 3-surface separation check on Coach tab
+          if (tabKey == const Key('nav-tab-coach')) {
+            expect(find.byKey(const Key('open-agent-bridge-btn')), findsOneWidget);
+            expect(find.byKey(const Key('import-fitnotes-btn')), findsNothing);
+            expect(find.byKey(const Key('export-fitnotes-btn')), findsNothing);
+            expect(find.byKey(const Key('import-json-btn')), findsNothing);
+            expect(find.byKey(const Key('clear-workout-history-btn')), findsNothing);
+            expect(find.byKey(const Key('appearance-mode-selector')), findsNothing);
+            expect(find.byKey(const Key('agent-paste-input')), findsNothing);
+          }
+          expect(tester.takeException(), isNull);
+        }
+
+        // Verify Workout dashboard returned when tapping center bulge
+        expect(find.byKey(const Key('dashboard-hero-card')), findsOneWidget);
+      }
+
+      // Navigation index wiring: Goal Progress on Workout dashboard -> Metrics (tab 3)
+      final goalProgressTile = find.text('Goal Progress');
+      await tester.ensureVisible(goalProgressTile);
+      await tester.pumpAndSettle();
+      await tester.tap(goalProgressTile);
+      await tester.pumpAndSettle();
+      expect(find.text('Adaptive Physique Goal'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Navigation index wiring: Routines -> Start Routine -> center Workout (tab 2)
+      await tester.tap(find.byKey(const Key('nav-tab-routines')));
+      await tester.pumpAndSettle();
+      final startRoutineBtn = find.byKey(const Key('start-active-routine-btn'));
+      await tester.ensureVisible(startRoutineBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(startRoutineBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('active-workout-telemetry')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets(
+      'Agent Bridge: Copy App State, Paste + read query (get_all_history), Copy Output, and Clear in Light & Dark at 360x800',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    String? clipboardText;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        final args = call.arguments as Map<dynamic, dynamic>;
+        clipboardText = args['text'] as String?;
+        return null;
+      }
+      if (call.method == 'Clipboard.getData') {
+        return <String, dynamic>{'text': clipboardText};
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    final store = await createSeededStore();
+    await store.setThemeMode(AppThemeMode.light);
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    // Open Agent Bridge from Settings -> External Agent Bridge card
+    await tester.tap(find.byKey(const Key('top-nav-settings-btn')));
+    await tester.pumpAndSettle();
+    final bridgeCard = find.byKey(const Key('settings-agent-bridge-card'));
+    await tester.scrollUntilVisible(
+      bridgeCard,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(bridgeCard);
+    await tester.pumpAndSettle();
+
+    // 1. Copy App State -> populates clipboard with snapshot prompt & shows SnackBar
+    await tester.tap(find.byKey(const Key('agent-copy-state-btn')));
+    await tester.pumpAndSettle();
+    expect(clipboardText, isNotNull);
+    expect(clipboardText, contains('idgaf-agent-v2'));
+    expect(clipboardText, contains('activeRoutine'));
+    expect(find.textContaining('App state snapshot copied'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 2. Paste read query from clipboard & Run
+    // Allow SnackBar to dismiss and ensure Paste/Run row is unobstructed at 360x800.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    final bridgeScrollable = find
+        .descendant(
+          of: find.byKey(const Key('agent-bridge-scroll')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final pasteBtn = find.byKey(const Key('agent-paste-btn'));
+    await tester.scrollUntilVisible(
+      pasteBtn,
+      200,
+      scrollable: bridgeScrollable,
+    );
+    await tester.pumpAndSettle();
+
+    clipboardText = '{"command": "get_all_history", "args": {"limit": 5}}';
+    await tester.tap(pasteBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('agent-run-btn')));
+    await tester.pumpAndSettle();
+
+    final outputBox = find.byKey(const Key('agent-output-box'));
+    await tester.scrollUntilVisible(
+      outputBox,
+      200,
+      scrollable: bridgeScrollable,
+    );
+    await tester.pumpAndSettle();
+    expect(outputBox, findsOneWidget);
+    expect(find.byKey(const Key('agent-paste-error')), findsNothing);
+    expect(find.byKey(const Key('agent-queued-banner')), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // 3. Copy Output -> copies JSON query output to clipboard
+    await tester.tap(find.byKey(const Key('agent-copy-output-btn')));
+    await tester.pumpAndSettle();
+    expect(clipboardText, contains('get_all_history'));
+    expect(find.text('Agent output copied to clipboard.'), findsOneWidget);
+
+    // 4. Verify Dark Mode rendering with output box -> zero overflow
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(outputBox, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 5. Clear button resets input & output cleanly
+    final clearBtn = find.byKey(const Key('agent-clear-input-btn'));
+    await tester.scrollUntilVisible(
+      clearBtn,
+      -200,
+      scrollable: bridgeScrollable,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(clearBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('agent-output-box')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Agent Bridge: Mutating batch queues in Coach Inbox with zero silent mutation, applies on Approve, and reverts in 1 tap',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await store.switchRoutine('routine_full_body');
+    final initialMetricCount = store.bodyMetrics.length;
+    final initialLegPressSets = store.activeRoutine.days.first.exercises
+        .firstWhere((e) => e.exerciseId == 'ex_leg_press')
+        .targetSets;
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    // Go to Coach tab and tap Agent Bridge shortcut
+    await tester.tap(find.byKey(const Key('nav-tab-coach')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('open-agent-bridge-btn')));
+    await tester.pumpAndSettle();
+
+    const mutatingBatch = '''
+{
+  "ops": [
+    {
+      "command": "log_body_measurement",
+      "args": {
+        "weightKg": 76.4,
+        "bodyFatPercent": 15.2,
+        "skeletalMuscleMassKg": 35.8,
+        "sourceDevice": "Gemini Bridge Test"
+      }
+    },
+    {
+      "command": "update_routine_exercise",
+      "args": {
+        "routineId": "routine_full_body",
+        "dayId": "day_fb_1",
+        "exerciseId": "ex_leg_press",
+        "targetSets": 4,
+        "targetReps": 10,
+        "restSeconds": 120
+      }
+    }
+  ]
+}
+''';
+
+    await tester.enterText(
+      find.byKey(const Key('agent-paste-input')),
+      mutatingBatch,
+    );
+    await tester.tap(find.byKey(const Key('agent-run-btn')));
+    await tester.pumpAndSettle();
+
+    // ZERO silent mutation before user approves!
+    expect(store.bodyMetrics.length, initialMetricCount);
+    expect(
+      store.activeRoutine.days.first.exercises
+          .firstWhere((e) => e.exerciseId == 'ex_leg_press')
+          .targetSets,
+      initialLegPressSets,
+    );
+
+    final queuedBanner = find.byKey(const Key('agent-queued-banner'));
+    await tester.scrollUntilVisible(
+      queuedBanner,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(queuedBanner, findsOneWidget);
+    expect(
+      find.textContaining('Queued 2 actions in Coach Inbox'),
+      findsOneWidget,
+    );
+
+    // Tap Review in Coach Inbox -> navigates straight to Coach Inbox
+    final reviewBtn = find.byKey(const Key('agent-review-inbox-btn'));
+    await tester.ensureVisible(reviewBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(reviewBtn);
+    await tester.pumpAndSettle();
+
+    final pending = store.agentAuditLog
+        .firstWhere((e) => e.status == AgentAuditStatus.proposed);
+    expect(find.byKey(Key('coach-inbox-item-${pending.id}')), findsOneWidget);
+    expect(find.textContaining('Agent Bridge'), findsWidgets);
+
+    // Approve -> applies BOTH body metric and routine edit
+    final approveBtn = find.byKey(Key('inbox-approve-${pending.id}'));
+    await tester.ensureVisible(approveBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(approveBtn);
+    await tester.pumpAndSettle();
+
+    expect(store.bodyMetrics.length, initialMetricCount + 1);
+    expect(
+      store.activeRoutine.days.first.exercises
+          .firstWhere((e) => e.exerciseId == 'ex_leg_press')
+          .targetSets,
+      4,
+    );
+
+    // Revert Change -> undoes BOTH cleanly
+    final revertBtn = find.byKey(Key('revert-audit-${pending.id}'));
+    await tester.scrollUntilVisible(
+      revertBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(revertBtn);
+    await tester.pumpAndSettle();
+
+    expect(store.bodyMetrics.length, initialMetricCount);
+    expect(
+      store.activeRoutine.days.first.exercises
+          .firstWhere((e) => e.exerciseId == 'ex_leg_press')
+          .targetSets,
+      initialLegPressSets,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Agent Bridge: Mixed read+write markdown-fenced reply shows BOTH output box and queued banner, and invalid JSON shows error banner',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    final initialMetricCount = store.bodyMetrics.length;
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('nav-tab-coach')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('open-agent-bridge-btn')));
+    await tester.pumpAndSettle();
+
+    // 1. Mixed read + write inside a markdown-fenced AI reply
+    const mixedReply = '''
+Here is your state check and updated body weight log:
+```json
+{
+  "ops": [
+    {"command": "get_state", "args": {}},
+    {
+      "command": "log_body_measurement",
+      "args": {"weightKg": 75.5, "bodyFatPercent": 15.0}
+    }
+  ]
+}
+```
+''';
+    await tester.enterText(
+      find.byKey(const Key('agent-paste-input')),
+      mixedReply,
+    );
+    await tester.tap(find.byKey(const Key('agent-run-btn')));
+    await tester.pumpAndSettle();
+
+    expect(store.bodyMetrics.length, initialMetricCount);
+    expect(find.byKey(const Key('agent-paste-error')), findsNothing);
+    expect(find.byKey(const Key('agent-queued-banner')), findsOneWidget);
+
+    final outputBox = find.byKey(const Key('agent-output-box'));
+    await tester.scrollUntilVisible(
+      outputBox,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(outputBox, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 2. Invalid JSON shows agent-paste-error cleanly in Light & Dark
+    final inputField = find.byKey(const Key('agent-paste-input'));
+    await tester.scrollUntilVisible(
+      inputField,
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(inputField, '{not valid json');
+    await tester.tap(find.byKey(const Key('agent-run-btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('agent-paste-error')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('agent-paste-error')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Settings -> Agent Bridge -> Review in Coach Inbox pops 2 routes to Coach tab and toggles unread dot in Light & Dark at 390x844',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = await createSeededStore();
+    await store.setThemeMode(AppThemeMode.light);
+    final initialMetricCount = store.bodyMetrics.length;
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    // Starts on default Workout tab (index 2) with no unread Coach dot
+    expect(find.byKey(const Key('dashboard-hero-card')), findsOneWidget);
+    expect(find.byKey(const Key('nav-coach-unread-dot')), findsNothing);
+
+    // 1. Open Settings (route depth 1) and verify Light & Dark at 390x844
+    await tester.tap(find.byKey(const Key('top-nav-settings-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('settings-list-view')), findsOneWidget);
+    expect(find.byKey(const Key('settings-preferences-card')), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const Key('appearance-mode-selector'))).height,
+      greaterThanOrEqualTo(44.0),
+    );
+    expect(tester.takeException(), isNull);
+
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('settings-list-view')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await store.setThemeMode(AppThemeMode.light);
+    await tester.pumpAndSettle();
+
+    // 2. Open Agent Bridge from Settings (route depth 2) and verify Light & Dark at 390x844
+    final bridgeCard = find.byKey(const Key('settings-agent-bridge-card'));
+    await tester.scrollUntilVisible(
+      bridgeCard,
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const Key('settings-list-view')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(bridgeCard);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('agent-bridge-scroll')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('agent-bridge-scroll')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 3. Queue a mutating payload in Agent Bridge (zero silent mutation)
+    const mutatingPayload = '''
+{
+  "ops": [
+    {
+      "command": "log_body_measurement",
+      "args": {"weightKg": 74.8, "bodyFatPercent": 14.5}
+    }
+  ]
+}
+''';
+    await tester.enterText(
+      find.byKey(const Key('agent-paste-input')),
+      mutatingPayload,
+    );
+    await tester.tap(find.byKey(const Key('agent-run-btn')));
+    await tester.pumpAndSettle();
+
+    expect(store.bodyMetrics.length, initialMetricCount);
+    expect(find.byKey(const Key('agent-queued-banner')), findsOneWidget);
+    final pendingProposal = store.agentAuditLog
+        .firstWhere((e) => e.status == AgentAuditStatus.proposed);
+
+    // 4. Tap Review in Coach Inbox -> pops BOTH AgentBridgeScreen and SettingsScreen to Coach tab (index 4)
+    final reviewBtn = find.byKey(const Key('agent-review-inbox-btn'));
+    await tester.scrollUntilVisible(
+      reviewBtn,
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const Key('agent-bridge-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(reviewBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('agent-bridge-scroll')), findsNothing);
+    expect(find.byKey(const Key('settings-list-view')), findsNothing);
+    expect(find.byKey(const Key('coach-inbox-section')), findsOneWidget);
+    expect(
+      find.byKey(Key('coach-inbox-item-${pendingProposal.id}')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('nav-coach-unread-dot')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 5. Approve proposal -> applies mutation and clears Coach unread badge dot
+    final approveBtn = find.byKey(Key('inbox-approve-${pendingProposal.id}'));
+    await tester.ensureVisible(approveBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(approveBtn);
+    await tester.pumpAndSettle();
+
+    expect(store.bodyMetrics.length, initialMetricCount + 1);
+    expect(find.byKey(const Key('nav-coach-unread-dot')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ironiq_gym_app/agent/deep_link_parser.dart';
 import 'package:ironiq_gym_app/data/exercise_catalog.dart';
 import 'package:ironiq_gym_app/data/preset_templates.dart';
 import 'package:ironiq_gym_app/engine/routine_evolution_engine.dart';
@@ -51,7 +50,7 @@ WorkoutSession _buildSession({
 void main() {
   group('Full Body 3-Day FitNotes-biased preset template', () {
     test(
-        'has 3 station-grouped cable-focused days (7 lifts × 3 sets = 21 sets/day), ex_cable_rear_delt_fly, zero leg raises & zero face pulls',
+        'has 3 station-grouped cable-focused days (8/8/7 lifts × 2 sets), ex_cable_rear_delt_fly, zero leg raises & zero face pulls',
         () {
       final fullBody = PresetTemplates.builtInRoutines()
           .firstWhere((r) => r.id == 'routine_full_body');
@@ -62,16 +61,19 @@ void main() {
         fullBody.days.map((d) => d.id).toList(),
         equals(['day_fb_1', 'day_fb_2', 'day_fb_3']),
       );
+      expect(
+        fullBody.days.map((d) => d.exercises.length).toList(),
+        equals([8, 8, 7]),
+      );
 
       for (final day in fullBody.days) {
-        expect(day.exercises.length, equals(7), reason: '${day.id} must have 7 lifts');
         for (final slot in day.exercises) {
           expect(
             ExerciseCatalog.byId.containsKey(slot.exerciseId),
             isTrue,
             reason: 'Missing catalog ID ${slot.exerciseId}',
           );
-          expect(slot.targetSets, equals(3), reason: '${day.id}:${slot.exerciseId}');
+          expect(slot.targetSets, equals(2), reason: '${day.id}:${slot.exerciseId}');
           expect(
             slot.exerciseId,
             isNot(equals('ex_hanging_leg_raise')),
@@ -85,7 +87,7 @@ void main() {
         }
       }
 
-      // Day A: 45° Leg Press, Incline DB Press, Incline DB Curl, 3 consecutive cable lifts, Lying Leg Curl.
+      // Day A: 45° Leg Press, Incline DB Press, Incline DB Curl, 4 consecutive cable lifts, Lying Leg Curl.
       final dayA = fullBody.days[0];
       expect(
         dayA.exercises.map((e) => e.exerciseId).toList(),
@@ -95,35 +97,37 @@ void main() {
           'ex_incline_db_curl',
           'ex_seated_cable_row',
           'ex_cable_lateral_raise',
+          'ex_cable_tricep_pushdown',
           'ex_cable_crunch',
           'ex_lying_leg_curl',
         ]),
       );
       expect(
         dayA.exercises
-            .sublist(3, 6)
+            .sublist(3, 7)
             .map((e) => ExerciseCatalog.byId[e.exerciseId]!.equipment)
             .toList(),
         everyElement(equals(EquipmentType.cable)),
       );
 
-      // Day B: RDL + 4 consecutive cable lifts (including ex_cable_rear_delt_fly) + Single-Leg Ext & Calf.
+      // Day B: RDL, Machine Chest Press, T-Bar Row, 3 consecutive cable lifts (including ex_cable_rear_delt_fly), Single-Leg Ext & Calf Press.
       final dayB = fullBody.days[1];
       expect(
         dayB.exercises.map((e) => e.exerciseId).toList(),
         equals([
           'ex_romanian_deadlift',
+          'ex_machine_chest_press',
+          'ex_t_bar_row',
           'ex_lat_pulldown',
-          'ex_cable_chest_fly',
           'ex_overhead_cable_extension',
           'ex_cable_rear_delt_fly',
           'ex_single_leg_extension',
-          'ex_seated_calf_raise',
+          'ex_calf_press',
         ]),
       );
       expect(
         dayB.exercises
-            .sublist(1, 5)
+            .sublist(3, 6)
             .map((e) => ExerciseCatalog.byId[e.exerciseId]!.equipment)
             .toList(),
         everyElement(equals(EquipmentType.cable)),
@@ -1003,13 +1007,22 @@ void main() {
       await store.switchRoutine('routine_full_body');
     });
 
-    test('getToolSchemas() and AgentDeepLinkParser.allowedCommands stay 100% synced',
-        () {
+    test('getToolSchemas() and AgentController.allowedCommands stay 100% synced and every command is dispatched',
+        () async {
       final schemaNames = store.agentController
           .getToolSchemas()
           .map((t) => t.name)
           .toSet();
-      expect(schemaNames, equals(AgentDeepLinkParser.allowedCommands));
+      expect(schemaNames, equals(store.agentController.allowedCommands));
+      expect(schemaNames.length, equals(42));
+      for (final cmd in schemaNames) {
+        final res = await store.agentController.executeCommand(cmd, const {});
+        expect(
+          res.error ?? '',
+          isNot(contains('Unknown command')),
+          reason: 'Schema command "$cmd" is not wired in executeCommand()',
+        );
+      }
     });
 
     test(
@@ -1317,9 +1330,10 @@ void main() {
     test(
         'AgentController supports evaluate_routine_evolution, plan_day_adjustments, and apply_routine_swap + revert_audit_entry round-trip persistence',
         () async {
-      // 1. evaluate_routine_evolution via deep link
-      final evoRes = await store.agentController.handleDeepLink(
-        'idgaf://agent/evaluate_routine_evolution?routineId=routine_full_body&minTenureDays=120',
+      // 1. evaluate_routine_evolution via executeCommand
+      final evoRes = await store.agentController.executeCommand(
+        'evaluate_routine_evolution',
+        {'routineId': 'routine_full_body', 'minTenureDays': 120},
       );
       expect(evoRes.ok, isTrue);
       expect(evoRes.data!['routineId'], equals('routine_full_body'));
@@ -1332,9 +1346,10 @@ void main() {
       );
       expect(badEvo.ok, isFalse);
 
-      // 2. plan_day_adjustments via deep link + out-of-bounds rejection
-      final planRes = await store.agentController.handleDeepLink(
-        'idgaf://agent/plan_day_adjustments?dayId=day_fb_1&recentWindowDays=90',
+      // 2. plan_day_adjustments via executeCommand + out-of-bounds rejection
+      final planRes = await store.agentController.executeCommand(
+        'plan_day_adjustments',
+        {'dayId': 'day_fb_1', 'recentWindowDays': 90},
       );
       expect(planRes.ok, isTrue);
       expect(planRes.data!['dayId'], equals('day_fb_1'));
@@ -1370,7 +1385,7 @@ void main() {
       final dayAAfterSwap = store.activeRoutine.days
           .firstWhere((d) => d.id == 'day_fb_1');
       expect(dayAAfterSwap.exercises.first.exerciseId, equals('ex_hack_squat'));
-      expect(dayAAfterSwap.exercises.first.targetSets, equals(3));
+      expect(dayAAfterSwap.exercises.first.targetSets, equals(2));
 
       // Reload from storage to confirm persistence.
       final reloaded = GymStore(storage: storage, seedInitialData: false);

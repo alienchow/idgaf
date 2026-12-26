@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ironiq_gym_app/agent/deep_link_parser.dart';
+import 'package:ironiq_gym_app/agent/agent_paste_protocol.dart';
 import 'package:ironiq_gym_app/data/exercise_catalog.dart';
 import 'package:ironiq_gym_app/engine/progression_engine.dart';
 import 'package:ironiq_gym_app/engine/qr_equipment_parser.dart';
@@ -169,8 +169,8 @@ void main() {
     });
   });
 
-  group('Deep-link, Intent & AgentController adversarial fuzzing', () {
-    test('handles 200 adversarial URIs, Intent payloads & wrong-type commands',
+  group('AgentPasteProtocol & AgentController adversarial fuzzing', () {
+    test('handles 200 adversarial pasted payloads & wrong-type commands',
         () async {
       final rng = Random(1337);
       final store = GymStore(storage: InMemoryStorage(), seedInitialData: true);
@@ -211,31 +211,19 @@ void main() {
       ];
 
       for (var i = 0; i < 200; i++) {
-        final scheme = tokens[rng.nextInt(tokens.length)];
-        final host = tokens[rng.nextInt(tokens.length)];
         final cmd = tokens[rng.nextInt(tokens.length)];
         final k = tokens[rng.nextInt(tokens.length)];
         final v = tokens[rng.nextInt(tokens.length)];
-        final uri = '$scheme://$host/$cmd?$k=$v';
+        final rawPaste = i.isEven
+            ? '{"command":"$cmd","args":{"$k":"$v"}}'
+            : 'Here is a plan:\n```json\n{"ops":[{"command":"$cmd","args":{"$k":"$v"}}]}\n```';
 
-        try {
-          final parsed = AgentDeepLinkParser.parseUri(uri);
-          expect(AgentDeepLinkParser.allowedCommands, contains(parsed.command));
-          expect(parsed.args.containsKey('__proto__'), isFalse);
-          expect(parsed.args.containsKey('constructor'), isFalse);
-        } on DeepLinkParseException {
-          // Expected rejection
-        }
-
-        // Also fuzz parseIntentPayload & executeCommand with mixed runtime types
-        final payload = <dynamic, dynamic>{
-          'command': weirdValues[rng.nextInt(weirdValues.length)],
-          k: weirdValues[rng.nextInt(weirdValues.length)],
-        };
-        try {
-          AgentDeepLinkParser.parseIntentPayload(payload);
-        } on DeepLinkParseException {
-          // Expected rejection
+        final pasteRes = await AgentPasteProtocol.executePastedInput(
+          store.agentController,
+          rawPaste,
+        );
+        if (k == '__proto__' || k == 'constructor' || cmd == 'drop_table') {
+          expect(pasteRes.ok, isFalse);
         }
 
         final res = await store.agentController.executeCommand(

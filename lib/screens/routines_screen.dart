@@ -110,12 +110,13 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
     final routines = store.routines;
 
     return SafeArea(
+      top: false,
       bottom: false,
       child: Column(
         children: [
           // Storyboard A Header: Routines + 3 active programs + New
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 8),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [

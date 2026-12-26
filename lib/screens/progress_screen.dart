@@ -102,12 +102,13 @@ class _ProgressScreenState extends State<ProgressScreen> {
             : (trainedExercises.isNotEmpty ? trainedExercises.first.id : null);
 
     return SafeArea(
+      top: false,
       bottom: false,
       child: Column(
         children: [
           // Storyboard A Header: Metrics + Adaptive Physique Goal + Log
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 8),
             child: Row(
               children: [
                 Expanded(

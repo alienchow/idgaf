@@ -5,11 +5,6 @@
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
 
-    <!-- Signature-protected permission for background agent broadcast commands -->
-    <permission
-        android:name="com.ironiq.ironiq_gym_app.permission.AGENT_COMMAND"
-        android:protectionLevel="signature"/>
-
     <application
         android:label="IDGAF"
         android:name="${applicationName}"
@@ -31,27 +26,7 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-
-            <!-- Deep-link entry point for mobile agents: idgaf://agent/<command>?... -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
-                <data
-                    android:scheme="idgaf"
-                    android:host="agent"/>
-            </intent-filter>
         </activity>
-
-        <!-- Signature-protected broadcast receiver for local/adb/trusted mobile agents -->
-        <receiver
-            android:name=".AgentIntentReceiver"
-            android:exported="true"
-            android:permission="com.ironiq.ironiq_gym_app.permission.AGENT_COMMAND">
-            <intent-filter>
-                <action android:name="com.ironiq.ironiq_gym_app.AGENT_COMMAND"/>
-            </intent-filter>
-        </receiver>
 
         <meta-data
             android:name="flutterEmbedding"

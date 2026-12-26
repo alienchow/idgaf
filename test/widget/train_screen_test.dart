@@ -421,8 +421,8 @@ void main() {
 
     expect(find.byKey(const Key('coach-day-adjustments-card')), findsOneWidget);
     expect(find.byKey(const Key('coach-day-consistent-banner')), findsNothing);
-    expect(find.text('3×10 @ 140 kg'), findsOneWidget);
-    expect(find.text('3×10 @ 142.5 kg'), findsOneWidget);
+    expect(find.text('2×10 @ 140 kg'), findsOneWidget);
+    expect(find.text('2×10 @ 142.5 kg'), findsOneWidget);
     expect(find.textContaining('kept unchanged for measurable progress'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
@@ -1337,7 +1337,7 @@ void main() {
   });
 
   testWidgets(
-      'Full Body A (7 exercises) at 360x800: single continuous drag moves index 6->0 and 0->6, and middle-item (index 3) hold+jitter release preserves order',
+      'Full Body A (8 exercises) at 360x800: single continuous drag moves index 7->0 and 0->7, and middle-item (index 3) hold+jitter release preserves order',
       (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -1346,7 +1346,7 @@ void main() {
     final store = await createSeededStore();
     await store.switchRoutine('routine_full_body');
     await store.startWorkout(store.activeRoutine.days.first);
-    expect(store.activeSession!.exercises.length, 7);
+    expect(store.activeSession!.exercises.length, 8);
 
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
     await tester.pumpAndSettle();
@@ -1379,8 +1379,8 @@ void main() {
       3,
     );
 
-    // 2. Single continuous drag moves bottom exercise (index 6) all the way to index 0
-    final bottomExId = store.activeSession!.exercises[6].exerciseId;
+    // 2. Single continuous drag moves bottom exercise (index 7) all the way to index 0
+    final bottomExId = store.activeSession!.exercises[7].exerciseId;
     final bottomHandle = find.byKey(Key('drag-handle-$bottomExId'));
     await tester.scrollUntilVisible(
       bottomHandle,
@@ -1395,7 +1395,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump(const Duration(milliseconds: 220));
     await toTopGesture.moveTo(Offset(bottomStart.dx, scrollViewRect.top + 10));
-    for (var i = 0; i < 20; i++) {
+    for (var i = 0; i < 25; i++) {
       await tester.pump(const Duration(milliseconds: 40));
     }
     await toTopGesture.up();
@@ -1406,7 +1406,7 @@ void main() {
       0,
     );
 
-    // 3. Single continuous drag moves top exercise (index 0) all the way to index 6
+    // 3. Single continuous drag moves top exercise (index 0) all the way to index 7
     final topExId = store.activeSession!.exercises[0].exerciseId;
     final topHandle = find.byKey(Key('drag-handle-$topExId'));
     await tester.ensureVisible(topHandle);
@@ -1418,7 +1418,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 220));
     await toBottomGesture
         .moveTo(Offset(topStart.dx, scrollViewRect.bottom - 10));
-    for (var i = 0; i < 20; i++) {
+    for (var i = 0; i < 25; i++) {
       await tester.pump(const Duration(milliseconds: 40));
     }
     await toBottomGesture.up();
@@ -1426,7 +1426,7 @@ void main() {
     expect(
       store.activeSession!.exercises
           .indexWhere((e) => e.exerciseId == topExId),
-      6,
+      7,
     );
     expect(tester.takeException(), isNull);
   });

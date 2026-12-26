@@ -228,10 +228,12 @@ class GymStore extends ChangeNotifier {
             _agentOverrides.map((k, v) => MapEntry(k, v.toJson())),
       };
 
-  /// Restores batch-mutable domain state while preserving `_sessions`,
-  /// `_activeSession`, `_customExercises`, unrelated `_bodyMetrics`, and
-  /// `_agentAuditLog`. Also deletes only [addedBodyMetricIds], syncs active
-  /// session sets for changed overrides, and marks [childAuditIds] reverted.
+  /// Restores batch-mutable domain state while preserving unrelated `_sessions`,
+  /// `_activeSession`, unrelated `_customExercises`, unrelated `_bodyMetrics`,
+  /// and `_agentAuditLog`. Also deletes [addedBodyMetricIds] and
+  /// [addedCustomExerciseIds], restores [deletedBodyMetrics] and
+  /// [deletedSessions], syncs active session sets for changed overrides, and
+  /// marks [childAuditIds] reverted.
   Future<void> restorePreBatchDomainState({
     required List<Routine> routines,
     required String activeRoutineId,
@@ -243,6 +245,9 @@ class GymStore extends ChangeNotifier {
     required UserProfile userProfile,
     required Map<String, AgentRecommendationOverride> validatedOverrides,
     List<String> addedBodyMetricIds = const [],
+    List<BodyMetricEntry> deletedBodyMetrics = const [],
+    List<String> addedCustomExerciseIds = const [],
+    List<WorkoutSession> deletedSessions = const [],
     List<String> childAuditIds = const [],
   }) async {
     final affectedOverrideExIds = <String>{
@@ -268,6 +273,39 @@ class GymStore extends ChangeNotifier {
       final toRemove = addedBodyMetricIds.toSet();
       _bodyMetrics =
           _bodyMetrics.where((m) => !toRemove.contains(m.id)).toList();
+    }
+
+    if (deletedBodyMetrics.isNotEmpty) {
+      final existingIds = _bodyMetrics.map((m) => m.id).toSet();
+      final toRestore = deletedBodyMetrics
+          .where((m) => m.id.isNotEmpty && !existingIds.contains(m.id))
+          .toList();
+      if (toRestore.isNotEmpty) {
+        final merged = [..._bodyMetrics, ...toRestore]
+          ..sort((a, b) => a.recordedAt.compareTo(b.recordedAt));
+        _bodyMetrics = _retainTail(
+          merged,
+          AppStateSnapshot.maxImportedBodyMetrics,
+        );
+      }
+    }
+
+    if (addedCustomExerciseIds.isNotEmpty) {
+      final toRemove = addedCustomExerciseIds.toSet();
+      _customExercises =
+          _customExercises.where((e) => !toRemove.contains(e.id)).toList();
+    }
+
+    if (deletedSessions.isNotEmpty) {
+      final existingIds = _sessions.map((s) => s.id).toSet();
+      final toRestore = deletedSessions
+          .where((s) => s.id.isNotEmpty && !existingIds.contains(s.id))
+          .toList();
+      if (toRestore.isNotEmpty) {
+        final merged = [..._sessions, ...toRestore]
+          ..sort((a, b) => a.startedAt.compareTo(b.startedAt));
+        _sessions = _retainTail(merged, AppStateSnapshot.maxImportedSessions);
+      }
     }
 
     for (final exId in affectedOverrideExIds) {
@@ -711,6 +749,7 @@ class GymStore extends ChangeNotifier {
     final rIdx = _routines.indexWhere((r) => r.id == routineId);
     if (rIdx < 0) return false;
     final routine = _routines[rIdx];
+    if (routine.days.length <= 1) return false;
     final nextDays = routine.days.where((d) => d.id != dayId).toList();
     if (nextDays.length == routine.days.length) return false;
     _routines = [
@@ -791,6 +830,79 @@ class GymStore extends ChangeNotifier {
     notifyListeners();
     await _persist();
     return missing.length;
+  }
+
+  /// Restores a previously deleted routine at [index] (or appends if out of range)
+  /// and optionally restores [restoreActiveRoutineId].
+  Future<bool> restoreRoutine(
+    Routine routine, {
+    int? index,
+    String? restoreActiveRoutineId,
+  }) async {
+    if (_routines.any((r) => r.id == routine.id)) return false;
+    final next = [..._routines];
+    final insertIdx =
+        index != null ? index.clamp(0, next.length) : next.length;
+    next.insert(insertIdx, routine);
+    _routines = next;
+    if (restoreActiveRoutineId != null &&
+        _routines.any((r) => r.id == restoreActiveRoutineId)) {
+      _activeRoutineId = restoreActiveRoutineId;
+    }
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Inserts a training day into [routineId] at [index] (or appends if omitted).
+  Future<bool> insertTrainingDayInRoutine(
+    String routineId,
+    TrainingDayTemplate day, {
+    int? index,
+  }) async {
+    final rIdx = _routines.indexWhere((r) => r.id == routineId);
+    if (rIdx < 0) return false;
+    final routine = _routines[rIdx];
+    if (routine.days.any((d) => d.id == day.id)) return false;
+    final nextDays = [...routine.days];
+    final insertIdx =
+        index != null ? index.clamp(0, nextDays.length) : nextDays.length;
+    nextDays.insert(insertIdx, day);
+    _routines = [
+      ..._routines.sublist(0, rIdx),
+      routine.copyWith(days: nextDays),
+      ..._routines.sublist(rIdx + 1),
+    ];
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Reorders training days in [routineId] according to the exact permutation [dayIds].
+  Future<bool> reorderTrainingDaysByIds(
+    String routineId,
+    List<String> dayIds,
+  ) async {
+    final rIdx = _routines.indexWhere((r) => r.id == routineId);
+    if (rIdx < 0) return false;
+    final routine = _routines[rIdx];
+    if (dayIds.length != routine.days.length) return false;
+    final byId = {for (final d in routine.days) d.id: d};
+    if (dayIds.toSet().length != routine.days.length) return false;
+    final reordered = <TrainingDayTemplate>[];
+    for (final id in dayIds) {
+      final day = byId[id];
+      if (day == null) return false;
+      reordered.add(day);
+    }
+    _routines = [
+      ..._routines.sublist(0, rIdx),
+      routine.copyWith(days: reordered),
+      ..._routines.sublist(rIdx + 1),
+    ];
+    notifyListeners();
+    await _persist();
+    return true;
   }
 
   // ==================== ML PREDICTIONS & HISTORY ====================
@@ -2522,6 +2634,45 @@ class GymStore extends ChangeNotifier {
     final before = _bodyMetrics.length;
     _bodyMetrics = _bodyMetrics.where((m) => m.id != entryId).toList();
     if (_bodyMetrics.length == before) return false;
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Restores a previously deleted body metric entry (if not already present).
+  Future<bool> restoreBodyMetric(BodyMetricEntry entry) async {
+    if (entry.id.isEmpty || _bodyMetrics.any((m) => m.id == entry.id)) {
+      return false;
+    }
+    final sortedMetrics = [..._bodyMetrics, entry]
+      ..sort((a, b) => a.recordedAt.compareTo(b.recordedAt));
+    _bodyMetrics = _retainTail(
+      sortedMetrics,
+      AppStateSnapshot.maxImportedBodyMetrics,
+    );
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Deletes a completed workout session by ID and persists.
+  Future<bool> deleteWorkoutSession(String sessionId) async {
+    final before = _sessions.length;
+    _sessions = _sessions.where((s) => s.id != sessionId).toList();
+    if (_sessions.length == before) return false;
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Restores a previously deleted workout session (if not already present).
+  Future<bool> restoreWorkoutSession(WorkoutSession session) async {
+    if (session.id.isEmpty || _sessions.any((s) => s.id == session.id)) {
+      return false;
+    }
+    final merged = [..._sessions, session]
+      ..sort((a, b) => a.startedAt.compareTo(b.startedAt));
+    _sessions = _retainTail(merged, AppStateSnapshot.maxImportedSessions);
     notifyListeners();
     await _persist();
     return true;

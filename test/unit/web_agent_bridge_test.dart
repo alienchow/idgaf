@@ -75,14 +75,16 @@ void main() {
         as Map<String, dynamic>;
     expect(arrayRes['ok'], isFalse);
 
-    // 6. handleDeepLink()
-    final dlPromise = agent.callMethod(
-      'handleDeepLink'.toJS,
-      'idgaf://agent/switch_routine?routineId=routine_hotel_travel'.toJS,
+    // 6. executePastedInput() queues mutating ops in Inbox (no silent mutation)
+    final pastePromise = agent.callMethod(
+      'executePastedInput'.toJS,
+      '{"command":"switch_routine","args":{"routineId":"routine_hotel_travel"}}'
+          .toJS,
     ) as JSPromise<JSString>;
-    final dlRes = jsonDecode((await dlPromise.toDart).toDart)
+    final pasteRes = jsonDecode((await pastePromise.toDart).toDart)
         as Map<String, dynamic>;
-    expect(dlRes['ok'], isTrue);
-    expect(store.activeRoutineId, equals('routine_hotel_travel'));
+    expect(pasteRes['ok'], isTrue);
+    expect(pasteRes['queuedMutationCount'], equals(1));
+    expect(store.activeRoutineId, isNot(equals('routine_hotel_travel')));
   });
 }

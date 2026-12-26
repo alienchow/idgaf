@@ -277,8 +277,31 @@ void main() {
         equals('Day 1 Updated'),
       );
       expect(
+        await store.addTrainingDayToRoutine(
+          routine.id,
+          const TrainingDayTemplate(
+            id: 'day_t2',
+            name: 'Day 2',
+            focus: 'Lower',
+            exercises: [
+              TrainingDayExercise(
+                exerciseId: 'ex_leg_press',
+                targetSets: 3,
+                targetReps: 10,
+              ),
+            ],
+          ),
+        ),
+        isTrue,
+      );
+      expect(
         await store.removeTrainingDayFromRoutine(routine.id, 'day_t1'),
         isTrue,
+      );
+      // Cannot remove the last remaining training day from a routine.
+      expect(
+        await store.removeTrainingDayFromRoutine(routine.id, 'day_t2'),
+        isFalse,
       );
 
       // Body metrics add & delete persistence

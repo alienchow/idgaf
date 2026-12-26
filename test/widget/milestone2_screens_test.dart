@@ -326,7 +326,7 @@ void main() {
   });
 
   testWidgets(
-      'Coach tab: Dark Mode toggle, proposal approve/revert, deep link, and FitNotes CSV import',
+      'Settings, Coach & Agent Bridge IA: Dark Mode toggle, persistent top navbar, proposal approve/revert, Agent Bridge query, and FitNotes CSV import',
       (tester) async {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1.0;
@@ -336,10 +336,10 @@ void main() {
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Coach'));
+    // 1. Open Settings via persistent top-right sprocket -> toggle Dark Mode
+    await tester.tap(find.byKey(const Key('top-nav-settings-btn')));
     await tester.pumpAndSettle();
 
-    // 1. Dark Mode toggle in Preferences & Data + verify palette propagation across tabs
     final darkSegment = find.text('Dark');
     await tester.ensureVisible(darkSegment);
     await tester.pumpAndSettle();
@@ -349,20 +349,33 @@ void main() {
     final scaffoldCtx = tester.element(find.byType(Scaffold).first);
     expect(Theme.of(scaffoldCtx).brightness, Brightness.dark);
 
-    // Verify no visible Text widget on Library/Coach uses light-mode #57534E on dark canvas
-    for (final tabName in ['Library', 'Metrics', 'Routines', 'Coach']) {
-      await tester.tap(find.text(tabName));
+    // Return to shell and verify persistent top navbar + dark-mode ink across all 5 tabs
+    await tester.tap(find.byKey(const Key('settings-back-btn')));
+    await tester.pumpAndSettle();
+
+    for (final tabKey in [
+      const Key('nav-tab-routines'),
+      const Key('nav-tab-library'),
+      const Key('nav-tab-workout'),
+      const Key('nav-tab-metrics'),
+      const Key('nav-tab-coach'),
+    ]) {
+      await tester.tap(find.byKey(tabKey));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('top-nav-brand-title')), findsOneWidget);
+      expect(find.byKey(const Key('top-nav-settings-btn')), findsOneWidget);
       for (final w in tester.widgetList<Text>(find.byType(Text))) {
         expect(
           w.style?.color,
           isNot(const Color(0xFF57534E)),
-          reason: 'Light ink #57534E leaked in Dark Mode on $tabName: ${w.data}',
+          reason: 'Light ink #57534E leaked in Dark Mode on $tabKey: ${w.data}',
         );
       }
     }
 
-    // Switch back to Light
+    // Switch back to Light in Settings
+    await tester.tap(find.byKey(const Key('top-nav-settings-btn')));
+    await tester.pumpAndSettle();
     final lightSegment = find.text('Light');
     await tester.ensureVisible(lightSegment);
     await tester.pumpAndSettle();
@@ -370,9 +383,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.themeMode, AppThemeMode.light);
 
-    // 2. Coach Inbox Zero -> real proposal arrives -> Inbox Approve -> Audit Revert
+    await tester.tap(find.byKey(const Key('settings-back-btn')));
+    await tester.pumpAndSettle();
+
+    // 2. Coach tab (Personal Trainer ONLY): Inbox Zero -> real proposal arrives -> Approve -> Revert
     expect(find.byKey(const Key('coach-inbox-section')), findsOneWidget);
     expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
+    expect(find.byKey(const Key('import-fitnotes-btn')), findsNothing);
+    expect(find.byKey(const Key('appearance-mode-selector')), findsNothing);
     expect(find.text('Deload Proposal'), findsNothing);
 
     final propRes = await store.agentController.executeCommand(
@@ -407,24 +425,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.agentOverrides, isEmpty);
 
-    // 3. Expand Agent Command Console & run deep link URI
-    final consoleHeader = find.text('Agent Command Console');
-    await tester.ensureVisible(consoleHeader);
+    // 3. Open dedicated Agent Bridge from Coach header & run read query
+    await tester.tap(find.byKey(const Key('open-agent-bridge-btn')));
     await tester.pumpAndSettle();
-    await tester.tap(consoleHeader);
+    await tester.enterText(
+      find.byKey(const Key('agent-paste-input')),
+      '{"command": "get_full_snapshot", "args": {"historyLimit": 5}}',
+    );
+    await tester.tap(find.byKey(const Key('agent-run-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('agent-output-box')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('agent-bridge-back-btn')));
     await tester.pumpAndSettle();
 
-    final runDeepLinkBtn = find.byKey(const Key('agent-run-deeplink-btn'));
-    await tester.ensureVisible(runDeepLinkBtn);
+    // 4. Open Settings -> FitNotes CSV import (invalid vs sample)
+    await tester.tap(find.byKey(const Key('top-nav-settings-btn')));
     await tester.pumpAndSettle();
-    await tester.tap(runDeepLinkBtn);
-    await tester.pumpAndSettle();
-    expect(store.activeRoutineId, 'routine_hotel_travel');
-    expect(find.byKey(const Key('agent-command-output')), findsOneWidget);
 
-    // 4. FitNotes CSV import (invalid vs sample)
     final importBtn = find.byKey(const Key('import-fitnotes-btn'));
-    await tester.ensureVisible(importBtn);
+    await tester.scrollUntilVisible(
+      importBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     await tester.tap(importBtn);
     await tester.pumpAndSettle();

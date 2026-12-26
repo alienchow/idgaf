@@ -1,5 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ironiq_gym_app/agent/deep_link_parser.dart';
+import 'package:ironiq_gym_app/agent/agent_paste_protocol.dart';
 import 'package:ironiq_gym_app/data/preset_templates.dart';
 import 'package:ironiq_gym_app/models/models.dart';
 import 'package:ironiq_gym_app/state/gym_store.dart';
@@ -8,72 +10,61 @@ import 'package:ironiq_gym_app/storage/fitnotes_csv.dart';
 
 void main() {
   group('Security hardening & parity checks', () {
-    test('AgentDeepLinkParser.parseUri rejects userInfo, port, and control chars',
-        () {
-      expect(
-        () => AgentDeepLinkParser.parseUri('idgaf://user:pass@agent/get_state'),
-        throwsA(isA<DeepLinkParseException>()),
-      );
-      expect(
-        () => AgentDeepLinkParser.parseUri('idgaf://agent:8080/get_state'),
-        throwsA(isA<DeepLinkParseException>()),
-      );
-      expect(
-        () => AgentDeepLinkParser.parseUri('idgaf://agent/get_state?actor=a\nb'),
-        throwsA(isA<DeepLinkParseException>()),
-      );
-      expect(
-        () => AgentDeepLinkParser.parseUri(
-          'idgaf://agent/get_state?actor=evil%0Aline',
-        ),
-        throwsA(isA<DeepLinkParseException>()),
-      );
-      expect(
-        () => AgentDeepLinkParser.parseUri(
-          'idgaf://agent/get_state?actor=null%00byte',
-        ),
-        throwsA(isA<DeepLinkParseException>()),
-      );
+    test('AgentPasteProtocol rejects forbidden keys, control-char keys, nested batch, and approve_proposal',
+        () async {
+      final store = GymStore(storage: InMemoryStorage(), seedInitialData: false);
+      await store.init();
+
+      final badPayloads = [
+        '{"command":"get_state","args":{"__proto__":"polluted"}}',
+        '{"command":"get_state","args":{"constructor":"bad"}}',
+        '{"command":"get_state","args":{"prototype":"bad"}}',
+        r'{"command":"get_state","args":{"evil\u0000key":"x"}}',
+        '{"ops":[{"command":"batch","args":{"ops":[]}}]}',
+        '{"ops":[{"command":"approve_proposal","args":{"auditId":"audit_1234"}}]}',
+      ];
+      for (final payload in badPayloads) {
+        final res = await AgentPasteProtocol.executePastedInput(
+          store.agentController,
+          payload,
+        );
+        expect(res.ok, isFalse, reason: 'Expected rejection for: $payload');
+      }
     });
 
     test(
-        'parseIntentPayload and handleDeepLink preserve >256-char multi-line rawQr payloads up to 8192 bytes',
+        'executeCommand preserves >256-char multi-line rawQr payloads up to 8192 bytes',
         () async {
       final padding = 'NOTE:${'A' * 300}';
       final multiLineQr = 'InBody 570\nWT:78.4\nSMM:36.2\nPBF:15.4\n$padding';
       expect(multiLineQr.length, greaterThan(320));
 
-      // 1) Intent payload path
-      final parsed = AgentDeepLinkParser.parseIntentPayload({
-        'command': 'import_qr_measurement',
-        'rawQr': multiLineQr,
-        'dryRun': true,
-      });
-      expect(parsed.command, 'import_qr_measurement');
-      expect(parsed.args['rawQr'], equals(multiLineQr));
-      expect((parsed.args['rawQr'] as String).contains('\n'), isTrue);
-
       final store = GymStore(storage: InMemoryStorage(), seedInitialData: false);
       await store.init();
-      final intentRes = await store.agentController.handleIntentPayload({
-        'command': 'import_qr_measurement',
-        'rawQr': multiLineQr,
-        'dryRun': true,
-      });
-      expect(intentRes.ok, isTrue);
-      expect(intentRes.data?['weightKg'], closeTo(78.4, 0.01));
-      expect(intentRes.data?['skeletalMuscleMassKg'], closeTo(36.2, 0.01));
-      expect(intentRes.data?['bodyFatPercent'], closeTo(15.4, 0.01));
+      final res = await store.agentController.executeCommand(
+        'import_qr_measurement',
+        {
+          'rawQr': multiLineQr,
+          'dryRun': true,
+        },
+      );
+      expect(res.ok, isTrue);
+      expect(res.data?['weightKg'], closeTo(78.4, 0.01));
+      expect(res.data?['skeletalMuscleMassKg'], closeTo(36.2, 0.01));
+      expect(res.data?['bodyFatPercent'], closeTo(15.4, 0.01));
 
-      // 2) Deep-link URI path (URL-encoded newlines in >256-char rawQr)
-      final encodedQr = Uri.encodeQueryComponent(multiLineQr);
-      final deepLink =
-          'idgaf://agent/import_qr_measurement?rawQr=$encodedQr&dryRun=true';
-      final dlRes = await store.agentController.handleDeepLink(deepLink);
-      expect(dlRes.ok, isTrue);
-      expect(dlRes.data?['weightKg'], closeTo(78.4, 0.01));
-      expect(dlRes.data?['skeletalMuscleMassKg'], closeTo(36.2, 0.01));
-      expect(dlRes.data?['bodyFatPercent'], closeTo(15.4, 0.01));
+      // Also verify via AgentPasteProtocol (queues in Inbox, zero silent mutation)
+      final pasted = jsonEncode({
+        'command': 'import_qr_measurement',
+        'args': {'rawQr': multiLineQr, 'dryRun': true},
+      });
+      final pasteRes = await AgentPasteProtocol.executePastedInput(
+        store.agentController,
+        pasted,
+      );
+      expect(pasteRes.ok, isTrue);
+      expect(pasteRes.hasQueuedMutations, isTrue);
+      expect(store.bodyMetrics, isEmpty);
     });
 
     test('FitNotesCsvCodec neutralizes leading space and tab formula triggers',
