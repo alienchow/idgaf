@@ -1,0 +1,950 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+
+import '../models/body_metrics.dart';
+import '../models/exercise.dart';
+import '../models/routine.dart';
+import '../models/user_profile.dart';
+import '../models/workout.dart';
+import 'progression_engine.dart';
+
+/// Canonical training phase for evidence-based volume, load-retention, and
+/// nutrition phasing calculations.
+enum TrainingPhaseType {
+  cut('Cut Phase'),
+  maintain('Maintain / Recomp'),
+  bulk('Lean Bulk');
+
+  const TrainingPhaseType(this.label);
+  final String label;
+
+  /// Parses free-text or enum phase strings stored in app settings
+  /// (e.g. `'Cut Phase'`, `'Lean Bulk'`, `'Maintenance'`, `'bulk'`).
+  static TrainingPhaseType parse(String? raw) {
+    final normalized = (raw ?? '').trim().toLowerCase();
+    if (normalized.contains('cut') ||
+        normalized.contains('deficit') ||
+        normalized.contains('fat loss') ||
+        normalized.contains('diet')) {
+      return TrainingPhaseType.cut;
+    }
+    if (normalized.contains('bulk') ||
+        normalized.contains('surplus') ||
+        normalized.contains('gain') ||
+        normalized.contains('mass')) {
+      return TrainingPhaseType.bulk;
+    }
+    return TrainingPhaseType.maintain;
+  }
+}
+
+/// Weekly fractional-set volume classification per Pelland et al. (2026)
+/// *Sports Medicine* and Baz-Valle et al. (2022).
+enum VolumeZone {
+  belowMed('Below MED (<4)'),
+  building('Building'),
+  optimal('Optimal Hypertrophy'),
+  highVolume('High Volume'),
+  diminishingReturns('Diminishing Returns (>20)');
+
+  const VolumeZone(this.label);
+  final String label;
+}
+
+/// Per-muscle fractional weekly set breakdown (`1.0` direct + `0.5` synergist)
+/// across both the active routine template and the last 7 days of completed
+/// workouts.
+@immutable
+class MuscleVolumeStatus {
+  const MuscleVolumeStatus({
+    required this.muscle,
+    required this.isMajorMuscle,
+    required this.plannedDirectSets,
+    required this.plannedSynergistSets,
+    required this.plannedFractionalSets,
+    required this.actualDirectSets,
+    required this.actualSynergistSets,
+    required this.actualFractionalSets,
+    required this.plannedZone,
+    required this.actualZone,
+    required this.optimalMinSets,
+    required this.optimalMaxSets,
+    required this.guidance,
+  });
+
+  final MuscleGroup muscle;
+  final bool isMajorMuscle;
+  final double plannedDirectSets;
+  final double plannedSynergistSets;
+  final double plannedFractionalSets;
+  final double actualDirectSets;
+  final double actualSynergistSets;
+  final double actualFractionalSets;
+  final VolumeZone plannedZone;
+  final VolumeZone actualZone;
+  final int optimalMinSets;
+  final int optimalMaxSets;
+  final String guidance;
+
+  Map<String, dynamic> toJson() => {
+        'muscle': muscle.name,
+        'muscleLabel': muscle.label,
+        'isMajorMuscle': isMajorMuscle,
+        'plannedDirectSets': _round1(plannedDirectSets),
+        'plannedSynergistSets': _round1(plannedSynergistSets),
+        'plannedFractionalSets': _round1(plannedFractionalSets),
+        'actualDirectSets': _round1(actualDirectSets),
+        'actualSynergistSets': _round1(actualSynergistSets),
+        'actualFractionalSets': _round1(actualFractionalSets),
+        'plannedZone': plannedZone.name,
+        'plannedZoneLabel': plannedZone.label,
+        'actualZone': actualZone.name,
+        'actualZoneLabel': actualZone.label,
+        'optimalRangeSets': [optimalMinSets, optimalMaxSets],
+        'guidance': guidance,
+      };
+}
+
+/// Phase-specific training directive (Murphy & Koehler 2022; Robinson et al. 2024).
+@immutable
+class PhaseTrainingDirective {
+  const PhaseTrainingDirective({
+    required this.phase,
+    required this.preserveBarWeightAnchor,
+    required this.trimWorkingSetBeforeDroppingWeight,
+    required this.recommendedSetTrim,
+    required this.aggregateFatigueScore,
+    required this.targetRirSummary,
+    required this.headline,
+    required this.rationale,
+  });
+
+  final TrainingPhaseType phase;
+  final bool preserveBarWeightAnchor;
+  final bool trimWorkingSetBeforeDroppingWeight;
+  final int recommendedSetTrim;
+  final double aggregateFatigueScore;
+  final String targetRirSummary;
+  final String headline;
+  final String rationale;
+
+  Map<String, dynamic> toJson() => {
+        'phase': phase.name,
+        'phaseLabel': phase.label,
+        'preserveBarWeightAnchor': preserveBarWeightAnchor,
+        'trimWorkingSetBeforeDroppingWeight': trimWorkingSetBeforeDroppingWeight,
+        'recommendedSetTrim': recommendedSetTrim,
+        'aggregateFatigueScore': _round2(aggregateFatigueScore),
+        'targetRirSummary': targetRirSummary,
+        'headline': headline,
+        'rationale': rationale,
+      };
+}
+
+/// Strategic deload recommendation (Spiering et al., 2021 *JSCR*):
+/// volume-halved (`50%` sets), load-maintained (`100%` working bar weight),
+/// `3–4 RIR`.
+@immutable
+class DeloadRecommendation {
+  const DeloadRecommendation({
+    required this.isDeloadRecommended,
+    required this.triggerType,
+    required this.consecutiveTrainingWeeks,
+    required this.consecutiveFatigueSessions,
+    required this.aggregateFatigueScore,
+    required this.volumeMultiplier,
+    required this.maintainBarWeight,
+    required this.targetRirLabel,
+    required this.headline,
+    required this.protocolSummary,
+    required this.citation,
+  });
+
+  final bool isDeloadRecommended;
+
+  /// One of `'none'`, `'proactive'`, `'reactive'`, `'proactive_and_reactive'`.
+  final String triggerType;
+  final int consecutiveTrainingWeeks;
+  final int consecutiveFatigueSessions;
+  final double aggregateFatigueScore;
+
+  /// `0.50` (50% working sets) during a deload, `1.0` during normal training.
+  final double volumeMultiplier;
+
+  /// Always `true` per Spiering et al. (2021): keep working weight on the bar.
+  final bool maintainBarWeight;
+  final String targetRirLabel;
+  final String headline;
+  final String protocolSummary;
+  final String citation;
+
+  Map<String, dynamic> toJson() => {
+        'isDeloadRecommended': isDeloadRecommended,
+        'triggerType': triggerType,
+        'consecutiveTrainingWeeks': consecutiveTrainingWeeks,
+        'consecutiveFatigueSessions': consecutiveFatigueSessions,
+        'aggregateFatigueScore': _round2(aggregateFatigueScore),
+        'volumeMultiplier': _round2(volumeMultiplier),
+        'maintainBarWeight': maintainBarWeight,
+        'targetRirLabel': targetRirLabel,
+        'headline': headline,
+        'protocolSummary': protocolSummary,
+        'citation': citation,
+      };
+}
+
+/// Evidence-based ergogenic supplement guidance (Burke et al. 2023; Grgic et al. 2020).
+@immutable
+class ErgogenicGuidance {
+  const ErgogenicGuidance({
+    required this.creatineGramsPerDayMin,
+    required this.creatineGramsPerDayMax,
+    required this.caffeineMgMin,
+    required this.caffeineMgMax,
+    required this.caffeineMaxDailyMg,
+    required this.caffeineSleepCutoffHours,
+    required this.summary,
+  });
+
+  final double creatineGramsPerDayMin;
+  final double creatineGramsPerDayMax;
+  final int caffeineMgMin;
+  final int caffeineMgMax;
+  final int caffeineMaxDailyMg;
+  final String caffeineSleepCutoffHours;
+  final String summary;
+
+  Map<String, dynamic> toJson() => {
+        'creatineGramsPerDay': [creatineGramsPerDayMin, creatineGramsPerDayMax],
+        'caffeinePreWorkoutMg': [caffeineMgMin, caffeineMgMax],
+        'caffeineMaxDailyMg': caffeineMaxDailyMg,
+        'caffeineSleepCutoffHours': caffeineSleepCutoffHours,
+        'summary': summary,
+      };
+}
+
+/// Daily nutrition, macronutrient, and weekly scale-rate targets calibrated to
+/// [UserProfile], latest [BodyMetricEntry], and [TrainingPhaseType].
+@immutable
+class NutritionPhaseTargets {
+  const NutritionPhaseTargets({
+    required this.phase,
+    required this.referenceWeightKg,
+    this.fatFreeMassKg,
+    required this.usedFfmForProtein,
+    required this.estimatedMaintenanceKcal,
+    required this.calorieDeltaKcal,
+    required this.targetCaloriesKcal,
+    required this.proteinMinGrams,
+    required this.proteinMaxGrams,
+    required this.proteinTargetGrams,
+    required this.proteinBasisLabel,
+    required this.fatMinGrams,
+    required this.fatTargetGrams,
+    required this.fatFloorGrams,
+    required this.carbsTargetGrams,
+    required this.weeklyScaleRateLabel,
+    required this.ergogenics,
+    required this.rationale,
+  });
+
+  final TrainingPhaseType phase;
+  final double referenceWeightKg;
+  final double? fatFreeMassKg;
+  final bool usedFfmForProtein;
+  final int estimatedMaintenanceKcal;
+  final int calorieDeltaKcal;
+  final int targetCaloriesKcal;
+  final int proteinMinGrams;
+  final int proteinMaxGrams;
+  final int proteinTargetGrams;
+  final String proteinBasisLabel;
+  final int fatMinGrams;
+  final int fatTargetGrams;
+  final int fatFloorGrams;
+  final int carbsTargetGrams;
+  final String weeklyScaleRateLabel;
+  final ErgogenicGuidance ergogenics;
+  final String rationale;
+
+  Map<String, dynamic> toJson() => {
+        'phase': phase.name,
+        'phaseLabel': phase.label,
+        'referenceWeightKg': _round1(referenceWeightKg),
+        'fatFreeMassKg': fatFreeMassKg != null ? _round1(fatFreeMassKg!) : null,
+        'usedFfmForProtein': usedFfmForProtein,
+        'estimatedMaintenanceKcal': estimatedMaintenanceKcal,
+        'calorieDeltaKcal': calorieDeltaKcal,
+        'targetCaloriesKcal': targetCaloriesKcal,
+        'proteinRangeGrams': [proteinMinGrams, proteinMaxGrams],
+        'proteinTargetGrams': proteinTargetGrams,
+        'proteinBasisLabel': proteinBasisLabel,
+        'fatMinGrams': fatMinGrams,
+        'fatTargetGrams': fatTargetGrams,
+        'fatFloorGrams': fatFloorGrams,
+        'carbsTargetGrams': carbsTargetGrams,
+        'weeklyScaleRateLabel': weeklyScaleRateLabel,
+        'ergogenics': ergogenics.toJson(),
+        'rationale': rationale,
+      };
+}
+
+/// Complete peer-reviewed hypertrophy, deload, and nutrition science report.
+@immutable
+class HypertrophyScienceReport {
+  const HypertrophyScienceReport({
+    required this.evaluatedAt,
+    required this.phase,
+    required this.rawPhaseLabel,
+    required this.muscleVolumes,
+    required this.totalPlannedWeeklySets,
+    required this.totalActualLast7dSets,
+    required this.phaseDirective,
+    required this.deload,
+    required this.nutrition,
+    required this.citations,
+  });
+
+  final DateTime evaluatedAt;
+  final TrainingPhaseType phase;
+  final String rawPhaseLabel;
+  final List<MuscleVolumeStatus> muscleVolumes;
+  final double totalPlannedWeeklySets;
+  final double totalActualLast7dSets;
+  final PhaseTrainingDirective phaseDirective;
+  final DeloadRecommendation deload;
+  final NutritionPhaseTargets nutrition;
+  final List<String> citations;
+
+  Map<String, dynamic> toJson() => {
+        'evaluatedAt': evaluatedAt.toIso8601String(),
+        'phase': phase.name,
+        'phaseLabel': phase.label,
+        'rawPhaseLabel': rawPhaseLabel,
+        'totalPlannedWeeklySets': _round1(totalPlannedWeeklySets),
+        'totalActualLast7dSets': _round1(totalActualLast7dSets),
+        'muscleVolumes': muscleVolumes.map((m) => m.toJson()).toList(),
+        'phaseDirective': phaseDirective.toJson(),
+        'deload': deload.toJson(),
+        'nutrition': nutrition.toJson(),
+        'citations': citations,
+      };
+}
+
+/// Peer-reviewed Hypertrophy, Deload & Phasing Science Engine.
+///
+/// Synthesizes:
+/// - Fractional weekly volume accounting (Pelland et al., 2026 *Sports Med*;
+///   Baz-Valle et al., 2022)
+/// - Phase-aware cut load-anchor & set-trimming (Murphy & Koehler, 2022)
+/// - Volume-halved, load-maintained deloads (Spiering et al., 2021 *JSCR*)
+/// - Proximity-to-failure RIR guidance (Robinson et al., 2024; Refalo et al., 2023)
+/// - Evidence-based nutrition, FFM protein floors, hormonal fat floors, and
+///   ergogenics (Morton 2018; Helms 2014; Wycherley 2012; Whittaker & Wu 2021;
+///   Burke 2023; Grgic 2020).
+class HypertrophyScienceEngine {
+  const HypertrophyScienceEngine({
+    this.progressionEngine = const ProgressionEngine(),
+  });
+
+  final ProgressionEngine progressionEngine;
+
+  static const List<MuscleGroup> trackedHypertrophyMuscles = [
+    MuscleGroup.chest,
+    MuscleGroup.back,
+    MuscleGroup.legs,
+    MuscleGroup.shoulders,
+    MuscleGroup.biceps,
+    MuscleGroup.triceps,
+    MuscleGroup.core,
+  ];
+
+  static const Set<MuscleGroup> majorMuscles = {
+    MuscleGroup.chest,
+    MuscleGroup.back,
+    MuscleGroup.legs,
+    MuscleGroup.shoulders,
+  };
+
+  static const List<String> scientificCitations = [
+    'Pelland et al. (2026), Sports Medicine — fractional weekly volume (1.0 direct, 0.5 synergist) & MED (>=4 sets/wk)',
+    'Baz-Valle et al. (2022) — diminishing hypertrophy returns above ~20 weekly sets per muscle',
+    'Robinson et al. (2024) & Refalo et al. (2023) — 1–2 RIR compounds, 0–1 RIR isolations',
+    'Singer et al. (2024) — Bayesian meta-analysis on rest-interval recovery & hypertrophy',
+    'Spiering et al. (2021), JSCR — volume-halved (50% sets), load-maintained deload at 3–4 RIR',
+    'Murphy & Koehler (2022) — energy-deficit strength retention & cut-phase volume management',
+    'Morton et al. (2018), Helms et al. (2014), Wycherley et al. (2012) — protein targets (g/kg BW & g/kg FFM)',
+    'Whittaker & Wu (2021) — dietary fat hormonal floor (>=20% kcal, >=0.6–0.7 g/kg)',
+    'Burke et al. (2023) & Grgic et al. (2020) — creatine (3–5 g/day) & caffeine (2–3 mg/kg, <=400 mg)',
+  ];
+
+  /// Classifies fractional weekly sets for [muscle] into its hypertrophy
+  /// [VolumeZone].
+  VolumeZone classifyWeeklyVolume(double fractionalSets, MuscleGroup muscle) {
+    final safeSets = fractionalSets.isFinite ? math.max(0.0, fractionalSets) : 0.0;
+    final isMajor = majorMuscles.contains(muscle);
+    final optMin = isMajor ? 10.0 : 8.0;
+    final optMax = isMajor ? 16.0 : 12.0;
+
+    if (safeSets < 4.0) return VolumeZone.belowMed;
+    if (safeSets < optMin) return VolumeZone.building;
+    if (safeSets <= optMax) return VolumeZone.optimal;
+    if (safeSets <= 20.0) return VolumeZone.highVolume;
+    return VolumeZone.diminishingReturns;
+  }
+
+  /// Computes fractional weekly sets (`1.0` direct + `0.5` synergist) per
+  /// muscle across both [activeRoutine] and completed sessions in the last 7
+  /// days relative to [now].
+  List<MuscleVolumeStatus> computeFractionalWeeklyVolume({
+    required Routine activeRoutine,
+    required List<WorkoutSession> sessions,
+    required List<Exercise> catalog,
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+    final cutoff = clock.subtract(const Duration(days: 7));
+    final byId = {for (final ex in catalog) ex.id: ex};
+
+    final plannedDirect = {for (final m in trackedHypertrophyMuscles) m: 0.0};
+    final plannedSynergist = {for (final m in trackedHypertrophyMuscles) m: 0.0};
+    final actualDirect = {for (final m in trackedHypertrophyMuscles) m: 0.0};
+    final actualSynergist = {for (final m in trackedHypertrophyMuscles) m: 0.0};
+
+    // 1. Active routine template planned weekly volume.
+    for (final day in activeRoutine.days) {
+      for (final slot in day.exercises) {
+        final ex = byId[slot.exerciseId];
+        if (ex == null) continue;
+        final sets = slot.targetSets.clamp(0, 20).toDouble();
+        if (sets <= 0) continue;
+        if (plannedDirect.containsKey(ex.primaryMuscle)) {
+          plannedDirect[ex.primaryMuscle] =
+              plannedDirect[ex.primaryMuscle]! + sets;
+        }
+        for (final sec in ex.secondaryMuscles.toSet()) {
+          if (sec == ex.primaryMuscle) continue;
+          if (plannedSynergist.containsKey(sec)) {
+            plannedSynergist[sec] = plannedSynergist[sec]! + sets;
+          }
+        }
+      }
+    }
+
+    // 2. Last 7 days of completed workouts actual volume.
+    for (final session in sessions) {
+      final ts = session.completedAt ?? session.startedAt;
+      if (ts.isBefore(cutoff) || ts.isAfter(clock.add(const Duration(days: 1)))) {
+        continue;
+      }
+      for (final log in session.exercises) {
+        final ex = byId[log.exerciseId];
+        if (ex == null) continue;
+        final completedWorking = log.sets
+            .where((s) => !s.isWarmup && s.completed && s.effectiveReps > 0)
+            .length
+            .toDouble();
+        if (completedWorking <= 0) continue;
+        if (actualDirect.containsKey(ex.primaryMuscle)) {
+          actualDirect[ex.primaryMuscle] =
+              actualDirect[ex.primaryMuscle]! + completedWorking;
+        }
+        for (final sec in ex.secondaryMuscles.toSet()) {
+          if (sec == ex.primaryMuscle) continue;
+          if (actualSynergist.containsKey(sec)) {
+            actualSynergist[sec] = actualSynergist[sec]! + completedWorking;
+          }
+        }
+      }
+    }
+
+    return trackedHypertrophyMuscles.map((muscle) {
+      final isMajor = majorMuscles.contains(muscle);
+      final optMin = isMajor ? 10 : 8;
+      final optMax = isMajor ? 16 : 12;
+
+      final pDir = plannedDirect[muscle]!;
+      final pSyn = plannedSynergist[muscle]!;
+      final pFrac = _round1(pDir + 0.5 * pSyn);
+
+      final aDir = actualDirect[muscle]!;
+      final aSyn = actualSynergist[muscle]!;
+      final aFrac = _round1(aDir + 0.5 * aSyn);
+
+      final pZone = classifyWeeklyVolume(pFrac, muscle);
+      final aZone = classifyWeeklyVolume(aFrac, muscle);
+
+      final guidance = switch (pZone) {
+        VolumeZone.belowMed =>
+          'Below 4 fractional sets/wk MED (Pelland 2026) — add 2–4 direct sets/wk.',
+        VolumeZone.building =>
+          'Solid maintenance/building volume; optimal growth sweet spot is $optMin–$optMax fractional sets/wk.',
+        VolumeZone.optimal =>
+          'Inside the $optMin–$optMax fractional sets/wk hypertrophy sweet spot (Pelland 2026).',
+        VolumeZone.highVolume =>
+          'High specialization volume ($pFrac sets/wk) — monitor recovery closely.',
+        VolumeZone.diminishingReturns =>
+          'Above 20 fractional sets/wk — diminishing returns & excess fatigue risk (Baz-Valle 2022).',
+      };
+
+      return MuscleVolumeStatus(
+        muscle: muscle,
+        isMajorMuscle: isMajor,
+        plannedDirectSets: pDir,
+        plannedSynergistSets: pSyn,
+        plannedFractionalSets: pFrac,
+        actualDirectSets: aDir,
+        actualSynergistSets: aSyn,
+        actualFractionalSets: aFrac,
+        plannedZone: pZone,
+        actualZone: aZone,
+        optimalMinSets: optMin,
+        optimalMaxSets: optMax,
+        guidance: guidance,
+      );
+    }).toList(growable: false);
+  }
+
+  /// Evaluates phase-specific training rules (Murphy & Koehler 2022):
+  /// during a Cut, bar weight is preserved as the muscle-retention anchor and
+  /// 1 working set is trimmed before dropping weight when fatigue >= 0.55.
+  PhaseTrainingDirective evaluatePhaseTrainingDirective({
+    required TrainingPhaseType phase,
+    required double aggregateFatigueScore,
+  }) {
+    final safeFatigue =
+        aggregateFatigueScore.isFinite ? aggregateFatigueScore.clamp(0.0, 1.0) : 0.0;
+    const rirSummary = '1–2 RIR compounds · 0–1 RIR isolations';
+
+    if (phase == TrainingPhaseType.cut) {
+      final shouldTrimSet = safeFatigue >= 0.55;
+      return PhaseTrainingDirective(
+        phase: phase,
+        preserveBarWeightAnchor: true,
+        trimWorkingSetBeforeDroppingWeight: shouldTrimSet,
+        recommendedSetTrim: shouldTrimSet ? 1 : 0,
+        aggregateFatigueScore: safeFatigue,
+        targetRirSummary: rirSummary,
+        headline: shouldTrimSet
+            ? 'Cut Fatigue (${(safeFatigue * 100).round()}%): Trim 1 Set, Keep Bar Weight'
+            : 'Cut Anchor: Preserve Working Bar Weight',
+        rationale: shouldTrimSet
+            ? 'Fatigue reached ${(safeFatigue * 100).round()}% (>=55%) in a caloric deficit. Trim 1 working set per lift BEFORE reducing bar weight to preserve mechanical tension and lean mass (Murphy & Koehler 2022).'
+            : 'In a cut, treat working bar weight as your primary muscle-retention anchor. Keep intensity high ($rirSummary) and trim volume before load if fatigue climbs >=55% (Murphy & Koehler 2022).',
+      );
+    }
+
+    if (phase == TrainingPhaseType.bulk) {
+      return PhaseTrainingDirective(
+        phase: phase,
+        preserveBarWeightAnchor: false,
+        trimWorkingSetBeforeDroppingWeight: false,
+        recommendedSetTrim: 0,
+        aggregateFatigueScore: safeFatigue,
+        targetRirSummary: rirSummary,
+        headline: 'Lean Bulk: Progressive Overload Focus',
+        rationale:
+            'Caloric surplus supports progressive load & volume accumulation inside optimal fractional weekly sets ($rirSummary).',
+      );
+    }
+
+    return PhaseTrainingDirective(
+      phase: phase,
+      preserveBarWeightAnchor: true,
+      trimWorkingSetBeforeDroppingWeight: false,
+      recommendedSetTrim: 0,
+      aggregateFatigueScore: safeFatigue,
+      targetRirSummary: rirSummary,
+      headline: 'Maintenance: Consolidate Strength & Technique',
+      rationale:
+          'At energy maintenance, prioritize clean progressive tension ($rirSummary) and consistent weekly fractional volume.',
+    );
+  }
+
+  /// Evaluates proactive (>=6 continuous training weeks) and reactive (>=2
+  /// consecutive performance-dip/high-fatigue sessions) deload triggers.
+  /// Prescribes a Spiering et al. (2021) volume-halved, load-maintained deload.
+  DeloadRecommendation evaluateDeload({
+    required List<WorkoutSession> sessions,
+    required List<Exercise> catalog,
+    double? aggregateFatigueOverride,
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+    final maxAllowedTs = clock.add(const Duration(days: 1));
+    final completedSessions = sessions.where((s) {
+      final ts = s.completedAt ?? s.startedAt;
+      return s.completedSetCount > 0 && !ts.isAfter(maxAllowedTs);
+    }).toList()
+      ..sort((a, b) => (a.completedAt ?? a.startedAt)
+          .compareTo(b.completedAt ?? b.startedAt));
+
+    // 1. Count consecutive continuous training weeks since last deload / low-volume week.
+    final weeklySets = <int, int>{};
+    for (final s in completedSessions) {
+      final ts = s.completedAt ?? s.startedAt;
+      final weeksAgo = clock.difference(ts).inDays ~/ 7;
+      if (weeksAgo < 0 || weeksAgo >= 16) continue;
+      weeklySets[weeksAgo] = (weeklySets[weeksAgo] ?? 0) + s.completedSetCount;
+    }
+
+    // Compute median across completed prior weeks (w >= 1) when available so
+    // an in-progress Week 0 does not skew the baseline.
+    final priorNonZeroWeeks = [
+      for (final entry in weeklySets.entries)
+        if (entry.key >= 1 && entry.value > 0) entry.value,
+    ]..sort();
+    final allNonZeroWeeks = weeklySets.values.where((v) => v > 0).toList()
+      ..sort();
+    final baselineWeeks =
+        priorNonZeroWeeks.isNotEmpty ? priorNonZeroWeeks : allNonZeroWeeks;
+    final medianWeeklySets = baselineWeeks.isEmpty
+        ? 0.0
+        : baselineWeeks[baselineWeeks.length ~/ 2].toDouble();
+    final lowVolumeThreshold = medianWeeklySets * 0.55;
+
+    var consecutiveWeeks = 0;
+    final week0Sets = weeklySets[0] ?? 0;
+    // An in-progress Week 0 (e.g. Session 1 of 3 completed) must NEVER break
+    // a 6-week completed streak; only count Week 0 if it already exceeds the
+    // low-volume threshold, and always inspect completed prior weeks w >= 1.
+    if (week0Sets > 0 &&
+        (medianWeeklySets < 8 || week0Sets > lowVolumeThreshold)) {
+      consecutiveWeeks++;
+    }
+    for (var w = 1; w < 16; w++) {
+      final sets = weeklySets[w] ?? 0;
+      if (sets <= 0 || (medianWeeklySets >= 8 && sets <= lowVolumeThreshold)) {
+        break;
+      }
+      consecutiveWeeks++;
+    }
+
+    // 2. Detect reactive fatigue / performance dip across consecutive recent sessions.
+    var consecutiveFatigueSessions = 0;
+    var streakActive = true;
+    var recentFatigueSum = 0.0;
+    var recentFatigueCount = 0;
+    final recentTail = completedSessions.length > 6
+        ? completedSessions.sublist(completedSessions.length - 6)
+        : completedSessions;
+
+    for (var i = recentTail.length - 1; i >= 0; i--) {
+      final s = recentTail[i];
+      var workingSets = 0;
+      var completedWorking = 0;
+      var hitTarget = 0;
+      var rpeSum = 0.0;
+      var rpeCount = 0;
+
+      for (final log in s.exercises) {
+        final wSets = log.sets.where((st) => !st.isWarmup).toList();
+        final anyAttempt =
+            wSets.any((st) => st.completed || (st.actualReps ?? 0) > 0);
+        if (!anyAttempt) continue;
+        for (final st in wSets) {
+          workingSets++;
+          if (st.completed) {
+            completedWorking++;
+            if (st.effectiveReps >= st.targetReps) hitTarget++;
+          }
+          if (st.rpe != null && st.rpe!.isFinite) {
+            rpeSum += st.rpe!.clamp(1.0, 10.0);
+            rpeCount++;
+          }
+        }
+      }
+
+      if (workingSets == 0) continue;
+      final compRate = completedWorking / workingSets;
+      final hitRate = completedWorking > 0 ? hitTarget / completedWorking : 0.0;
+      final avgRpe = rpeCount > 0 ? rpeSum / rpeCount : null;
+
+      var sessionFatigue = 0.0;
+      if (compRate < 0.85) sessionFatigue += (0.85 - compRate) * 1.4;
+      if (hitRate < 0.80) sessionFatigue += (0.80 - hitRate) * 0.9;
+      if (avgRpe != null && avgRpe >= 8.8) {
+        sessionFatigue += ((avgRpe - 8.5) / 1.5) * 0.45;
+      }
+      sessionFatigue = sessionFatigue.clamp(0.0, 1.0);
+
+      if (recentFatigueCount < 3) {
+        recentFatigueSum += sessionFatigue;
+        recentFatigueCount++;
+      }
+
+      final isDipSession =
+          compRate < 0.80 || hitRate < 0.70 || (avgRpe != null && avgRpe >= 9.2) || sessionFatigue >= 0.55;
+      if (streakActive) {
+        if (isDipSession) {
+          consecutiveFatigueSessions++;
+        } else {
+          streakActive = false;
+        }
+      }
+    }
+
+    final aggregateFatigue = (aggregateFatigueOverride != null &&
+            aggregateFatigueOverride.isFinite)
+        ? aggregateFatigueOverride.clamp(0.0, 1.0)
+        : (recentFatigueCount > 0 ? recentFatigueSum / recentFatigueCount : 0.0);
+
+    final proactive = consecutiveWeeks >= 6;
+    final reactive = consecutiveFatigueSessions >= 2 || aggregateFatigue >= 0.65;
+    final recommended = proactive || reactive;
+
+    final triggerType = switch ((proactive, reactive)) {
+      (true, true) => 'proactive_and_reactive',
+      (true, false) => 'proactive',
+      (false, true) => 'reactive',
+      (false, false) => 'none',
+    };
+
+    final headline = switch (triggerType) {
+      'proactive_and_reactive' =>
+        'Deload Week Recommended ($consecutiveWeeks wks continuous + fatigue dip)',
+      'proactive' =>
+        'Proactive Deload Window ($consecutiveWeeks Continuous Weeks)',
+      'reactive' => consecutiveFatigueSessions >= 2
+          ? 'Reactive Deload Triggered ($consecutiveFatigueSessions Consecutive High-Fatigue Sessions)'
+          : 'Reactive Deload Triggered (Elevated Fatigue ${(aggregateFatigue * 100).round()}%)',
+      _ => 'Training Ready — No Deload Needed ($consecutiveWeeks/6 wks)',
+    };
+
+    final protocolSummary = recommended
+        ? 'Volume-halved, load-maintained deload (Spiering et al. 2021): cut working sets by 50%, KEEP your working weight on the bar, and stop each set at 3–4 RIR for 1 week.'
+        : 'Continue normal progressive loading ($consecutiveWeeks continuous weeks logged; proactive deload window opens at 6+ weeks or after 2+ consecutive performance dips).';
+
+    return DeloadRecommendation(
+      isDeloadRecommended: recommended,
+      triggerType: triggerType,
+      consecutiveTrainingWeeks: consecutiveWeeks,
+      consecutiveFatigueSessions: consecutiveFatigueSessions,
+      aggregateFatigueScore: _round2(aggregateFatigue),
+      volumeMultiplier: recommended ? 0.50 : 1.0,
+      maintainBarWeight: true,
+      targetRirLabel: recommended ? '3–4 RIR' : '1–2 RIR',
+      headline: headline,
+      protocolSummary: protocolSummary,
+      citation:
+          'Spiering et al. (2021) JSCR — volume-halved (50% sets), load-maintained deload at 3–4 RIR',
+    );
+  }
+
+  /// Computes evidence-based daily nutrition, protein (FFM-based in Cut when
+  /// BF% is available), hormonal fat floors, carbs, weekly scale rate, and
+  /// ergogenic supplement targets.
+  NutritionPhaseTargets computeNutritionTargets({
+    required UserProfile profile,
+    required TrainingPhaseType phase,
+    BodyMetricEntry? latestBodyMetric,
+    int weeklyTrainingDays = 4,
+  }) {
+    final hasValidMetricWeight = latestBodyMetric != null &&
+        latestBodyMetric.weightKg.isFinite &&
+        latestBodyMetric.weightKg > 0;
+    final weightKg =
+        hasValidMetricWeight ? latestBodyMetric.weightKg.clamp(35.0, 220.0) : 75.0;
+    final bodyFatPct = (hasValidMetricWeight &&
+            latestBodyMetric.bodyFatPercent != null &&
+            latestBodyMetric.bodyFatPercent!.isFinite)
+        ? latestBodyMetric.bodyFatPercent!.clamp(3.0, 60.0)
+        : null;
+    final ffmKg = bodyFatPct != null
+        ? double.parse((weightKg * (1.0 - bodyFatPct / 100.0)).toStringAsFixed(1))
+        : null;
+
+    final safeHeightCm =
+        profile.heightCm.isFinite ? profile.heightCm.clamp(120.0, 230.0) : 175.0;
+    final safeAge = profile.age.clamp(16, 95);
+
+    // Estimate BMR: Katch-McArdle when FFM is known, Mifflin-St Jeor otherwise.
+    final rawBmr = ffmKg != null
+        ? 370.0 + (21.6 * ffmKg)
+        : (10.0 * weightKg) +
+            (6.25 * safeHeightCm) -
+            (5.0 * safeAge) +
+            (profile.sex == BiologicalSex.male ? 5.0 : -161.0);
+    final bmr = rawBmr.isFinite ? rawBmr : 1650.0;
+    final activityFactor = switch (weeklyTrainingDays.clamp(1, 7)) {
+      <= 2 => 1.42,
+      3 => 1.50,
+      4 => 1.55,
+      5 => 1.60,
+      _ => 1.65,
+    };
+    final maintenanceKcal = (bmr * activityFactor).round().clamp(1400, 5500);
+
+    final int calorieDelta;
+    final int targetKcal;
+    final int proteinMinG;
+    final int proteinMaxG;
+    final int proteinTargetG;
+    final bool usedFfm;
+    final String proteinBasis;
+    final int fatMinG;
+    final int fatTargetG;
+    final int fatFloorG;
+    final String scaleRateLabel;
+    final String rationale;
+
+    switch (phase) {
+      case TrainingPhaseType.bulk:
+        calorieDelta = (maintenanceKcal * 0.075).round().clamp(150, 300);
+        targetKcal = maintenanceKcal + calorieDelta;
+        usedFfm = false;
+        proteinMinG = (weightKg * 1.6).round();
+        proteinMaxG = (weightKg * 2.0).round();
+        proteinTargetG = (weightKg * 1.8).round();
+        proteinBasis = '1.6–2.0 g/kg BW (Morton et al. 2018)';
+        fatFloorG = (weightKg * 0.7).round();
+        fatMinG = math.max(fatFloorG, (targetKcal * 0.25 / 9.0).round());
+        fatTargetG = math.max(fatFloorG, (targetKcal * 0.275 / 9.0).round());
+        scaleRateLabel = '+0.10–0.25% BW/wk';
+        rationale =
+            'Conservative +5–10% lean-bulk surplus (+$calorieDelta kcal/day) maximizes hypertrophy while minimizing fat gain; protein at 1.6–2.0 g/kg BW and fats at 25–30% (>=0.7 g/kg).';
+
+      case TrainingPhaseType.cut:
+        final sexFloorKcal = profile.sex == BiologicalSex.male ? 1500 : 1200;
+        final minSafeKcal = math.min(sexFloorKcal, maintenanceKcal);
+        final rawDeficit = (maintenanceKcal * 0.16).round().clamp(300, 500);
+        targetKcal = math.max(minSafeKcal, maintenanceKcal - rawDeficit);
+        calorieDelta = targetKcal - maintenanceKcal;
+        if (ffmKg != null) {
+          usedFfm = true;
+          proteinMinG = (ffmKg * 2.3).round();
+          proteinMaxG = (ffmKg * 3.1).round();
+          proteinTargetG = (ffmKg * 2.7).round();
+          proteinBasis = '2.3–3.1 g/kg FFM (Helms et al. 2014)';
+        } else {
+          usedFfm = false;
+          proteinMinG = (weightKg * 2.0).round();
+          proteinMaxG = (weightKg * 2.4).round();
+          proteinTargetG = (weightKg * 2.2).round();
+          proteinBasis = '2.0–2.4 g/kg BW (Wycherley et al. 2012)';
+        }
+        fatFloorG = (weightKg * 0.6).round();
+        fatMinG = math.max(fatFloorG, (targetKcal * 0.20 / 9.0).round());
+        fatTargetG = math.max(fatMinG, (targetKcal * 0.22 / 9.0).round());
+        scaleRateLabel = '-0.50–1.00% BW/wk';
+        rationale =
+            'Controlled $calorieDelta kcal/day deficit (-300 to -500 kcal) with elevated protein ($proteinBasis) to protect lean mass (Murphy & Koehler 2022) and fats >=20% / >=0.6 g/kg hormonal floor (Whittaker & Wu 2021).';
+
+      case TrainingPhaseType.maintain:
+        calorieDelta = 0;
+        targetKcal = maintenanceKcal;
+        usedFfm = false;
+        proteinMinG = (weightKg * 1.8).round();
+        proteinMaxG = (weightKg * 2.2).round();
+        proteinTargetG = (weightKg * 2.0).round();
+        proteinBasis = '1.8–2.2 g/kg BW (Morton et al. 2018)';
+        fatFloorG = (weightKg * 0.7).round();
+        fatMinG = math.max(fatFloorG, (targetKcal * 0.23 / 9.0).round());
+        fatTargetG = math.max(fatFloorG, (targetKcal * 0.25 / 9.0).round());
+        scaleRateLabel = '±0.20% BW/wk';
+        rationale =
+            'Energy maintenance (0% delta) with 1.8–2.2 g/kg BW protein and ~25% dietary fats supports strength consolidation and body recomposition.';
+    }
+
+    final remainingKcal = targetKcal - (proteinTargetG * 4) - (fatTargetG * 9);
+    final carbsTargetG = math.max(50, (remainingKcal / 4.0).round());
+
+    final caffMin = (weightKg * 2.0).round().clamp(70, 400);
+    final caffMax = (weightKg * 3.0).round().clamp(caffMin, 400);
+    final ergogenics = ErgogenicGuidance(
+      creatineGramsPerDayMin: 3.0,
+      creatineGramsPerDayMax: 5.0,
+      caffeineMgMin: caffMin,
+      caffeineMgMax: caffMax,
+      caffeineMaxDailyMg: 400,
+      caffeineSleepCutoffHours: '>8–12h pre-bed',
+      summary:
+          'Creatine monohydrate 3–5 g/day daily (Burke 2023); Caffeine $caffMin–$caffMax mg (2–3 mg/kg, <=400 mg cap) pre-workout, >8–12h before sleep (Grgic 2020).',
+    );
+
+    return NutritionPhaseTargets(
+      phase: phase,
+      referenceWeightKg: _round1(weightKg),
+      fatFreeMassKg: ffmKg,
+      usedFfmForProtein: usedFfm,
+      estimatedMaintenanceKcal: maintenanceKcal,
+      calorieDeltaKcal: calorieDelta,
+      targetCaloriesKcal: targetKcal,
+      proteinMinGrams: proteinMinG,
+      proteinMaxGrams: proteinMaxG,
+      proteinTargetGrams: proteinTargetG,
+      proteinBasisLabel: proteinBasis,
+      fatMinGrams: fatMinG,
+      fatTargetGrams: fatTargetG,
+      fatFloorGrams: fatFloorG,
+      carbsTargetGrams: carbsTargetG,
+      weeklyScaleRateLabel: scaleRateLabel,
+      ergogenics: ergogenics,
+      rationale: rationale,
+    );
+  }
+
+  /// Generates the full [HypertrophyScienceReport] combining fractional weekly
+  /// volume, phase-aware cut/bulk directives, strategic deload status, and
+  /// nutrition/ergogenic targets.
+  HypertrophyScienceReport generateReport({
+    required Routine activeRoutine,
+    required List<WorkoutSession> sessions,
+    required List<Exercise> catalog,
+    required UserProfile userProfile,
+    required String rawTrainingPhase,
+    BodyMetricEntry? latestBodyMetric,
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+    final phase = TrainingPhaseType.parse(rawTrainingPhase);
+    final muscleVolumes = computeFractionalWeeklyVolume(
+      activeRoutine: activeRoutine,
+      sessions: sessions,
+      catalog: catalog,
+      now: clock,
+    );
+    final deload = evaluateDeload(
+      sessions: sessions,
+      catalog: catalog,
+      now: clock,
+    );
+    final phaseDirective = evaluatePhaseTrainingDirective(
+      phase: phase,
+      aggregateFatigueScore: deload.aggregateFatigueScore,
+    );
+    final nutrition = computeNutritionTargets(
+      profile: userProfile,
+      phase: phase,
+      latestBodyMetric: latestBodyMetric,
+      weeklyTrainingDays: activeRoutine.days.length.clamp(1, 7),
+    );
+
+    final totalPlanned = _round1(
+      muscleVolumes.fold<double>(0.0, (s, m) => s + m.plannedFractionalSets),
+    );
+    final totalActual = _round1(
+      muscleVolumes.fold<double>(0.0, (s, m) => s + m.actualFractionalSets),
+    );
+
+    return HypertrophyScienceReport(
+      evaluatedAt: clock,
+      phase: phase,
+      rawPhaseLabel: rawTrainingPhase,
+      muscleVolumes: muscleVolumes,
+      totalPlannedWeeklySets: totalPlanned,
+      totalActualLast7dSets: totalActual,
+      phaseDirective: phaseDirective,
+      deload: deload,
+      nutrition: nutrition,
+      citations: scientificCitations,
+    );
+  }
+}
+
+double _round1(double v) =>
+    v.isFinite ? double.parse(v.toStringAsFixed(1)) : 0.0;
+
+double _round2(double v) =>
+    v.isFinite ? double.parse(v.toStringAsFixed(2)) : 0.0;

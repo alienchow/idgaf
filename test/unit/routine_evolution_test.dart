@@ -508,7 +508,7 @@ void main() {
           weightKg: 140.0,
           targetReps: 10,
           setCount: 4,
-          rpe: 8.0,
+          rpe: 7.0,
         ),
         _buildSession(
           id: 'm2',
@@ -517,7 +517,7 @@ void main() {
           weightKg: 140.0,
           targetReps: 10,
           setCount: 4,
-          rpe: 7.5,
+          rpe: 7.0,
         ),
       ];
       final plan = engine.planDayAdjustments(
@@ -529,7 +529,7 @@ void main() {
       final adj = plan.adjustments.single;
       expect(adj.action, equals(DayAdjustmentAction.readyToProgress));
       expect(adj.hasChange, isTrue);
-      expect(adj.recommendedWeightKg, greaterThan(140.0));
+      expect(adj.recommendedWeightKg, equals(145.0));
       expect(adj.recommendedReps, equals(10));
       expect(adj.recommendedSets, equals(4));
     });
@@ -565,7 +565,7 @@ void main() {
           weightKg: 140.0,
           targetReps: 10,
           setCount: 4,
-          rpe: 8.0,
+          rpe: 7.0,
         ),
         _buildSession(
           id: 'rec2',
@@ -574,7 +574,7 @@ void main() {
           weightKg: 140.0,
           targetReps: 10,
           setCount: 4,
-          rpe: 7.5,
+          rpe: 7.0,
         ),
       ];
       final plan = engine.planDayAdjustments(
@@ -587,7 +587,7 @@ void main() {
       expect(adj.recentSessionsUsed, equals(2));
       expect(adj.currentWeightKg, equals(140.0));
       expect(adj.action, equals(DayAdjustmentAction.readyToProgress));
-      expect(adj.recommendedWeightKg, equals(142.5));
+      expect(adj.recommendedWeightKg, equals(145.0));
     });
 
     test('skipped/unattempted exercises in early-finished workouts do NOT trigger fatigueDeload',
@@ -664,7 +664,7 @@ void main() {
     });
 
     test(
-        '+2 actual-rep overshoot (targetReps 10, actualReps 12 @ 140 kg, RPE 8.5) keeps currentWeightKg == 140.0 and triggers readyToProgress (140.0 -> 142.5 kg)',
+        '+2 actual-rep overshoot (targetReps 10, actualReps 12 @ 140 kg, RPE 8.0) keeps currentWeightKg == 140.0 and triggers readyToProgress (140.0 -> 145.0 kg)',
         () {
       final sessions = [
         _buildSession(
@@ -675,7 +675,7 @@ void main() {
           targetReps: 10,
           actualReps: 10,
           setCount: 4,
-          rpe: 8.8,
+          rpe: 8.0,
         ),
         _buildSession(
           id: 'ov2',
@@ -685,7 +685,7 @@ void main() {
           targetReps: 10,
           actualReps: 12,
           setCount: 4,
-          rpe: 8.5,
+          rpe: 8.0,
         ),
       ];
       final plan = engine.planDayAdjustments(
@@ -697,7 +697,7 @@ void main() {
       final adj = plan.adjustments.single;
       expect(adj.currentWeightKg, equals(140.0));
       expect(adj.action, equals(DayAdjustmentAction.readyToProgress));
-      expect(adj.recommendedWeightKg, equals(142.5));
+      expect(adj.recommendedWeightKg, equals(145.0));
       expect(adj.recommendedReps, equals(10));
     });
 
@@ -1014,7 +1014,7 @@ void main() {
           .map((t) => t.name)
           .toSet();
       expect(schemaNames, equals(store.agentController.allowedCommands));
-      expect(schemaNames.length, equals(42));
+      expect(schemaNames.length, equals(43));
       for (final cmd in schemaNames) {
         final res = await store.agentController.executeCommand(cmd, const {});
         expect(
@@ -1041,7 +1041,7 @@ void main() {
           setId: s.id,
           weightKg: 140.0,
           actualReps: 10,
-          rpe: 7.5,
+          rpe: 7.0,
           completed: true,
         );
       }
@@ -1060,7 +1060,7 @@ void main() {
           setId: s.id,
           weightKg: 140.0,
           actualReps: 10,
-          rpe: 7.5,
+          rpe: 7.0,
           completed: true,
         );
       }
@@ -1103,7 +1103,7 @@ void main() {
           .firstWhere((a) => a.exerciseId == 'ex_leg_press');
       expect(legAdj.action, equals(DayAdjustmentAction.readyToProgress));
       expect(legAdj.currentWeightKg, equals(140.0));
-      expect(legAdj.recommendedWeightKg, equals(142.5));
+      expect(legAdj.recommendedWeightKg, equals(145.0));
 
       // Dismissing keeps all working sets at 140.0 kg baseline.
       store.dismissActiveDayAdjustments();
@@ -1138,7 +1138,7 @@ void main() {
       expect(updatedLegWorkingSets.first.completed, isTrue);
       expect(updatedLegWorkingSets.first.weightKg, equals(140.0));
       for (final s in updatedLegWorkingSets.skip(1)) {
-        expect(s.weightKg, equals(142.5));
+        expect(s.weightKg, equals(145.0));
         expect(s.targetReps, equals(10));
       }
 

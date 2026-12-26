@@ -162,11 +162,16 @@ void main() {
       expect(transferPred.source, PredictionSource.priorBlend);
       expect(transferPred.rationale, contains('AI Coach: estimated from'));
       expect(transferPred.rationale, contains(bench.name));
-      // Barbell -> Dumbbell per-hand ~0.40x of bench 1RM, snapped to 2.0 kg.
+      // Barbell -> Dumbbell per-hand ~0.40x of bench 1RM, snapped to commercial
+      // dumbbell rack increment (2.0 kg < 10 kg, 2.5 kg >= 10 kg).
       expect(transferPred.estimated1RmKg,
           closeTo(benchPred.estimated1RmKg * 0.40, 0.2));
       expect(transferPred.recommendedWeightKg, greaterThan(0.0));
-      expect(transferPred.recommendedWeightKg % 2.0, closeTo(0.0, 1e-6));
+      final expectedInc = weightIncrementKgFor(
+        coldDb,
+        referenceWeightKg: transferPred.recommendedWeightKg,
+      );
+      expect(transferPred.recommendedWeightKg % expectedInc, closeTo(0.0, 1e-6));
 
       // Swap it into an active workout and verify One-Thumb rep adjustment works smoothly.
       final day = store.activeRoutine.days.firstWhere(

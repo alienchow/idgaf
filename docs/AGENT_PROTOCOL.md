@@ -59,7 +59,7 @@ Any ```` ```json ... ``` ```` fenced block embedded in a normal chat explanation
 
 ---
 
-## Complete Command Reference (42 Commands)
+## Complete Command Reference (43 Commands)
 
 ### Read-Only Commands (Execute Immediately → Copyable JSON)
 
@@ -78,6 +78,7 @@ Any ```` ```json ... ``` ```` fenced block embedded in a normal chat explanation
 | `get_audit_log` | `limit?` (1..100, default 25) | Read agent audit log entries. |
 | `get_profile` | — | Read user demographic profile and physique goal preset. |
 | `get_physique_targets` | — | Compute healthy BMI/BF% bands and target weight/BF%/SMM/FFMI. |
+| `get_science_insights` | — | Compute peer-reviewed fractional weekly volume per muscle (Pelland 2026 / Baz-Valle 2022), cut/bulk training directive (Murphy & Koehler 2022), Spiering (2021) deload recommendation, and daily nutrition/ergogenic targets. |
 | `evaluate_routine_evolution` | `routineId?`, `minTenureDays?` (90..180) | Stability-first ML routine evolution audit. |
 | `plan_day_adjustments` | `dayId?`, `routineId?`, `recentWindowDays?` (30..180) | Consistency-first 90-day ML readiness planner for a training day. |
 

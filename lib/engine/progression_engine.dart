@@ -54,6 +54,59 @@ class WarmupPlan {
   final bool firstSetLagDetected;
 }
 
+/// Per-set working target produced by [ProgressionEngine.predictWorkingSetSequence],
+/// incorporating personal intra-exercise fatigue decay, rest-interval recovery
+/// (Singer et al., 2024), intra-session prior-exercise fatigue, and automatic
+/// real-increment back-off to preserve the target hypertrophy rep range at the
+/// prescribed RIR (Robinson et al., 2024; Refalo et al., 2023).
+class SequentialSetTarget {
+  const SequentialSetTarget({
+    required this.setIndex,
+    required this.weightKg,
+    required this.targetReps,
+    required this.targetRirLabel,
+    required this.predictedFatigueDropPct,
+    required this.isBackoffForRepRange,
+    required this.rationale,
+  });
+
+  /// 0-based working set index (0 = Set 1, 1 = Set 2, ...).
+  final int setIndex;
+
+  /// Realistic equipment-snapped load in kg for this working set.
+  final double weightKg;
+
+  /// Fatigue-adjusted target reps staying within the target rep band.
+  final int targetReps;
+
+  /// Prescribed proximity to failure (e.g. '1–2 RIR', '0–1 RIR', '3–4 RIR').
+  final String targetRirLabel;
+
+  /// Cumulative predicted fatigue drop (%) relative to a fresh Set 1.
+  final double predictedFatigueDropPct;
+
+  /// True when load was stepped down by 1–2 real equipment increments so the
+  /// lifter remains inside their target rep floor under cumulative fatigue.
+  final bool isBackoffForRepRange;
+
+  /// Human-readable coaching rationale for this working set.
+  final String rationale;
+
+  /// 1-based working set number (1, 2, 3, ...).
+  int get setNumber => setIndex + 1;
+
+  Map<String, dynamic> toJson() => {
+        'setIndex': setIndex,
+        'setNumber': setNumber,
+        'weightKg': weightKg,
+        'targetReps': targetReps,
+        'targetRirLabel': targetRirLabel,
+        'predictedFatigueDropPct': predictedFatigueDropPct,
+        'isBackoffForRepRange': isBackoffForRepRange,
+        'rationale': rationale,
+      };
+}
+
 /// On-device Machine Learning progression engine.
 ///
 /// Combines:
@@ -233,32 +286,111 @@ class ProgressionEngine {
     return result;
   }
 
-  /// Snaps a raw weight in kg to the nearest realistic equipment increment.
+  /// Snaps a raw weight in kg to the nearest realistic commercial-gym equipment
+  /// increment (never returning absurd fractional weights like 6.35 kg).
   double snapWeightKg(double weightKg, Exercise exercise) {
-    if (!weightKg.isFinite || weightKg <= 0 || exercise.isBodyweight) {
+    if (!weightKg.isFinite || weightKg <= 0) {
       return 0.0;
     }
-    final inc = exercise.weightIncrementKg;
-    if (inc <= 0) {
-      return double.parse(weightKg.clamp(0.0, 500.0).toStringAsFixed(1));
+    if (exercise.isBodyweight && exercise.id != 'ex_weighted_dip') {
+      return 0.0;
     }
-    final snapped = (weightKg / inc).round() * inc;
+    final clamped = weightKg.clamp(0.0, 500.0);
+
+    if (exercise.equipment == EquipmentType.dumbbell) {
+      // Commercial rack: 2, 4, 6, 8, 10, 12.5, 15, 17.5, 20, 22.5, 25...
+      if (clamped <= 10.0) {
+        final snapped = (clamped / 2.0).round() * 2.0;
+        return double.parse(snapped.clamp(2.0, 10.0).toStringAsFixed(2));
+      }
+      final snapped = (clamped / 2.5).round() * 2.5;
+      return double.parse(snapped.clamp(10.0, 500.0).toStringAsFixed(2));
+    }
+
+    if (exercise.equipment == EquipmentType.kettlebell) {
+      final snapped = (clamped / 4.0).round() * 4.0;
+      return double.parse(snapped.clamp(8.0, 500.0).toStringAsFixed(2));
+    }
+
+    final inc = weightIncrementKgFor(exercise, referenceWeightKg: clamped);
+    if (inc <= 0) {
+      return 0.0;
+    }
+    final snapped = (clamped / inc).round() * inc;
     return double.parse(snapped.clamp(inc, 500.0).toStringAsFixed(2));
   }
 
   /// Snaps a raw weight in kg DOWN to the nearest realistic equipment increment
   /// so safety ceilings are never exceeded by rounding up.
   double snapDownWeightKg(double weightKg, Exercise exercise) {
-    if (!weightKg.isFinite || weightKg <= 0 || exercise.isBodyweight) {
+    if (!weightKg.isFinite || weightKg <= 0) {
       return 0.0;
     }
-    final inc = exercise.weightIncrementKg;
-    if (inc <= 0) {
-      return double.parse(weightKg.clamp(0.0, 500.0).toStringAsFixed(1));
+    if (exercise.isBodyweight && exercise.id != 'ex_weighted_dip') {
+      return 0.0;
     }
-    final snapped = (weightKg / inc).floor() * inc;
+    final clamped = weightKg.clamp(0.0, 500.0);
+
+    if (exercise.equipment == EquipmentType.dumbbell) {
+      if (clamped < 10.0) {
+        final snapped = (clamped / 2.0).floor() * 2.0;
+        return double.parse((snapped <= 0 ? 2.0 : snapped).clamp(2.0, 10.0).toStringAsFixed(2));
+      }
+      final snapped = (clamped / 2.5).floor() * 2.5;
+      return double.parse(snapped.clamp(10.0, 500.0).toStringAsFixed(2));
+    }
+
+    if (exercise.equipment == EquipmentType.kettlebell) {
+      final snapped = (clamped / 4.0).floor() * 4.0;
+      return double.parse(snapped.clamp(8.0, 500.0).toStringAsFixed(2));
+    }
+
+    final inc = weightIncrementKgFor(exercise, referenceWeightKg: clamped);
+    if (inc <= 0) {
+      return 0.0;
+    }
+    final snapped = (clamped / inc).floor() * inc;
     if (snapped <= 0) return inc;
     return double.parse(snapped.clamp(inc, 500.0).toStringAsFixed(2));
+  }
+
+  /// Steps [weightKg] UP by exactly 1 realistic equipment increment, handling
+  /// variable-increment racks such as commercial dumbbells (8 -> 10 -> 12.5).
+  double stepUpWeightKg(double weightKg, Exercise exercise) {
+    if (!weightKg.isFinite || weightKg <= 0) return 0.0;
+    if (exercise.isBodyweight && exercise.id != 'ex_weighted_dip') return 0.0;
+    final base = snapWeightKg(weightKg, exercise);
+    final inc = weightIncrementKgFor(exercise, referenceWeightKg: base);
+    if (inc <= 0) return base;
+    return snapWeightKg(base + inc, exercise);
+  }
+
+  /// Steps [weightKg] DOWN by exactly 1 realistic equipment increment, handling
+  /// variable-increment racks such as commercial dumbbells (12.5 -> 10 -> 8)
+  /// and never collapsing below the minimum equipment load (or 20 kg empty
+  /// Olympic bar when starting at >= 20 kg).
+  double stepDownWeightKg(double weightKg, Exercise exercise) {
+    if (!weightKg.isFinite || weightKg <= 0) return 0.0;
+    if (exercise.isBodyweight && exercise.id != 'ex_weighted_dip') return 0.0;
+    final base = snapWeightKg(weightKg, exercise);
+    if (exercise.equipment == EquipmentType.dumbbell) {
+      if (base <= 2.0) return 2.0;
+      if (base <= 10.0) return snapDownWeightKg(base - 2.0, exercise);
+      return snapDownWeightKg(base - 2.5, exercise);
+    }
+    if (exercise.equipment == EquipmentType.kettlebell) {
+      return base <= 8.0 ? 8.0 : snapDownWeightKg(base - 4.0, exercise);
+    }
+    final inc = weightIncrementKgFor(exercise, referenceWeightKg: base);
+    if (inc <= 0 || base <= inc) return base;
+    if (exercise.equipment == EquipmentType.barbell &&
+        !kHeavyPlateLoadedMachineExerciseIds.contains(exercise.id) &&
+        base >= 20.0 &&
+        base - inc < 20.0) {
+      return 20.0;
+    }
+    final stepped = snapDownWeightKg(base - inc, exercise);
+    return stepped > 0 ? stepped : base;
   }
 
   double _sanitizeBodyWeightKg(double? userBodyWeightKg) {
@@ -377,16 +509,17 @@ class ProgressionEngine {
 
       double adjustedWeight;
       if (safeOverrideReps == targetReps) {
-        adjustedWeight = safeOverrideWeight;
+        adjustedWeight = snapWeightKg(safeOverrideWeight, exercise);
       } else {
+        final snappedBase = snapWeightKg(safeOverrideWeight, exercise);
         final ratio = personalizedIntensityForReps(targetReps, slope) /
             personalizedIntensityForReps(safeOverrideReps, slope);
         adjustedWeight = snapWeightKg(safeOverrideWeight * ratio, exercise);
-        if (targetReps > safeOverrideReps && adjustedWeight > safeOverrideWeight) {
-          adjustedWeight = safeOverrideWeight;
+        if (targetReps > safeOverrideReps && adjustedWeight > snappedBase) {
+          adjustedWeight = snappedBase;
         } else if (targetReps < safeOverrideReps &&
-            adjustedWeight < safeOverrideWeight) {
-          adjustedWeight = safeOverrideWeight;
+            adjustedWeight < snappedBase) {
+          adjustedWeight = snappedBase;
         }
       }
 
@@ -497,8 +630,6 @@ class ProgressionEngine {
       }
       // Never scale UP above proven top weight across rep schemes at <90% confidence.
       final provenTop = snapWeightKg(latestSession.topWeightKg, exercise);
-      final step =
-          exercise.weightIncrementKg > 0 ? exercise.weightIncrementKg : 0.5;
       while (provenTop > 0 && curveWeight > provenTop) {
         final curveProb = _completionProbability(
           proposedWeightKg: curveWeight,
@@ -508,7 +639,7 @@ class ProgressionEngine {
           fatigueScore: fatigueScore,
         );
         if (curveProb >= minProgressionConfidence) break;
-        final nextLower = snapDownWeightKg(curveWeight - step, exercise);
+        final nextLower = stepDownWeightKg(curveWeight, exercise);
         if (nextLower >= curveWeight || nextLower < provenTop) {
           curveWeight = provenTop;
           break;
@@ -549,15 +680,13 @@ class ProgressionEngine {
       var candidateWeight =
           snapWeightKg(ewma1Rm * progressionFactor * workingIntensity, exercise);
 
-      // Anchor same-rep overload candidate to at least +1 increment above
-      // proven modal working weight before applying safety & confidence gates.
+      // Anchor same-rep overload candidate to at least +1 real equipment
+      // increment above proven modal working weight before applying safety &
+      // confidence gates.
       if (targetReps == latestSession.modalReps &&
           baselineWorkingWeight > 0 &&
           candidateWeight <= baselineWorkingWeight) {
-        candidateWeight = snapWeightKg(
-          baselineWorkingWeight + exercise.weightIncrementKg,
-          exercise,
-        );
+        candidateWeight = stepUpWeightKg(baselineWorkingWeight, exercise);
       }
 
       // Guardrail 1: Max safe single-step cap — never jump > 1 equipment
@@ -567,10 +696,7 @@ class ProgressionEngine {
       String? guardrailReason;
 
       if (baselineWorkingWeight > 0 && candidateWeight > baselineWorkingWeight) {
-        final oneIncCap = snapWeightKg(
-          baselineWorkingWeight + exercise.weightIncrementKg,
-          exercise,
-        );
+        final oneIncCap = stepUpWeightKg(baselineWorkingWeight, exercise);
         if (candidateWeight > oneIncCap) {
           candidateWeight = oneIncCap;
         }
@@ -636,6 +762,8 @@ class ProgressionEngine {
       progressionReason =
           'Holding steady at ${baselineWorkingWeight.toStringAsFixed(1)} kg to consolidate form (RPE ${avgRpe.toStringAsFixed(1)}, requires clean sets at ≤8.0 RPE and ≥${(minProgressionConfidence * 100).round()}% confidence to add load).';
     }
+
+    recommendedWeight = snapWeightKg(recommendedWeight, exercise);
 
     final prob = _completionProbability(
       proposedWeightKg: recommendedWeight,
@@ -717,25 +845,26 @@ class ProgressionEngine {
     if (exercise.isBodyweight || baseWeight <= 0) {
       nextWeight = 0.0;
     } else if (safeFrom == safeTo) {
-      nextWeight = baseWeight;
+      nextWeight = snapWeightKg(baseWeight, exercise);
     } else if (!hasManualWeight) {
       // Evaluate directly from the continuous ML curve to prevent +1 stepper hysteresis.
-      nextWeight = predTo.recommendedWeightKg;
+      nextWeight = snapWeightKg(predTo.recommendedWeightKg, exercise);
       if (safeTo > safeFrom && nextWeight > baseWeight) {
-        nextWeight = baseWeight;
+        nextWeight = snapWeightKg(baseWeight, exercise);
       } else if (safeTo < safeFrom && nextWeight < baseWeight) {
-        nextWeight = baseWeight;
+        nextWeight = snapWeightKg(baseWeight, exercise);
       }
     } else {
       final intensityFrom = personalizedIntensityForReps(safeFrom, slope);
       final intensityTo = personalizedIntensityForReps(safeTo, slope);
       final ratio = intensityTo / intensityFrom;
+      final snappedBase = snapWeightKg(baseWeight, exercise);
       nextWeight = snapWeightKg(baseWeight * ratio, exercise);
 
-      if (safeTo > safeFrom && nextWeight > baseWeight) {
-        nextWeight = baseWeight;
-      } else if (safeTo < safeFrom && nextWeight < baseWeight) {
-        nextWeight = baseWeight;
+      if (safeTo > safeFrom && nextWeight > snappedBase) {
+        nextWeight = snappedBase;
+      } else if (safeTo < safeFrom && nextWeight < snappedBase) {
+        nextWeight = snappedBase;
       }
     }
 
@@ -1175,6 +1304,9 @@ class ProgressionEngine {
 
   bool _isIsolationExercise(Exercise exercise) {
     if (exercise.secondaryMuscles.isEmpty) return true;
+    // Multi-muscle barbell presses/pulls (e.g. Close-Grip Barbell Bench Press)
+    // are heavy compounds and should use 1–2 RIR rather than 0–1 RIR failure.
+    if (exercise.equipment == EquipmentType.barbell) return false;
     return exercise.primaryMuscle == MuscleGroup.biceps ||
         exercise.primaryMuscle == MuscleGroup.triceps ||
         exercise.primaryMuscle == MuscleGroup.core;
@@ -1264,10 +1396,7 @@ class ProgressionEngine {
       }
       var snapped = snapWeightKg(raw, exercise);
       if (snapped >= safeWorkingWeight) {
-        final inc = exercise.weightIncrementKg;
-        final steppedDown = inc > 0
-            ? snapDownWeightKg(safeWorkingWeight - inc, exercise)
-            : double.parse((safeWorkingWeight * 0.75).toStringAsFixed(1));
+        final steppedDown = stepDownWeightKg(safeWorkingWeight, exercise);
         if (exercise.equipment == EquipmentType.barbell && steppedDown < 20.0) {
           return null;
         }
@@ -1500,6 +1629,316 @@ class ProgressionEngine {
       fatigueScore: fatigueScore,
       firstSetLagDetected: firstSetLagDetected,
     ).sets;
+  }
+
+  /// Learns the user's personal intra-exercise fatigue decay rate (`kDecay`
+  /// per working set, clamped to `0.02..0.14`) from historical multi-set
+  /// working sessions via exponentially recency-weighted Bayesian shrinkage
+  /// toward an exercise-class prior (~7%/set compounds, ~5%/set isolations).
+  double learnIntraExerciseFatigueDecay(
+    Exercise exercise,
+    List<WorkoutSession> sessions, {
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+    final isIsolation = _isIsolationExercise(exercise);
+    final priorK = isIsolation ? 0.05 : 0.07;
+    const priorWeight = 3.0;
+
+    final sorted = [...sessions]
+      ..sort((a, b) => a.startedAt.compareTo(b.startedAt));
+
+    var weightedSum = priorWeight * priorK;
+    var totalWeight = priorWeight;
+
+    for (final session in sorted) {
+      final sessionTime = session.completedAt ?? session.startedAt;
+      final daysAgo =
+          math.max(0.0, clock.difference(sessionTime).inHours / 24.0);
+      final recencyW = math.exp(-daysAgo * math.ln2 / recencyHalfLifeDays);
+      if (!recencyW.isFinite || recencyW <= 0) continue;
+
+      for (final log in session.exercises) {
+        if (log.exerciseId != exercise.id) continue;
+        final rawWorking = log.sets
+            .where((s) => !s.isWarmup && s.completed && s.effectiveReps > 0)
+            .toList()
+          ..sort((a, b) => a.setNumber.compareTo(b.setNumber));
+        if (rawWorking.length < 2) continue;
+
+        // Filter out lighter FitNotes ramp-up / warm-up pyramid sets (< 75%
+        // of the session's top multi-rep working weight) before anchoring Set 1.
+        final List<SetEntry> working;
+        if (exercise.isBodyweight) {
+          working = rawWorking;
+        } else {
+          final weighted = rawWorking
+              .where((s) => s.weightKg.isFinite && s.weightKg > 0)
+              .toList(growable: false);
+          if (weighted.length < 2) continue;
+          final multiRep =
+              weighted.where((s) => s.effectiveReps >= 3).toList(growable: false);
+          var topMultiRepWeight = 0.0;
+          for (final s in (multiRep.isNotEmpty ? multiRep : weighted)) {
+            if (s.weightKg > topMultiRepWeight) topMultiRepWeight = s.weightKg;
+          }
+          working = topMultiRepWeight > 0
+              ? weighted
+                  .where((s) => s.weightKg >= topMultiRepWeight * 0.75)
+                  .toList(growable: false)
+              : weighted;
+        }
+        if (working.length < 2) continue;
+
+        final s0 = working.first;
+        final w0 = s0.weightKg.isFinite ? s0.weightKg : 0.0;
+        final r0 = s0.effectiveReps;
+        if (r0 <= 0) continue;
+        if (!exercise.isBodyweight && w0 <= 0) continue;
+
+        final e1rm0 = exercise.isBodyweight
+            ? r0.toDouble()
+            : estimate1Rm(w0, r0, rpe: s0.rpe);
+        if (!e1rm0.isFinite || e1rm0 <= 0) continue;
+
+        for (var i = 1; i < working.length; i++) {
+          final sk = working[i];
+          final wk = sk.weightKg.isFinite ? sk.weightKg : 0.0;
+          final rk = sk.effectiveReps;
+          if (rk <= 0) continue;
+          if (!exercise.isBodyweight && wk <= 0) continue;
+
+          // Ignore steep drop-sets (< 75% of Set 1 weight) so intentional
+          // pump sets do not corrupt working-set fatigue decay.
+          if (!exercise.isBodyweight && wk < w0 * 0.75) continue;
+
+          final double ratio;
+          if (exercise.isBodyweight || (wk - w0).abs() < 0.01) {
+            final bothHaveRpe = s0.rpe != null &&
+                s0.rpe!.isFinite &&
+                sk.rpe != null &&
+                sk.rpe!.isFinite;
+            if (bothHaveRpe) {
+              final eff0 = r0 + _rirFromRpe(s0.rpe);
+              final effK = rk + _rirFromRpe(sk.rpe);
+              ratio = eff0 > 0 ? effK / eff0 : 1.0;
+            } else {
+              ratio = rk / r0;
+            }
+          } else {
+            final e1rmK = estimate1Rm(wk, rk, rpe: sk.rpe);
+            ratio = e1rmK > 0 ? e1rmK / e1rm0 : 1.0;
+          }
+          if (!ratio.isFinite || ratio <= 0) continue;
+
+          // Implied per-set geometric retention: ratio ≈ (1 - k)^i
+          final clampedRatio = ratio.clamp(0.45, 1.02);
+          final impliedDrop =
+              (1.0 - math.pow(clampedRatio, 1.0 / i).toDouble()).clamp(0.0, 0.22);
+          weightedSum += recencyW * impliedDrop;
+          totalWeight += recencyW;
+        }
+      }
+    }
+
+    final rawK = totalWeight > 0 ? weightedSum / totalWeight : priorK;
+    final clamped = rawK.isFinite ? rawK.clamp(0.02, 0.14) : priorK;
+    return double.parse(clamped.toStringAsFixed(4));
+  }
+
+  /// Rest-interval recovery modifier grounded in Singer et al. (2024)
+  /// Bayesian meta-analysis: shorter rests amplify intra-exercise fatigue
+  /// carry-over (`<=60s` -> `1.35x`, `61..95s` -> `1.05x`, `>=120s` -> `0.80x`).
+  double restIntervalFatigueModifier(int restSeconds) {
+    final safeRest = restSeconds.clamp(15, 360);
+    if (safeRest <= 60) return 1.35;
+    if (safeRest <= 95) return 1.05;
+    if (safeRest >= 120) return 0.80;
+    // Smooth linear transition between 95s (1.05) and 120s (0.80).
+    return 1.05 - ((safeRest - 95) / 25.0) * 0.25;
+  }
+
+  /// Predicts realistic sequential set-by-set working targets (weight, reps,
+  /// RIR, fatigue %, and automatic rep-range back-offs) for [setCount] working
+  /// sets of [exercise].
+  ///
+  /// Combines:
+  /// 1. Personal intra-exercise fatigue decay (`kDecay` in `0.02..0.14`) blended
+  ///    with exercise-class Bayesian priors (7%/set compound, 5%/set isolation).
+  /// 2. Rest-interval recovery modifier (Singer et al., 2024).
+  /// 3. Intra-session prior-exercise fatigue (exercise order + prior direct &
+  ///    synergist muscle overlap earlier in the workout).
+  /// 4. Target rep-range preservation (`[repFloor, targetReps]` where default
+  ///    `repFloor = max(4, targetReps - 2)`): holds Set 1's load with realistic
+  ///    fatigue-adjusted reps while inside the band, and steps down by -1 or -2
+  ///    real equipment increments when cumulative fatigue would drop reps below
+  ///    the floor at the prescribed RIR (`1–2 RIR` compounds, `0–1 RIR`
+  ///    isolations, `3–4 RIR` deloads; Robinson et al. 2024 / Refalo et al. 2023).
+  List<SequentialSetTarget> predictWorkingSetSequence({
+    required Exercise exercise,
+    required List<WorkoutSession> sessions,
+    required int setCount,
+    required double set1WeightKg,
+    required int targetReps,
+    int? repRangeMin,
+    int restSeconds = 90,
+    int exerciseOrderIndex = 0,
+    Set<MuscleGroup> priorPrimaryMuscles = const {},
+    Set<MuscleGroup> priorSynergistMuscles = const {},
+    double? estimated1RmKg,
+    double? personalizedSlope,
+    double fatigueScore = 0.0,
+    bool isDeload = false,
+    DateTime? now,
+  }) {
+    final safeSetCount = setCount.clamp(1, 12);
+    final safeTargetReps = targetReps.clamp(1, 50);
+    final defaultFloor = math.max(4, safeTargetReps - 2);
+    final repFloor = (repRangeMin ?? defaultFloor).clamp(1, safeTargetReps);
+    final safeRest = restSeconds.clamp(15, 360);
+    final safeOrder = math.max(0, exerciseOrderIndex);
+    final isWeighted = !exercise.isBodyweight ||
+        (exercise.id == 'ex_weighted_dip' &&
+            set1WeightKg.isFinite &&
+            set1WeightKg > 0);
+    final snappedSet1Weight =
+        isWeighted ? snapWeightKg(set1WeightKg, exercise) : 0.0;
+
+    final isIsolation = _isIsolationExercise(exercise);
+    final rirLabel = isDeload
+        ? '3–4 RIR'
+        : (isIsolation ? '0–1 RIR' : '1–2 RIR');
+
+    final kDecay = learnIntraExerciseFatigueDecay(exercise, sessions, now: now);
+    final restMod = restIntervalFatigueModifier(safeRest);
+
+    final orderFactor = math.min(0.20, safeOrder * 0.025);
+    var overlapFactor = 0.0;
+    if (priorPrimaryMuscles.contains(exercise.primaryMuscle)) {
+      overlapFactor += 0.18;
+    } else if (priorSynergistMuscles.contains(exercise.primaryMuscle)) {
+      overlapFactor += 0.10;
+    }
+    if (exercise.secondaryMuscles.any(priorPrimaryMuscles.contains)) {
+      overlapFactor += 0.06;
+    }
+    final safeFatigue =
+        fatigueScore.isFinite ? fatigueScore.clamp(0.0, 1.0) : 0.0;
+    final systemicFactor = 1.0 + orderFactor + overlapFactor + safeFatigue * 0.12;
+    final deloadScale = isDeload ? 0.35 : 1.0;
+
+    final effectiveK =
+        (kDecay * restMod * systemicFactor * deloadScale).clamp(0.01, 0.25);
+    final slope = (personalizedSlope != null && personalizedSlope.isFinite)
+        ? personalizedSlope.clamp(0.014, 0.048)
+        : priorSlopePerRep;
+    final baseIntensity = personalizedIntensityForReps(safeTargetReps, slope);
+
+    int estimateRepGainForBackoff(double backoffWeightKg) {
+      if (snappedSet1Weight <= 0 || backoffWeightKg >= snappedSet1Weight) {
+        return 0;
+      }
+      final targetInt = baseIntensity * (backoffWeightKg / snappedSet1Weight);
+      var recoveredReps = safeTargetReps;
+      for (var r = safeTargetReps + 1; r <= safeTargetReps + 8; r++) {
+        if (personalizedIntensityForReps(r, slope) >= targetInt) {
+          recoveredReps = r;
+        } else {
+          break;
+        }
+      }
+      return math.max(1, recoveredReps - safeTargetReps);
+    }
+
+    final targets = <SequentialSetTarget>[];
+    for (var i = 0; i < safeSetCount; i++) {
+      if (i == 0) {
+        final loadText = isWeighted && snappedSet1Weight > 0
+            ? '${snappedSet1Weight.toStringAsFixed(1)} kg'
+            : 'bodyweight';
+        targets.add(
+          SequentialSetTarget(
+            setIndex: 0,
+            weightKg: snappedSet1Weight,
+            targetReps: safeTargetReps,
+            targetRirLabel: rirLabel,
+            predictedFatigueDropPct: 0.0,
+            isBackoffForRepRange: false,
+            rationale:
+                'Set 1 anchor at $loadText × $safeTargetReps ($rirLabel, ${safeRest}s rest).',
+          ),
+        );
+        continue;
+      }
+
+      final retention =
+          math.pow(1.0 - effectiveK, i).toDouble().clamp(0.50, 1.0);
+      final dropPct =
+          double.parse(((1.0 - retention) * 100.0).toStringAsFixed(1));
+      final predictedRepsAtSet1 =
+          (safeTargetReps * retention).round().clamp(1, safeTargetReps);
+
+      if (!isWeighted ||
+          snappedSet1Weight <= 0 ||
+          predictedRepsAtSet1 >= repFloor) {
+        final loadText = isWeighted && snappedSet1Weight > 0
+            ? '${snappedSet1Weight.toStringAsFixed(1)} kg'
+            : 'bodyweight';
+        targets.add(
+          SequentialSetTarget(
+            setIndex: i,
+            weightKg: snappedSet1Weight,
+            targetReps: predictedRepsAtSet1,
+            targetRirLabel: rirLabel,
+            predictedFatigueDropPct: dropPct,
+            isBackoffForRepRange: false,
+            rationale:
+                'Set ${i + 1}: hold $loadText — ${dropPct.toStringAsFixed(1)}% fatigue (${safeRest}s rest) projects $predictedRepsAtSet1 reps at $rirLabel (inside $repFloor–$safeTargetReps band).',
+          ),
+        );
+        continue;
+      }
+
+      // Cumulative fatigue would push reps below repFloor: step down by -1 or
+      // -2 real equipment increments to stay inside [repFloor, safeTargetReps].
+      var chosenWeight = stepDownWeightKg(snappedSet1Weight, exercise);
+      if (chosenWeight <= 0) chosenWeight = snappedSet1Weight;
+      var repGain = estimateRepGainForBackoff(chosenWeight);
+      var projectedReps = predictedRepsAtSet1 + repGain;
+
+      if (projectedReps < repFloor) {
+        final secondStep = stepDownWeightKg(chosenWeight, exercise);
+        if (secondStep > 0 && secondStep < chosenWeight) {
+          chosenWeight = secondStep;
+          repGain = estimateRepGainForBackoff(chosenWeight);
+          projectedReps = predictedRepsAtSet1 + repGain;
+        }
+      }
+
+      chosenWeight = chosenWeight > 0
+          ? snapWeightKg(chosenWeight, exercise)
+          : snappedSet1Weight;
+      final didBackoff = chosenWeight < snappedSet1Weight;
+      final finalReps = didBackoff
+          ? projectedReps.clamp(repFloor, safeTargetReps)
+          : predictedRepsAtSet1;
+
+      targets.add(
+        SequentialSetTarget(
+          setIndex: i,
+          weightKg: chosenWeight,
+          targetReps: finalReps,
+          targetRirLabel: rirLabel,
+          predictedFatigueDropPct: dropPct,
+          isBackoffForRepRange: didBackoff,
+          rationale: didBackoff
+              ? 'Set ${i + 1} back-off (-${(snappedSet1Weight - chosenWeight).toStringAsFixed(1)} kg): ${dropPct.toStringAsFixed(1)}% fatigue would drop reps below $repFloor — stepping to ${chosenWeight.toStringAsFixed(1)} kg preserves $finalReps reps ($rirLabel).'
+              : 'Set ${i + 1}: at minimum equipment load (${chosenWeight.toStringAsFixed(1)} kg), targeting $finalReps reps ($rirLabel).',
+        ),
+      );
+    }
+
+    return targets;
   }
 }
 

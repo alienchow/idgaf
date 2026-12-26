@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:fl_chart/fl_chart.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../engine/fuzzy_search.dart';
+import '../engine/pr_history_calculator.dart';
 import '../models/models.dart';
 import '../state/gym_store.dart';
 import '../storage/app_storage.dart';
@@ -44,6 +46,7 @@ class ProgressScreen extends StatefulWidget {
 class _ProgressScreenState extends State<ProgressScreen> {
   _BodyChartMetric _selectedMetric = _BodyChartMetric.weight;
   _TimeRange _timeRange = _TimeRange.all;
+  LiftTimeRange _liftTimeRange = LiftTimeRange.all;
   String? _selectedLiftId;
 
   Future<void> _showProfileEditorSheet(
@@ -71,6 +74,27 @@ class _ProgressScreenState extends State<ProgressScreen> {
     );
   }
 
+  Future<void> _showLiftPickerSheet(
+    BuildContext context,
+    GymStore store,
+    Map<String, int> sessionCounts,
+    String activeLiftId,
+  ) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => _LiftProgressionPickerSheet(
+        exercises: store.allExercises,
+        sessionCounts: sessionCounts,
+        selectedExerciseId: activeLiftId,
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => _selectedLiftId = picked);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = GymStoreScope.of(context);
@@ -85,19 +109,23 @@ class _ProgressScreenState extends State<ProgressScreen> {
       return now.difference(m.recordedAt).inDays <= _timeRange.days!;
     }).toList();
 
-    final trainedIds = <String>{};
+    final sessionCounts = <String, int>{};
     for (final s in store.sessions) {
+      final seenInSession = <String>{};
       for (final ex in s.exercises) {
-        if (ex.completedWorkingSets > 0) trainedIds.add(ex.exerciseId);
+        if (ex.completedWorkingSets > 0 && seenInSession.add(ex.exerciseId)) {
+          sessionCounts[ex.exerciseId] =
+              (sessionCounts[ex.exerciseId] ?? 0) + 1;
+        }
       }
     }
-    final trainedExercises = trainedIds
+    final trainedExercises = sessionCounts.keys
         .map(store.exerciseById)
         .whereType<Exercise>()
         .toList()
       ..sort((a, b) => a.name.compareTo(b.name));
     final activeLiftId =
-        (_selectedLiftId != null && trainedIds.contains(_selectedLiftId))
+        (_selectedLiftId != null && store.exerciseById(_selectedLiftId!) != null)
             ? _selectedLiftId
             : (trainedExercises.isNotEmpty ? trainedExercises.first.id : null);
 
@@ -247,12 +275,14 @@ class _ProgressScreenState extends State<ProgressScreen> {
                 const SizedBox(height: 16),
 
                 // 5. Lift Progression Chart Card
-                if (trainedExercises.isNotEmpty && activeLiftId != null) ...[
+                if ((trainedExercises.isNotEmpty || _selectedLiftId != null) &&
+                    activeLiftId != null) ...[
                   _buildLiftProgressionCard(
                     store,
-                    trainedExercises,
+                    sessionCounts,
                     activeLiftId,
                     unit,
+                    now,
                   ),
                   const SizedBox(height: 16),
                 ],
@@ -920,26 +950,56 @@ class _ProgressScreenState extends State<ProgressScreen> {
 
   Widget _buildLiftProgressionCard(
     GymStore store,
-    List<Exercise> trainedExercises,
+    Map<String, int> sessionCounts,
     String activeLiftId,
     WeightUnit unit,
+    DateTime now,
   ) {
-    final history = store.historyForExercise(activeLiftId).reversed.toList();
-    final spots = <FlSpot>[];
-    for (var i = 0; i < history.length; i++) {
-      final log = history[i].exercises.firstWhere(
-            (e) => e.exerciseId == activeLiftId,
-          );
-      final completed = log.sets.where((s) => s.completed && !s.isWarmup);
-      if (completed.isEmpty) continue;
-      final topWeight = completed.map((s) => s.weightKg).reduce(math.max);
-      spots.add(
-        FlSpot(
-          i.toDouble(),
-          double.parse(unit.fromKg(topWeight).toStringAsFixed(1)),
-        ),
-      );
+    final p = IronIQPalette.of(context);
+    final selectedExercise = store.exerciseById(activeLiftId);
+    final allHistory = store.historyForExercise(activeLiftId).reversed.toList();
+    final filteredHistory = filterSessionsByTimeRange(
+      allHistory,
+      _liftTimeRange,
+      now: now,
+    );
+
+    final chartPoints = <({DateTime date, double topWeightDisplay})>[];
+    for (final session in filteredHistory) {
+      double? sessionTopWeightKg;
+      for (final log in session.exercises) {
+        if (log.exerciseId != activeLiftId) continue;
+        for (final set in log.sets) {
+          if (!set.completed || set.isWarmup) continue;
+          if ((set.actualReps ?? set.targetReps) <= 0) continue;
+          if (!set.weightKg.isFinite || set.weightKg < 0) continue;
+          if (sessionTopWeightKg == null || set.weightKg > sessionTopWeightKg) {
+            sessionTopWeightKg = set.weightKg;
+          }
+        }
+      }
+      if (sessionTopWeightKg == null) continue;
+      final converted = unit.fromKg(sessionTopWeightKg);
+      if (!converted.isFinite || converted < 0) continue;
+      chartPoints.add((
+        date: session.startedAt,
+        topWeightDisplay: double.parse(converted.toStringAsFixed(1)),
+      ));
     }
+
+    final spots = <FlSpot>[
+      for (var i = 0; i < chartPoints.length; i++)
+        FlSpot(i.toDouble(), chartPoints[i].topWeightDisplay),
+    ];
+
+    final multiYear = chartPoints.length >= 2 &&
+        chartPoints.last.date.year != chartPoints.first.date.year &&
+        chartPoints.last.date.difference(chartPoints.first.date).inDays > 365;
+    final maxAxisLabels = MediaQuery.sizeOf(context).width < 380 ? 3 : 4;
+    final visibleXIndices = selectChartAxisIndices(
+      chartPoints.length,
+      maxLabels: maxAxisLabels,
+    );
 
     double liftMinY = 0;
     double liftMaxY = 100;
@@ -958,16 +1018,20 @@ class _ProgressScreenState extends State<ProgressScreen> {
       }
     }
 
+    final emptyMessage = _liftTimeRange == LiftTimeRange.all
+        ? 'Complete working sets to chart progression.'
+        : 'No sessions in the last ${_liftTimeRange.label}';
+
     return Container(
       key: const Key('lift-progression-card'),
-      decoration: IronIQPalette.of(context).cardDecoration(),
+      decoration: p.cardDecoration(),
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              IronIQPalette.of(context).iconBadge(
+              p.iconBadge(
                 Icons.show_chart_rounded,
                 size: 36,
                 iconSize: 18,
@@ -981,52 +1045,184 @@ class _ProgressScreenState extends State<ProgressScreen> {
                   style: IronIQTheme.cardTitle,
                 ),
               ),
+              if (chartPoints.isNotEmpty)
+                Text(
+                  '${chartPoints.length} ${chartPoints.length == 1 ? 'session' : 'sessions'}',
+                  style: IronIQTheme.bodySecondary.copyWith(
+                    fontSize: 12,
+                    color: p.inkMuted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            initialValue: activeLiftId,
-            isExpanded: true,
-            decoration: const InputDecoration(isDense: true),
-            items: trainedExercises
-                .map(
-                  (e) => DropdownMenuItem(
-                    value: e.id,
-                    child: Text(
-                      e.name,
-                      style: const TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w500,
+
+          // Tappable FuzzySearch Exercise Picker Button
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: const Key('lift-progression-picker-btn'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => _showLiftPickerSheet(
+                context,
+                store,
+                sessionCounts,
+                activeLiftId,
+              ),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 46),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: p.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: p.borderHairline, width: 1.0),
+                ),
+                child: Row(
+                  children: [
+                    if (selectedExercise != null) ...[
+                      p.equipmentBadge(
+                        selectedExercise.equipment,
+                        size: 28,
+                        radius: 8,
                       ),
-                      overflow: TextOverflow.ellipsis,
+                      const SizedBox(width: 10),
+                    ],
+                    Expanded(
+                      child: Text(
+                        selectedExercise?.name ?? activeLiftId,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: p.inkPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: p.inkSecondary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          // Compact 5-pill Time Range Selector (1M, 3M, 6M, 1Y, All)
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: p.surfaceSubtle,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: LiftTimeRange.values.map((range) {
+                final selected = _liftTimeRange == range;
+                return Expanded(
+                  child: InkWell(
+                    key: Key(range.keyName),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => setState(() => _liftTimeRange = range),
+                    child: Container(
+                      height: 30,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? p.selectedPillBg
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        range.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: selected ? p.selectedPillFg : p.inkSecondary,
+                        ),
+                      ),
                     ),
                   ),
-                )
-                .toList(),
-            onChanged: (v) => setState(() => _selectedLiftId = v),
+                );
+              }).toList(),
+            ),
           ),
           const SizedBox(height: 14),
+
           SizedBox(
-            height: 165,
+            height: 185,
             child: spots.isEmpty
                 ? Center(
                     child: Text(
-                      'Complete working sets to chart progression.',
-                      style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
+                      emptyMessage,
+                      key: const Key('lift-chart-empty-state'),
+                      textAlign: TextAlign.center,
+                      style: IronIQTheme.bodySecondary.copyWith(
+                        color: p.inkSecondary,
+                      ),
                     ),
                   )
                 : LineChart(
                     LineChartData(
-                      minX: spots.length == 1 ? -0.5 : null,
-                      maxX: spots.length == 1 ? 0.5 : null,
+                      minX: spots.length == 1 ? -0.5 : 0,
+                      maxX: spots.length == 1
+                          ? 0.5
+                          : (spots.length - 1).toDouble(),
                       minY: liftMinY,
                       maxY: liftMaxY,
+                      lineTouchData: LineTouchData(
+                        handleBuiltInTouches: true,
+                        touchTooltipData: LineTouchTooltipData(
+                          getTooltipColor: (_) => p.darkPill,
+                          tooltipBorderRadius: BorderRadius.circular(8),
+                          getTooltipItems: (touchedSpots) {
+                            return touchedSpots.map((spot) {
+                              final idx = spot.x.round();
+                              final dateLabel =
+                                  (idx >= 0 && idx < chartPoints.length)
+                                      ? formatLiftTooltipDate(
+                                          chartPoints[idx].date,
+                                        )
+                                      : '';
+                              return LineTooltipItem(
+                                '${spot.y.toStringAsFixed(spot.y % 1 == 0 ? 0 : 1)} ${unit.label}\n',
+                                IronIQTheme.tabularNumeric.copyWith(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.darkPillInk,
+                                ),
+                                children: [
+                                  TextSpan(
+                                    text: dateLabel,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                      color: p.darkPillInk.withValues(
+                                        alpha: 0.78,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            }).toList();
+                          },
+                        ),
+                      ),
                       gridData: FlGridData(
                         show: true,
                         drawVerticalLine: false,
                         horizontalInterval: liftInterval,
                         getDrawingHorizontalLine: (_) => FlLine(
-                          color: IronIQPalette.of(context).borderHairline,
+                          color: p.borderHairline,
                           strokeWidth: 1,
                         ),
                       ),
@@ -1037,8 +1233,42 @@ class _ProgressScreenState extends State<ProgressScreen> {
                         rightTitles: const AxisTitles(
                           sideTitles: SideTitles(showTitles: false),
                         ),
-                        bottomTitles: const AxisTitles(
-                          sideTitles: SideTitles(showTitles: false),
+                        bottomTitles: AxisTitles(
+                          sideTitles: SideTitles(
+                            showTitles: true,
+                            reservedSize: 26,
+                            interval: 1,
+                            getTitlesWidget: (val, meta) {
+                              if ((val - val.roundToDouble()).abs() > 0.01) {
+                                return const SizedBox.shrink();
+                              }
+                              final idx = val.round();
+                              if (idx < 0 ||
+                                  idx >= chartPoints.length ||
+                                  !visibleXIndices.contains(idx)) {
+                                return const SizedBox.shrink();
+                              }
+                              return SideTitleWidget(
+                                meta: meta,
+                                space: 6,
+                                fitInside: SideTitleFitInsideData.fromTitleMeta(
+                                  meta,
+                                ),
+                                child: Text(
+                                  formatLiftAxisDate(
+                                    chartPoints[idx].date,
+                                    multiYear: multiYear,
+                                  ),
+                                  maxLines: 1,
+                                  style: IronIQTheme.tabularNumeric.copyWith(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: p.inkMuted,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
                         ),
                         leftTitles: AxisTitles(
                           sideTitles: SideTitles(
@@ -1056,7 +1286,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                                 style: IronIQTheme.tabularNumeric.copyWith(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w500,
-                                  color: IronIQPalette.of(context).inkMuted,
+                                  color: p.inkMuted,
                                 ),
                               );
                             },
@@ -1069,22 +1299,21 @@ class _ProgressScreenState extends State<ProgressScreen> {
                           spots: spots,
                           isCurved: spots.length > 2,
                           preventCurveOverShooting: true,
-                          color: IronIQPalette.of(context).accentSignal,
+                          color: p.accentSignal,
                           barWidth: 2.2,
                           dotData: FlDotData(
                             show: true,
                             getDotPainter: (spot, percent, bar, idx) =>
                                 FlDotCirclePainter(
                               radius: 3.2,
-                              color: IronIQPalette.of(context).surfaceCard,
+                              color: p.surfaceCard,
                               strokeWidth: 2.0,
-                              strokeColor: IronIQPalette.of(context).accentSignal,
+                              strokeColor: p.accentSignal,
                             ),
                           ),
                           belowBarData: BarAreaData(
                             show: true,
-                            color:
-                                IronIQPalette.of(context).accentSignal.withValues(alpha: 0.08),
+                            color: p.accentSignal.withValues(alpha: 0.08),
                           ),
                         ),
                       ],
@@ -1760,3 +1989,330 @@ class _LogBodyMetricSheetState extends State<_LogBodyMetricSheet> {
     );
   }
 }
+
+class _LiftProgressionPickerSheet extends StatefulWidget {
+  const _LiftProgressionPickerSheet({
+    required this.exercises,
+    required this.sessionCounts,
+    required this.selectedExerciseId,
+  });
+
+  final List<Exercise> exercises;
+  final Map<String, int> sessionCounts;
+  final String selectedExerciseId;
+
+  @override
+  State<_LiftProgressionPickerSheet> createState() =>
+      _LiftProgressionPickerSheetState();
+}
+
+class _LiftProgressionPickerSheetState
+    extends State<_LiftProgressionPickerSheet> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  List<({Exercise exercise, FuzzyMatchResult? match, int sessions})>
+      _filteredItems() {
+    final trimmed = _query.trim();
+    if (trimmed.isEmpty) {
+      final list = widget.exercises
+          .map(
+            (ex) => (
+              exercise: ex,
+              match: null as FuzzyMatchResult?,
+              sessions: widget.sessionCounts[ex.id] ?? 0,
+            ),
+          )
+          .toList()
+        ..sort((a, b) {
+          final aHas = a.sessions > 0 ? 1 : 0;
+          final bHas = b.sessions > 0 ? 1 : 0;
+          if (aHas != bHas) return bHas.compareTo(aHas);
+          if (a.sessions != b.sessions) return b.sessions.compareTo(a.sessions);
+          return a.exercise.name.compareTo(b.exercise.name);
+        });
+      return list;
+    }
+
+    final scored = <({
+      Exercise exercise,
+      FuzzyMatchResult? match,
+      int sessions,
+      double rankScore,
+    })>[];
+    for (final ex in widget.exercises) {
+      final nameMatch = FuzzySearch.match(trimmed, ex.name);
+      final metaMatch = nameMatch == null
+          ? FuzzySearch.match(
+              trimmed,
+              '${ex.primaryMuscle.label} ${ex.equipment.label}',
+            )
+          : null;
+      final bestMatch = nameMatch ?? metaMatch;
+      if (bestMatch == null) continue;
+      final sessions = widget.sessionCounts[ex.id] ?? 0;
+      final baseScore = nameMatch != null ? bestMatch.score : bestMatch.score * 0.5;
+      scored.add((
+        exercise: ex,
+        match: nameMatch,
+        sessions: sessions,
+        rankScore: baseScore + (sessions > 0 ? 15.0 : 0.0),
+      ));
+    }
+    scored.sort((a, b) {
+      final cmp = b.rankScore.compareTo(a.rankScore);
+      if (cmp != 0) return cmp;
+      if (a.sessions != b.sessions) return b.sessions.compareTo(a.sessions);
+      return a.exercise.name.compareTo(b.exercise.name);
+    });
+    return scored
+        .map((e) => (
+              exercise: e.exercise,
+              match: e.match,
+              sessions: e.sessions,
+            ))
+        .toList();
+  }
+
+  Widget _buildHighlightedTitle(
+    BuildContext context,
+    String title,
+    FuzzyMatchResult? match,
+  ) {
+    final p = IronIQPalette.of(context);
+    final baseStyle = TextStyle(
+      fontSize: 15,
+      fontWeight: FontWeight.w600,
+      color: p.inkPrimary,
+    );
+    if (match == null || match.matchedIndices.isEmpty) {
+      return Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle,
+      );
+    }
+    final spans = <TextSpan>[];
+    int i = 0;
+    while (i < title.length) {
+      final isHit = match.matchedIndices.contains(i);
+      int j = i + 1;
+      while (j < title.length && match.matchedIndices.contains(j) == isHit) {
+        j++;
+      }
+      spans.add(
+        TextSpan(
+          text: title.substring(i, j),
+          style: isHit
+              ? baseStyle.copyWith(
+                  color: p.accentSignal,
+                  backgroundColor: p.accentSignalTint,
+                  fontWeight: FontWeight.w700,
+                )
+              : baseStyle,
+        ),
+      );
+      i = j;
+    }
+    return Text.rich(
+      TextSpan(children: spans),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = IronIQPalette.of(context);
+    final items = _filteredItems();
+    final viewInsets = MediaQuery.viewInsetsOf(context).bottom;
+    final sheetHeight = math.min(
+      MediaQuery.sizeOf(context).height * 0.78,
+      620.0,
+    );
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(bottom: viewInsets),
+        child: Container(
+          height: sheetHeight,
+          decoration: BoxDecoration(
+            color: p.bgCanvas,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          ),
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: p.borderStrong,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Select Lift',
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w600,
+                        color: p.inkPrimary,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close lift picker',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: Icon(Icons.close_rounded, color: p.inkSecondary),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('lift-picker-search-input'),
+                controller: _searchCtrl,
+                style: const TextStyle(fontSize: 15),
+                decoration: InputDecoration(
+                  prefixIcon: Icon(Icons.search_rounded, color: p.inkMuted),
+                  hintText: 'Fuzzy search lifts (e.g. "inc db", "lg prs")...',
+                  suffixIcon: _query.isNotEmpty
+                      ? IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() => _query = '');
+                          },
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                        )
+                      : null,
+                ),
+                onChanged: (v) => setState(() => _query = v),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: items.isEmpty
+                    ? Center(
+                        child: Text(
+                          'No matching exercises found.',
+                          style: IronIQTheme.bodySecondary
+                              .copyWith(color: p.inkSecondary),
+                        ),
+                      )
+                    : ListView.separated(
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (ctx, idx) {
+                          final item = items[idx];
+                          final ex = item.exercise;
+                          final isSelected = ex.id == widget.selectedExerciseId;
+                          return Container(
+                            decoration: p.cardDecoration(
+                              borderColor: isSelected
+                                  ? p.accentSignal
+                                  : p.borderHairline,
+                              radius: 14,
+                            ),
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                key: Key('lift-picker-option-${ex.id}'),
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: () => Navigator.of(context).pop(ex.id),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      p.equipmentBadge(ex.equipment, size: 36),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            _buildHighlightedTitle(
+                                              ctx,
+                                              ex.name,
+                                              item.match,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              '${ex.primaryMuscle.label} · ${ex.equipment.label}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: IronIQTheme.bodySecondary
+                                                  .copyWith(
+                                                fontSize: 12.5,
+                                                color: p.inkSecondary,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      if (item.sessions > 0)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: isSelected
+                                                ? p.accentSignalTint
+                                                : p.surfaceSubtle,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            '${item.sessions} ${item.sessions == 1 ? 'session' : 'sessions'}',
+                                            style: IronIQTheme.tabularNumeric
+                                                .copyWith(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: isSelected
+                                                  ? p.accentSignal
+                                                  : p.inkSecondary,
+                                            ),
+                                          ),
+                                        ),
+                                      if (isSelected) ...[
+                                        const SizedBox(width: 6),
+                                        Icon(
+                                          Icons.check_circle_rounded,
+                                          size: 18,
+                                          color: p.accentSignal,
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+

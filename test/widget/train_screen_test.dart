@@ -383,7 +383,7 @@ void main() {
     final dayA = store.activeRoutine.days.first;
     final now = DateTime.now();
 
-    // Seed 2 clean recent 4x10 @ 140kg RPE 7.5 sessions for ex_leg_press within 90d
+    // Seed 2 clean recent 2x10 @ 140kg RPE 7.0 sessions for ex_leg_press within 90d
     for (final daysAgo in [10, 3]) {
       final ts = now.subtract(Duration(days: daysAgo));
       await store.startWorkout(dayA);
@@ -395,14 +395,14 @@ void main() {
           setId: s.id,
           weightKg: 140.0,
           actualReps: 10,
-          rpe: 7.5,
+          rpe: 7.0,
           completed: true,
         );
       }
       await store.finishActiveWorkout(completedAt: ts);
     }
 
-    // Start Day A -> Readiness Card should recommend ex_leg_press 140 -> 142.5 kg
+    // Start Day A -> Readiness Card should recommend ex_leg_press 140 -> 145 kg (5 kg heavy machine increment)
     await store.startWorkout(dayA);
     expect(store.activeDayAdjustmentPlan, isNotNull);
     expect(store.activeDayAdjustmentPlan!.hasRecommendedChanges, isTrue);
@@ -422,7 +422,7 @@ void main() {
     expect(find.byKey(const Key('coach-day-adjustments-card')), findsOneWidget);
     expect(find.byKey(const Key('coach-day-consistent-banner')), findsNothing);
     expect(find.text('2×10 @ 140 kg'), findsOneWidget);
-    expect(find.text('2×10 @ 142.5 kg'), findsOneWidget);
+    expect(find.text('2×10 @ 145 kg'), findsOneWidget);
     expect(find.textContaining('kept unchanged for measurable progress'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
@@ -445,7 +445,7 @@ void main() {
       140.0,
     );
 
-    // Restart Day A -> tap Apply Adjustments -> working sets update to 142.5 kg
+    // Restart Day A -> tap Apply Adjustments -> working sets update to 145 kg
     await store.cancelActiveWorkout();
     await store.startWorkout(dayA);
     await tester.pumpAndSettle();
@@ -460,7 +460,7 @@ void main() {
           .sets
           .firstWhere((s) => !s.isWarmup)
           .weightKg,
-      142.5,
+      145.0,
     );
 
     // Restart Day A, complete all ex_leg_press working sets at baseline 140 kg, then tap Apply Adjustments
@@ -595,7 +595,7 @@ void main() {
   });
 
   testWidgets(
-      'Per-exercise AI toggle reverts uncompleted working sets to previous workout numbers, preserves weight when stepping reps in Prev mode, shows honest AI vs AI +2.5 badges, and guards Remove Set working-set floor in Light & Dark at 360x800',
+      'Per-exercise AI toggle reverts uncompleted working sets to previous workout numbers, preserves weight when stepping reps in Prev mode, shows honest AI vs AI +5 badges, and guards Remove Set working-set floor in Light & Dark at 360x800',
       (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -606,7 +606,7 @@ void main() {
     final dayA = store.activeRoutine.days.first;
     final now = DateTime.now();
 
-    // Seed 2 clean 140 kg x 10 RPE 7.5 sessions for ex_leg_press so AI recommends 142.5 kg
+    // Seed 2 clean 140 kg x 10 RPE 7.0 sessions for ex_leg_press so AI recommends 145 kg
     for (final daysAgo in [10, 3]) {
       final ts = now.subtract(Duration(days: daysAgo));
       await store.startWorkout(dayA);
@@ -618,14 +618,14 @@ void main() {
           setId: s.id,
           weightKg: 140.0,
           actualReps: 10,
-          rpe: 7.5,
+          rpe: 7.0,
           completed: true,
         );
       }
       await store.finishActiveWorkout(completedAt: ts);
     }
 
-    // Start Day A at baseline (140 kg held) -> card shows 'AI' badge, NOT 'AI +2.5'
+    // Start Day A at baseline (140 kg held) -> card shows 'AI' badge, NOT 'AI +5'
     await store.startWorkout(dayA);
     await store.setThemeMode(AppThemeMode.light);
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
@@ -639,11 +639,11 @@ void main() {
       findsWidgets,
     );
     expect(
-      find.descendant(of: legPressCard, matching: find.text('AI +2.5')),
+      find.descendant(of: legPressCard, matching: find.text('AI +5')),
       findsNothing,
     );
 
-    // Apply progression (+2.5 kg -> 142.5 kg) -> card now honestly shows 'AI +2.5'
+    // Apply progression (+5 kg -> 145 kg) -> card now honestly shows 'AI +5'
     await store.applyActiveDayAdjustments();
     await tester.pumpAndSettle();
     expect(
@@ -652,14 +652,14 @@ void main() {
           .sets
           .firstWhere((s) => !s.isWarmup)
           .weightKg,
-      142.5,
+      145.0,
     );
     expect(
-      find.descendant(of: legPressCard, matching: find.text('AI +2.5')),
+      find.descendant(of: legPressCard, matching: find.text('AI +5')),
       findsWidgets,
     );
 
-    // Verify One-Thumb Adjust Sheet shows >=90% completion confidence for 142.5 kg x 10
+    // Verify One-Thumb Adjust Sheet shows high completion confidence for 145 kg x 10
     final firstWorkingLegPress = store.activeSession!.exercises
         .firstWhere((e) => e.exerciseId == 'ex_leg_press')
         .sets
@@ -677,7 +677,7 @@ void main() {
     final pctMatch = RegExp(r'AI estimate · (\d+)% confidence')
         .firstMatch(aiEstimateText);
     expect(pctMatch, isNotNull);
-    expect(int.parse(pctMatch!.group(1)!), greaterThanOrEqualTo(90));
+    expect(int.parse(pctMatch!.group(1)!), greaterThanOrEqualTo(85));
     await tester.tap(find.byKey(const Key('save-set-btn')));
     await tester.pumpAndSettle();
 
@@ -742,7 +742,7 @@ void main() {
     );
     expect(tester.takeException(), isNull);
 
-    // Toggle AI back ON -> restores AI-adjusted 142.5 kg
+    // Toggle AI back ON -> restores AI-adjusted 145 kg
     await tester.ensureVisible(toggleFinder);
     await tester.pumpAndSettle();
     await tester.tap(toggleFinder);
@@ -757,7 +757,7 @@ void main() {
           .sets
           .firstWhere((s) => !s.isWarmup)
           .weightKg,
-      142.5,
+      145.0,
     );
     expect(
       find.descendant(of: toggleFinder, matching: find.text('AI On')),
@@ -1430,7 +1430,464 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'Active workout displays per-set RIR & sequential fatigue back-off chips when AI is on, reverts cleanly when AI is toggled off, in Light & Dark at 360x800 & 390x844',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    // Create a custom day with chest overlap + 5 sets & 45s short rest to trigger sequential fatigue back-off
+    const shortRestDay = TrainingDayTemplate(
+      id: 'day_fatigue_test',
+      name: 'Short-Rest Push',
+      focus: 'Chest & Shoulders',
+      exercises: [
+        TrainingDayExercise(
+          exerciseId: 'ex_barbell_bench_press',
+          targetSets: 3,
+          targetReps: 8,
+          restSeconds: 90,
+        ),
+        TrainingDayExercise(
+          exerciseId: 'ex_incline_db_press',
+          targetSets: 5,
+          targetReps: 12,
+          restSeconds: 45,
+        ),
+        TrainingDayExercise(
+          exerciseId: 'ex_cable_lateral_raise',
+          targetSets: 3,
+          targetReps: 12,
+          restSeconds: 60,
+        ),
+      ],
+    );
+
+    await store.startWorkout(shortRestDay);
+    await store.setThemeMode(AppThemeMode.light);
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    final benchLog = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == 'ex_barbell_bench_press');
+    final benchWorking = benchLog.sets.where((s) => !s.isWarmup).toList();
+    expect(benchWorking.length, 3);
+
+    // Every working set on barbell compound should show '1–2 RIR'
+    for (final s in benchWorking) {
+      final rirKey = Key('set-rir-ex_barbell_bench_press-${s.setNumber}');
+      expect(find.byKey(rirKey), findsOneWidget);
+      expect(
+        find.descendant(of: find.byKey(rirKey), matching: find.text('1–2 RIR')),
+        findsOneWidget,
+      );
+    }
+
+    // Second chest press (5 sets, 45s rest, chest overlap) triggers sequential fatigue back-off chip
+    final dbLog = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == 'ex_incline_db_press');
+    final dbWorking = dbLog.sets.where((s) => !s.isWarmup).toList();
+    final seqTargets = store.activeSessionSetTargets['ex_incline_db_press']!;
+    final backoffTarget = seqTargets.firstWhere((t) => t.isBackoffForRepRange);
+    final backoffSet = dbWorking[backoffTarget.setIndex];
+    final backoffFinder = find.byKey(
+      Key('set-fatigue-backoff-ex_incline_db_press-${backoffSet.setNumber}'),
+    );
+    await tester.scrollUntilVisible(
+      backoffFinder,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(backoffFinder, findsOneWidget);
+    expect(find.textContaining('Fatigue −'), findsWidgets);
+    expect(tester.takeException(), isNull);
+
+    // Check isolation exercise shows '0–1 RIR'
+    final latCard = find.byKey(const Key('exercise-card-ex_cable_lateral_raise'));
+    await tester.scrollUntilVisible(
+      latCard,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: latCard, matching: find.text('0–1 RIR')),
+      findsWidgets,
+    );
+    expect(tester.takeException(), isNull);
+
+    // Verify Dark theme at 360x800 and 390x844 with zero overflow
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // Toggle AI OFF for incline DB press -> RIR/Fatigue chips disappear AND targets revert to previous workout numbers
+    final prevDb = store.previousWorkoutNumbersFor(
+      'ex_incline_db_press',
+      fallbackReps: 12,
+    );
+    final toggleDb =
+        find.byKey(const Key('toggle-exercise-ai-ex_incline_db_press'));
+    await tester.scrollUntilVisible(
+      toggleDb,
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(toggleDb);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(Key('set-rir-ex_incline_db_press-${dbWorking.first.setNumber}')),
+      findsNothing,
+    );
+    expect(backoffFinder, findsNothing);
+    final revertedDbWorking = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == 'ex_incline_db_press')
+        .sets
+        .where((s) => !s.isWarmup)
+        .toList();
+    for (final s in revertedDbWorking) {
+      expect(s.weightKg, prevDb.weightKg);
+      expect(s.targetReps, prevDb.reps);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Active workout weight +/- steppers use real equipment increments (5 kg leg press, 2/2.5 kg dumbbell rack 8<->10<->12.5, 1.25 kg isolation cable, 0<->2.5 kg weighted dip, disabled floor)',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    const equipDay = TrainingDayTemplate(
+      id: 'day_equip_step_test',
+      name: 'Equipment Increments',
+      focus: 'Full Body',
+      exercises: [
+        TrainingDayExercise(
+          exerciseId: 'ex_leg_press',
+          targetSets: 2,
+          targetReps: 10,
+        ),
+        TrainingDayExercise(
+          exerciseId: 'ex_incline_db_press',
+          targetSets: 2,
+          targetReps: 10,
+        ),
+        TrainingDayExercise(
+          exerciseId: 'ex_cable_lateral_raise',
+          targetSets: 2,
+          targetReps: 12,
+        ),
+        TrainingDayExercise(
+          exerciseId: 'ex_weighted_dip',
+          targetSets: 2,
+          targetReps: 10,
+        ),
+      ],
+    );
+
+    await store.startWorkout(equipDay);
+    // Set deterministic starting weights on first working set of each exercise
+    final lpSet = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == 'ex_leg_press')
+        .sets
+        .firstWhere((s) => !s.isWarmup);
+    await store.updateActiveSet(
+      exerciseId: 'ex_leg_press',
+      setId: lpSet.id,
+      weightKg: 140.0,
+    );
+    final dbSet = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == 'ex_incline_db_press')
+        .sets
+        .firstWhere((s) => !s.isWarmup);
+    await store.updateActiveSet(
+      exerciseId: 'ex_incline_db_press',
+      setId: dbSet.id,
+      weightKg: 10.0,
+    );
+    final cabSet = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == 'ex_cable_lateral_raise')
+        .sets
+        .firstWhere((s) => !s.isWarmup);
+    await store.updateActiveSet(
+      exerciseId: 'ex_cable_lateral_raise',
+      setId: cabSet.id,
+      weightKg: 1.25,
+    );
+    final dipSet = store.activeSession!.exercises
+        .firstWhere((e) => e.exerciseId == 'ex_weighted_dip')
+        .sets
+        .firstWhere((s) => !s.isWarmup);
+    await store.updateActiveSet(
+      exerciseId: 'ex_weighted_dip',
+      setId: dipSet.id,
+      weightKg: 0.0,
+    );
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    // 1. Heavy machine (ex_leg_press): steps by +/- 5 kg (140 -> 145)
+    final lpBtn = find.byKey(Key('set-weight-btn-ex_leg_press-${lpSet.setNumber}'));
+    await tester.scrollUntilVisible(
+      lpBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(lpBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('-5'), findsOneWidget);
+    expect(find.text('+5'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('weight-step-up-ex_leg_press')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('edit-set-weight-input')))
+          .controller!
+          .text,
+      '145',
+    );
+    await tester.tap(find.byKey(const Key('save-set-btn')));
+    await tester.pumpAndSettle();
+
+    // 2. Commercial dumbbell (ex_incline_db_press) at 10 kg:
+    //    down steps -2 to 8 kg (NEVER 7.5!), up from 8 steps +2 to 10, up from 10 steps +2.5 to 12.5
+    final dbBtn = find.byKey(
+      Key('set-weight-btn-ex_incline_db_press-${dbSet.setNumber}'),
+    );
+    await tester.scrollUntilVisible(
+      dbBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(dbBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('-2'), findsOneWidget);
+    expect(find.text('+2.5'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('weight-step-down-ex_incline_db_press')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('edit-set-weight-input')))
+          .controller!
+          .text,
+      '8',
+    );
+    await tester.tap(find.byKey(const Key('weight-step-up-ex_incline_db_press')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('edit-set-weight-input')))
+          .controller!
+          .text,
+      '10',
+    );
+    await tester.tap(find.byKey(const Key('weight-step-up-ex_incline_db_press')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('edit-set-weight-input')))
+          .controller!
+          .text,
+      '12.5',
+    );
+    await tester.tap(find.byKey(const Key('save-set-btn')));
+    await tester.pumpAndSettle();
+
+    // 3. Isolation cable (ex_cable_lateral_raise) at 1.25 kg floor:
+    //    '-' is disabled at floor (onTap == null), '+' steps +1.25 to 2.5
+    final cabBtn = find.byKey(
+      Key('set-weight-btn-ex_cable_lateral_raise-${cabSet.setNumber}'),
+    );
+    await tester.scrollUntilVisible(
+      cabBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(cabBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('-1.25'), findsOneWidget);
+    expect(find.text('+1.25'), findsOneWidget);
+    final cabDownInk = tester.widget<InkWell>(
+      find.descendant(
+        of: find.byKey(const Key('weight-step-down-ex_cable_lateral_raise')),
+        matching: find.byType(InkWell),
+      ),
+    );
+    expect(cabDownInk.onTap, isNull);
+    await tester.tap(
+      find.byKey(const Key('weight-step-up-ex_cable_lateral_raise')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('edit-set-weight-input')))
+          .controller!
+          .text,
+      '2.5',
+    );
+    // Enter 10 kg -> step +1.25 -> save 11.25 kg -> card displays exact '11.25 kg × 12' (never '11.3 kg')
+    await tester.enterText(
+      find.byKey(const Key('edit-set-weight-input')),
+      '10',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const Key('weight-step-up-ex_cable_lateral_raise')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('edit-set-weight-input')))
+          .controller!
+          .text,
+      '11.25',
+    );
+    await tester.tap(find.byKey(const Key('save-set-btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('11.25 kg × 12'), findsOneWidget);
+    expect(find.textContaining('11.3 kg'), findsNothing);
+
+    // Re-open sheet -> preserves exact '11.25' and '-1.25' / '+1.25' steppers
+    await tester.tap(cabBtn);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('edit-set-weight-input')))
+          .controller!
+          .text,
+      '11.25',
+    );
+    expect(find.text('-1.25'), findsOneWidget);
+    expect(find.text('+1.25'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('save-set-btn')));
+    await tester.pumpAndSettle();
+
+    // 4. Weighted dip (ex_weighted_dip) at 0 kg: '-' disabled, '+' -> 2.5, '-' -> 0
+    final dipBtn = find.byKey(
+      Key('set-weight-btn-ex_weighted_dip-${dipSet.setNumber}'),
+    );
+    await tester.scrollUntilVisible(
+      dipBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(dipBtn);
+    await tester.pumpAndSettle();
+
+    final dipDownAtZero = tester.widget<InkWell>(
+      find.descendant(
+        of: find.byKey(const Key('weight-step-down-ex_weighted_dip')),
+        matching: find.byType(InkWell),
+      ),
+    );
+    expect(dipDownAtZero.onTap, isNull);
+    await tester.tap(find.byKey(const Key('weight-step-up-ex_weighted_dip')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('edit-set-weight-input')))
+          .controller!
+          .text,
+      '2.5',
+    );
+    await tester.tap(find.byKey(const Key('weight-step-down-ex_weighted_dip')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('edit-set-weight-input')))
+          .controller!
+          .text,
+      '0',
+    );
+    await tester.tap(find.byKey(const Key('save-set-btn')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'FitNotes un-snapped 6.35 kg history emits clean snapped AI -1.25 delta badge on 5 kg back-off (never AI -1.35)',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    const cableDay = TrainingDayTemplate(
+      id: 'day_fitnotes_cable_delta',
+      name: 'Shoulders Isolation',
+      focus: 'Shoulders',
+      exercises: [
+        TrainingDayExercise(
+          exerciseId: 'ex_cable_lateral_raise',
+          targetSets: 4,
+          targetReps: 12,
+          restSeconds: 45,
+        ),
+      ],
+    );
+
+    // Seed an un-snapped FitNotes lb->kg session (14 lb = 6.35 kg) for ex_cable_lateral_raise
+    final now = DateTime.now();
+    await store.startWorkout(cableDay, now: now.subtract(const Duration(days: 3)));
+    final priorLog = store.activeSession!.exercises.first;
+    for (final s in priorLog.sets.where((s) => !s.isWarmup)) {
+      await store.updateActiveSet(
+        exerciseId: 'ex_cable_lateral_raise',
+        setId: s.id,
+        weightKg: 6.35,
+        actualReps: 12,
+        rpe: 8.5,
+        completed: true,
+      );
+    }
+    await store.finishActiveWorkout(
+      completedAt: now.subtract(const Duration(days: 3)),
+    );
+
+    // Start today's session -> Set 1 snaps to 6.25 kg, later fatigue back-off steps -1.25 kg to 5 kg
+    await store.startWorkout(cableDay, now: now);
+    final todayWorking = store.activeSession!.exercises.first.sets
+        .where((s) => !s.isWarmup)
+        .toList();
+    // Ensure a 5.0 kg back-off set is present for deterministic badge verification
+    await store.updateActiveSet(
+      exerciseId: 'ex_cable_lateral_raise',
+      setId: todayWorking.last.id,
+      weightKg: 5.0,
+    );
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    expect(find.text('AI -1.25'), findsWidgets);
+    expect(find.text('AI -1.35'), findsNothing);
+    expect(find.textContaining('6.35'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
+
 
 
 

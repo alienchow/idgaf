@@ -30,7 +30,7 @@ enum EquipmentType {
   cable('Cable', 1.25),
   machine('Machine', 2.5),
   bodyweight('Bodyweight', 0.0),
-  kettlebell('Kettlebell', 2.0),
+  kettlebell('Kettlebell', 4.0),
   band('Resistance Band', 0.0),
   cardioMachine('Cardio Machine', 0.0);
 
@@ -44,6 +44,67 @@ enum EquipmentType {
       orElse: () => EquipmentType.bodyweight,
     );
   }
+}
+
+/// Heavy plate-loaded / lower-body compound machines that load in 5.0 kg steps.
+const Set<String> kHeavyPlateLoadedMachineExerciseIds = {
+  'ex_leg_press',
+  'ex_hack_squat',
+  'ex_calf_press',
+  'ex_t_bar_row',
+};
+
+/// Heavy compound cable stations that load in 2.5 kg steps (vs 1.25 kg
+/// isolation cables).
+const Set<String> kHeavyCompoundCableExerciseIds = {
+  'ex_lat_pulldown',
+  'ex_seated_cable_row',
+  'ex_cable_crunch',
+  'ex_cable_chest_fly',
+};
+
+/// Returns the realistic commercial-gym weight increment (in kg) for
+/// [exercise], optionally conditioned on [referenceWeightKg] (e.g. commercial
+/// dumbbell racks step by 2.0 kg below 10 kg and 2.5 kg at or above 10 kg;
+/// weighted dips step by 2.5 kg when external load is added).
+double weightIncrementKgFor(
+  Exercise exercise, {
+  double? referenceWeightKg,
+}) {
+  if (kHeavyPlateLoadedMachineExerciseIds.contains(exercise.id)) {
+    return 5.0;
+  }
+  if (exercise.id == 'ex_weighted_dip') {
+    final hasAddedLoad = referenceWeightKg != null &&
+        referenceWeightKg.isFinite &&
+        referenceWeightKg > 0;
+    return (!exercise.isBodyweight || hasAddedLoad) ? 2.5 : 0.0;
+  }
+  if (exercise.isBodyweight) {
+    return 0.0;
+  }
+
+  return switch (exercise.equipment) {
+    EquipmentType.barbell => 2.5,
+    EquipmentType.dumbbell => (referenceWeightKg != null &&
+            referenceWeightKg.isFinite &&
+            referenceWeightKg >= 10.0)
+        ? 2.5
+        : 2.0,
+    EquipmentType.cable => (kHeavyCompoundCableExerciseIds.contains(exercise.id) ||
+            exercise.primaryMuscle == MuscleGroup.back ||
+            exercise.primaryMuscle == MuscleGroup.chest ||
+            exercise.primaryMuscle == MuscleGroup.legs ||
+            exercise.primaryMuscle == MuscleGroup.core)
+        ? 2.5
+        : 1.25,
+    EquipmentType.machine => 2.5,
+    EquipmentType.kettlebell => 4.0,
+    EquipmentType.bodyweight ||
+    EquipmentType.band ||
+    EquipmentType.cardioMachine =>
+      0.0,
+  };
 }
 
 /// Strictly validates a YouTube 11-character video ID to prevent URL/XSS injection.
@@ -137,8 +198,10 @@ class Exercise {
   String? get embedUrl => safeYoutubeEmbedUrl(youtubeVideoId);
   String? get watchUrl => safeYoutubeWatchUrl(youtubeVideoId);
 
-  double get weightIncrementKg =>
-      isBodyweight ? 0.0 : equipment.defaultIncrementKg;
+  double get weightIncrementKg => weightIncrementKgFor(this);
+
+  double weightIncrementKgAt(double? referenceWeightKg) =>
+      weightIncrementKgFor(this, referenceWeightKg: referenceWeightKg);
 
   Exercise copyWith({
     String? id,

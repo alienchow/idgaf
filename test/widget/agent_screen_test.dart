@@ -1302,4 +1302,130 @@ Here is your state check and updated body weight log:
     expect(find.byKey(const Key('nav-coach-unread-dot')), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'Coach AI tab renders Phase, Deload & Nutrition card and Weekly Fractional Volume card with live Cut/Maintain/Bulk switching in Light & Dark at 360x800 & 390x844',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await store.setTrainingPhase('Cut Phase');
+    await store.setThemeMode(AppThemeMode.light);
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Coach AI'));
+    await tester.pumpAndSettle();
+
+    // 1. Phase, Deload & Nutrition Card
+    final phaseCard = find.byKey(const Key('coach-phase-science-card'));
+    await tester.scrollUntilVisible(
+      phaseCard,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    expect(phaseCard, findsOneWidget);
+    expect(find.byKey(const Key('coach-deload-status')), findsOneWidget);
+    expect(find.byKey(const Key('coach-nutrition-targets')), findsOneWidget);
+    expect(find.byKey(const Key('coach-protein-target')), findsOneWidget);
+    expect(find.byKey(const Key('coach-fat-floor')), findsOneWidget);
+    expect(find.byKey(const Key('coach-ergogenics-row')), findsOneWidget);
+    expect(find.textContaining('Creatine'), findsOneWidget);
+    expect(find.textContaining('Caffeine'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('coach-protein-target')),
+        matching: find.textContaining('g/kg FFM'),
+      ),
+      findsOneWidget,
+    );
+
+    final cutKcalText =
+        tester.widget<Text>(find.byKey(const Key('coach-calories-target'))).data!;
+    final cutKcal = int.parse(cutKcalText.split(' ').first);
+
+    // Switch to Maintain -> calories increase and delta becomes 0 kcal/d
+    final maintainBtn = find.byKey(const Key('coach-phase-maintain'));
+    await tester.ensureVisible(maintainBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(maintainBtn);
+    await tester.pumpAndSettle();
+    expect(store.trainingPhase, 'Maintenance');
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('coach-energy-delta')),
+        matching: find.text('0 kcal/d'),
+      ),
+      findsOneWidget,
+    );
+
+    // Switch to Lean Bulk -> calories increase above Cut, show positive surplus, and use g/kg BW
+    final bulkBtn = find.byKey(const Key('coach-phase-bulk'));
+    await tester.ensureVisible(bulkBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(bulkBtn);
+    await tester.pumpAndSettle();
+    expect(store.trainingPhase, 'Lean Bulk');
+
+    final bulkKcalText =
+        tester.widget<Text>(find.byKey(const Key('coach-calories-target'))).data!;
+    final bulkKcal = int.parse(bulkKcalText.split(' ').first);
+    expect(bulkKcal, greaterThan(cutKcal));
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('coach-energy-delta')),
+        matching: find.textContaining('+'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('coach-protein-target')),
+        matching: find.textContaining('g/kg BW'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    // 2. Weekly Fractional Volume Card
+    final volumeCard = find.byKey(const Key('coach-fractional-volume-card'));
+    await tester.scrollUntilVisible(
+      volumeCard,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    expect(volumeCard, findsOneWidget);
+    expect(find.textContaining('1.0× direct'), findsOneWidget);
+    expect(find.textContaining('×½'), findsWidgets);
+    expect(find.byKey(const Key('fractional-vol-row-chest')), findsOneWidget);
+    expect(find.byKey(const Key('fractional-vol-row-back')), findsOneWidget);
+    expect(find.byKey(const Key('fractional-vol-row-legs')), findsOneWidget);
+
+    // Toggle Planned -> Last 7d mode
+    final actualToggle = find.byKey(const Key('volume-mode-actual'));
+    await tester.ensureVisible(actualToggle);
+    await tester.pumpAndSettle();
+    await tester.tap(actualToggle);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // Verify Dark theme at 360x800 and 390x844 with zero overflow
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(volumeCard, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(volumeCard, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
+

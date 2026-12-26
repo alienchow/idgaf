@@ -880,4 +880,341 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Imported'), findsOneWidget);
   });
+
+  testWidgets(
+      'Metrics tab: Lift Progression time-range chips (1M/3M/6M/1Y/All), X-axis dates, empty-range state, and FuzzySearch picker ("inc db" / "lg prs") at 360x800 Light & Dark',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = GymStore(storage: InMemoryStorage(), seedInitialData: false);
+    final now = DateTime.now();
+    await store.init(now: now);
+
+    // Seed an older session (45 days ago) for 45-Degree Leg Press so 1M is empty but 3M/All show it,
+    // plus recent sessions for Incline Dumbbell Press.
+    final oldLegPressDate = now.subtract(const Duration(days: 45));
+    await store.restoreWorkoutSession(
+      WorkoutSession(
+        id: 'sess_leg_old',
+        routineId: store.activeRoutine.id,
+        trainingDayId: store.activeRoutine.days.first.id,
+        dayName: 'Legs',
+        startedAt: oldLegPressDate,
+        completedAt: oldLegPressDate.add(const Duration(minutes: 45)),
+        exercises: const [
+          WorkoutExerciseLog(
+            id: 'log_leg_old',
+            exerciseId: 'ex_leg_press',
+            desiredReps: 10,
+            sets: [
+              SetEntry(
+                id: 's_leg_1',
+                setNumber: 1,
+                weightKg: 180.0,
+                targetReps: 10,
+                actualReps: 10,
+                completed: true,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    final recentInc1 = now.subtract(const Duration(days: 12));
+    final recentInc2 = now.subtract(const Duration(days: 4));
+    await store.restoreWorkoutSession(
+      WorkoutSession(
+        id: 'sess_inc_1',
+        routineId: store.activeRoutine.id,
+        trainingDayId: store.activeRoutine.days.first.id,
+        dayName: 'Push',
+        startedAt: recentInc1,
+        completedAt: recentInc1.add(const Duration(minutes: 40)),
+        exercises: const [
+          WorkoutExerciseLog(
+            id: 'log_inc_1',
+            exerciseId: 'ex_incline_db_press',
+            desiredReps: 10,
+            sets: [
+              SetEntry(
+                id: 's_inc_1',
+                setNumber: 1,
+                weightKg: 30.0,
+                targetReps: 10,
+                actualReps: 10,
+                completed: true,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    await store.restoreWorkoutSession(
+      WorkoutSession(
+        id: 'sess_inc_2',
+        routineId: store.activeRoutine.id,
+        trainingDayId: store.activeRoutine.days.first.id,
+        dayName: 'Push',
+        startedAt: recentInc2,
+        completedAt: recentInc2.add(const Duration(minutes: 40)),
+        exercises: const [
+          WorkoutExerciseLog(
+            id: 'log_inc_2',
+            exerciseId: 'ex_incline_db_press',
+            desiredReps: 10,
+            sets: [
+              SetEntry(
+                id: 's_inc_2',
+                setNumber: 1,
+                weightKg: 32.5,
+                targetReps: 10,
+                actualReps: 10,
+                completed: true,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('nav-tab-metrics')));
+    await tester.pumpAndSettle();
+
+    final liftCard = find.byKey(const Key('lift-progression-card'));
+    await tester.scrollUntilVisible(
+      liftCard,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(liftCard, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // All 5 time-range pills present
+    expect(find.byKey(const Key('lift-range-1m')), findsOneWidget);
+    expect(find.byKey(const Key('lift-range-3m')), findsOneWidget);
+    expect(find.byKey(const Key('lift-range-6m')), findsOneWidget);
+    expect(find.byKey(const Key('lift-range-1y')), findsOneWidget);
+    expect(find.byKey(const Key('lift-range-all')), findsOneWidget);
+
+    // Default selected lift is 45-Degree Leg Press (alphabetically first trained)
+    // With default 'All', the 45-day-old session renders with X-axis date label.
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final expectedOldAxisDate =
+        '${months[oldLegPressDate.month - 1]} ${oldLegPressDate.day}';
+    expect(find.text(expectedOldAxisDate), findsOneWidget);
+
+    // Tapping 1M filters out the 45-day-old session and shows clean empty state
+    await tester.tap(find.byKey(const Key('lift-range-1m')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('lift-chart-empty-state')), findsOneWidget);
+    expect(find.text('No sessions in the last 1M'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Tapping 3M brings the 45-day-old session back
+    await tester.tap(find.byKey(const Key('lift-range-3m')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('lift-chart-empty-state')), findsNothing);
+    expect(find.text(expectedOldAxisDate), findsOneWidget);
+
+    // Open FuzzySearch exercise picker and search "inc db"
+    final pickerBtn = find.byKey(const Key('lift-progression-picker-btn'));
+    await tester.ensureVisible(pickerBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(pickerBtn);
+    await tester.pumpAndSettle();
+
+    final searchInput = find.byKey(const Key('lift-picker-search-input'));
+    expect(searchInput, findsOneWidget);
+    await tester.enterText(searchInput, 'inc db');
+    await tester.pumpAndSettle();
+
+    final incOption =
+        find.byKey(const Key('lift-picker-option-ex_incline_db_press'));
+    expect(incOption, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Verify Dark Mode inside the picker sheet at 360x800 without overflow
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(incOption, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Select Incline Dumbbell Press -> picker closes and chart updates to 2 recent sessions
+    await tester.tap(incOption);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: pickerBtn,
+        matching: find.text('Incline Dumbbell Press'),
+      ),
+      findsOneWidget,
+    );
+    final expectedInc2Date =
+        '${months[recentInc2.month - 1]} ${recentInc2.day}';
+    expect(find.text(expectedInc2Date), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Re-open picker and search "lg prs" -> selects 45-Degree Leg Press
+    await tester.tap(pickerBtn);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('lift-picker-search-input')),
+      'lg prs',
+    );
+    await tester.pumpAndSettle();
+    final legOption = find.byKey(const Key('lift-picker-option-ex_leg_press'));
+    expect(legOption, findsOneWidget);
+    await tester.tap(legOption);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: pickerBtn,
+        matching: find.text('45-Degree Leg Press'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Library tab: Exercise detail PR History shows ONLY true chronological PRs and excludes lower-weight/lower-e1RM sessions',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = GymStore(storage: InMemoryStorage(), seedInitialData: false);
+    await store.init(now: DateTime(2026, 12, 24, 9, 0));
+
+    // Session 1: 80 kg x 8 (baseline PR)
+    await store.restoreWorkoutSession(
+      WorkoutSession(
+        id: 'pr_sess_1',
+        routineId: store.activeRoutine.id,
+        trainingDayId: store.activeRoutine.days.first.id,
+        dayName: 'Push',
+        startedAt: DateTime(2026, 12, 1, 9, 0),
+        completedAt: DateTime(2026, 12, 1, 9, 45),
+        exercises: const [
+          WorkoutExerciseLog(
+            id: 'log_1',
+            exerciseId: 'ex_barbell_bench_press',
+            desiredReps: 8,
+            sets: [
+              SetEntry(
+                id: 'set_1',
+                setNumber: 1,
+                weightKg: 80.0,
+                targetReps: 8,
+                actualReps: 8,
+                completed: true,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    // Session 2: 75 kg x 8 (lower weight & lower e1RM -> MUST NOT APPEAR in PR History)
+    await store.restoreWorkoutSession(
+      WorkoutSession(
+        id: 'non_pr_deload_sess',
+        routineId: store.activeRoutine.id,
+        trainingDayId: store.activeRoutine.days.first.id,
+        dayName: 'Push',
+        startedAt: DateTime(2026, 12, 8, 9, 0),
+        completedAt: DateTime(2026, 12, 8, 9, 45),
+        exercises: const [
+          WorkoutExerciseLog(
+            id: 'log_2',
+            exerciseId: 'ex_barbell_bench_press',
+            desiredReps: 8,
+            sets: [
+              SetEntry(
+                id: 'set_2',
+                setNumber: 1,
+                weightKg: 75.0,
+                targetReps: 8,
+                actualReps: 8,
+                completed: true,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    // Session 3: 85 kg x 8 (true PR: beats both weight and e1RM)
+    await store.restoreWorkoutSession(
+      WorkoutSession(
+        id: 'pr_sess_3',
+        routineId: store.activeRoutine.id,
+        trainingDayId: store.activeRoutine.days.first.id,
+        dayName: 'Push',
+        startedAt: DateTime(2026, 12, 15, 9, 0),
+        completedAt: DateTime(2026, 12, 15, 9, 45),
+        exercises: const [
+          WorkoutExerciseLog(
+            id: 'log_3',
+            exerciseId: 'ex_barbell_bench_press',
+            desiredReps: 8,
+            sets: [
+              SetEntry(
+                id: 'set_3',
+                setNumber: 1,
+                weightKg: 85.0,
+                targetReps: 8,
+                actualReps: 8,
+                completed: true,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('nav-tab-library')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('exercise-search-input')),
+      'Barbell Bench Press',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('lib-video-ex_barbell_bench_press')));
+    await tester.pumpAndSettle();
+
+    final prSection = find.byKey(const Key('pr-history-section'));
+    await tester.ensureVisible(prSection);
+    await tester.pumpAndSettle();
+    expect(prSection, findsOneWidget);
+
+    // True PR sessions MUST appear
+    expect(find.byKey(const Key('pr-history-row-pr_sess_3')), findsOneWidget);
+    expect(find.byKey(const Key('pr-history-row-pr_sess_1')), findsOneWidget);
+    // Lower-weight / lower-e1RM deload session MUST NOT appear
+    expect(
+      find.byKey(const Key('pr-history-row-non_pr_deload_sess')),
+      findsNothing,
+    );
+    expect(find.text('75 kg × 8'), findsNothing);
+    expect(find.text('85 kg × 8'), findsOneWidget);
+    expect(find.text('80 kg × 8'), findsOneWidget);
+    expect(find.text('e1RM & Weight PR'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
 }

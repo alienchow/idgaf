@@ -1,8 +1,7 @@
-import 'dart:math' as math;
-
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../engine/pr_history_calculator.dart';
 import '../models/models.dart';
 import '../theme/ironiq_theme.dart';
 import 'store_scope.dart';
@@ -41,23 +40,6 @@ class YoutubeFormSheet extends StatelessWidget {
     }
   }
 
-  static const List<String> _months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-
-  String _shortDate(DateTime dt) => '${_months[dt.month - 1]} ${dt.day}';
-
   @override
   Widget build(BuildContext context) {
     final videoId = exercise.youtubeVideoId;
@@ -66,37 +48,10 @@ class YoutubeFormSheet extends StatelessWidget {
     final store = GymStoreScope.maybeRead(context);
     final unit = store?.weightUnit;
 
-    // Extract top working sets per session for PR History ledger
-    final prRows = <({double weightKg, int reps, DateTime date})>[];
-    if (store != null) {
-      final history = store.historyForExercise(exercise.id);
-      for (final session in history) {
-        final exLog = session.exercises.where(
-          (e) => e.exerciseId == exercise.id,
-        );
-        for (final log in exLog) {
-          final done = log.sets.where((s) => s.completed && !s.isWarmup);
-          if (done.isEmpty) continue;
-          final best = done.reduce((a, b) {
-            final aScore =
-                a.weightKg * (1 + (a.actualReps ?? a.targetReps) / 30);
-            final bScore =
-                b.weightKg * (1 + (b.actualReps ?? b.targetReps) / 30);
-            return bScore > aScore ? b : a;
-          });
-          prRows.add((
-            weightKg: best.weightKg,
-            reps: best.actualReps ?? best.targetReps,
-            date: session.startedAt,
-          ));
-        }
-      }
-      prRows.sort(
-        (a, b) => math
-            .max(b.weightKg, 0.0)
-            .compareTo(math.max(a.weightKg, 0.0)),
-      );
-    }
+    // Compute strictly chronological true personal records (newest-first).
+    final prRows = store != null
+        ? computeTruePersonalRecords(store.sessions, exercise)
+        : const <PersonalRecordEntry>[];
 
     return DraggableScrollableSheet(
       expand: false,
@@ -306,50 +261,137 @@ class YoutubeFormSheet extends StatelessWidget {
                 if (prRows.isNotEmpty && unit != null) ...[
                   const SizedBox(height: 14),
                   Container(
+                    key: const Key('pr-history-section'),
                     decoration: IronIQPalette.of(context).cardDecoration(),
                     padding: const EdgeInsets.all(16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'PR History',
-                          style: IronIQTheme.cardTitle,
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'PR History',
+                                style: IronIQTheme.cardTitle,
+                              ),
+                            ),
+                            Text(
+                              '${prRows.length} ${prRows.length == 1 ? 'record' : 'records'}',
+                              style: IronIQTheme.bodySecondary.copyWith(
+                                fontSize: 12,
+                                color: IronIQPalette.of(context).inkMuted,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 12),
-                        ...prRows.take(4).toList().asMap().entries.map((entry) {
+                        const SizedBox(height: 10),
+                        ...prRows.asMap().entries.map((entry) {
                           final row = entry.value;
-                          final isLast =
-                              entry.key == math.min(prRows.length, 4) - 1;
-                          final weightStr =
-                              exercise.isBodyweight && row.weightKg == 0
-                                  ? 'BW'
-                                  : '${unit.formatWeight(row.weightKg)} ${unit.label}';
+                          final isLast = entry.key == prRows.length - 1;
+                          final p = IronIQPalette.of(context);
+                          final isPureBw =
+                              (exercise.isBodyweight ||
+                                      exercise.equipment ==
+                                          EquipmentType.bodyweight) &&
+                                  row.weightKg <= 1e-6;
+                          final weightStr = isPureBw
+                              ? 'BW'
+                              : '${unit.formatWeight(row.weightKg)} ${unit.label}';
+                          final e1rmStr = !isPureBw && row.estimated1RmKg > 0
+                              ? 'e1RM ${unit.formatWeight(row.estimated1RmKg)} ${unit.label}'
+                              : null;
+                          final isWeightOnly =
+                              row.type == PersonalRecordType.weight;
+                          final chipBg = isWeightOnly
+                              ? p.semanticInfoTint
+                              : p.accentSignalTint;
+                          final chipFg = isWeightOnly
+                              ? p.semanticInfo
+                              : p.accentSignal;
                           return Column(
+                            key: Key('pr-history-row-${row.sessionId}'),
                             children: [
                               Padding(
                                 padding: const EdgeInsets.symmetric(
                                   vertical: 9,
                                 ),
                                 child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(
-                                      '$weightStr × ${row.reps}',
-                                      style: IronIQTheme.tabularNumeric.copyWith(
-                                        fontSize: 15,
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Wrap(
+                                            spacing: 8,
+                                            runSpacing: 4,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: [
+                                              Text(
+                                                '$weightStr × ${row.reps}',
+                                                style: IronIQTheme
+                                                    .tabularNumeric
+                                                    .copyWith(
+                                                  fontSize: 15,
+                                                  color: p.inkPrimary,
+                                                ),
+                                              ),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 7,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: chipBg,
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  row.type.label,
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: chipFg,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          if (e1rmStr != null) ...[
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              e1rmStr,
+                                              style: IronIQTheme.tabularNumeric
+                                                  .copyWith(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w500,
+                                                color: p.inkSecondary,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
                                       ),
                                     ),
-                                    const Spacer(),
+                                    const SizedBox(width: 8),
                                     Text(
-                                      _shortDate(row.date),
-                                      style: TextStyle(
-                                        fontSize: 13.5,
-                                        color: IronIQPalette.of(context).inkMuted,
+                                      formatLiftTooltipDate(row.date),
+                                      style: IronIQTheme.tabularNumeric
+                                          .copyWith(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: p.inkMuted,
                                       ),
                                     ),
                                   ],
                                 ),
                               ),
-                              if (!isLast) const Divider(),
+                              if (!isLast) const Divider(height: 1),
                             ],
                           );
                         }),

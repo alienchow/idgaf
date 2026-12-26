@@ -7,6 +7,8 @@ import '../theme/ironiq_theme.dart';
 import '../widgets/store_scope.dart';
 import '../widgets/youtube_form_sheet.dart';
 
+export '../engine/pr_history_calculator.dart';
+
 /// Exercise Library screen in Storyboard A (Braun Paper Ledger) aesthetic:
 /// clean `#FFFFFF` fuzzy search bar with highlighted matches, compact
 /// multi-select Muscle & Equipment dropdowns, and tappable cards.
@@ -618,6 +620,7 @@ class _CustomExerciseSheetState extends State<_CustomExerciseSheet> {
           name: name,
           primaryMuscle: _muscle,
           equipment: _equipment,
+          isBodyweight: _equipment == EquipmentType.bodyweight,
           formCues: cues,
         ),
         youtubeVideoInput: rawYt,

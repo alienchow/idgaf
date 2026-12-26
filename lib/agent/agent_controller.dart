@@ -195,6 +195,13 @@ class AgentController {
           mutatesState: false,
         ),
         AgentToolSchema(
+          name: 'get_science_insights',
+          description:
+              'Compute peer-reviewed hypertrophy science insights: fractional weekly volume per muscle (Pelland 2026 / Baz-Valle 2022), cut/bulk phase directive (Murphy & Koehler 2022), Spiering (2021) deload advisor, and evidence-based daily nutrition/ergogenic targets.',
+          parameters: {},
+          mutatesState: false,
+        ),
+        AgentToolSchema(
           name: 'import_qr_measurement',
           description:
               'Parse an equipment QR payload (InBody, Tanita, Seca, generic scale) and optionally log the body measurement.',
@@ -832,6 +839,13 @@ class AgentController {
           data: _store.physiqueTargets.toJson(),
         );
 
+      case 'get_science_insights':
+        return AgentCommandResult(
+          ok: true,
+          command: command,
+          data: _store.computeScienceInsights().toJson(),
+        );
+
       case 'update_profile':
         return _handleUpdateProfile(args, actor: cleanActor);
 
@@ -934,14 +948,22 @@ class AgentController {
         math.min(AgentSafety.maxWeightKg, baselineWeightKg + maxDelta);
     if (snapped <= maxAllowed && snapped >= minAllowed) return snapped;
 
-    final inc = exercise.weightIncrementKg;
-    if (inc <= 0) return snapped.clamp(minAllowed, maxAllowed);
     if (snapped > maxAllowed) {
-      final floored = (maxAllowed / inc).floor() * inc;
-      return double.parse(floored.clamp(0.0, AgentSafety.maxWeightKg).toStringAsFixed(2));
+      final floored = _store.engine.snapDownWeightKg(maxAllowed, exercise);
+      final bounded = floored > maxAllowed ? maxAllowed : floored;
+      return double.parse(
+        bounded.clamp(0.0, AgentSafety.maxWeightKg).toStringAsFixed(2),
+      );
     } else {
-      final ceiled = (minAllowed / inc).ceil() * inc;
-      return double.parse(ceiled.clamp(0.0, AgentSafety.maxWeightKg).toStringAsFixed(2));
+      var candidate = _store.engine.snapDownWeightKg(minAllowed, exercise);
+      if (candidate < minAllowed) {
+        final stepped = _store.engine.stepUpWeightKg(candidate, exercise);
+        if (stepped <= maxAllowed) candidate = stepped;
+      }
+      if (candidate > maxAllowed) candidate = maxAllowed;
+      return double.parse(
+        candidate.clamp(0.0, AgentSafety.maxWeightKg).toStringAsFixed(2),
+      );
     }
   }
 

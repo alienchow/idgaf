@@ -39,10 +39,16 @@ void main() {
       expect(replacedLog.isSwappedForToday, isTrue);
       expect(replacedLog.sets.length, originalLog.totalWorkingSets);
       expect(replacedLog.desiredReps, originalLog.desiredReps);
-      for (final set in replacedLog.sets) {
+      expect(replacedLog.sets.first.weightKg, backup.prediction.recommendedWeightKg);
+      expect(replacedLog.sets.first.targetReps, backup.prediction.recommendedReps);
+      final seqTargets = store.activeSessionSetTargets[backup.exercise.id];
+      expect(seqTargets, isNotNull);
+      expect(seqTargets!.length, replacedLog.sets.length);
+      for (var i = 0; i < replacedLog.sets.length; i++) {
+        final set = replacedLog.sets[i];
         expect(set.completed, isFalse);
-        expect(set.weightKg, backup.prediction.recommendedWeightKg);
-        expect(set.targetReps, backup.prediction.recommendedReps);
+        expect(set.weightKg, seqTargets[i].weightKg);
+        expect(set.targetReps, seqTargets[i].targetReps);
       }
 
       // Saved routine template is 100% untouched.

@@ -922,5 +922,388 @@ void main() {
       );
       expect(fnPred.recommendedWeightKg, equals(120.0));
     });
+
+    test(
+        'realistic equipment snapping eliminates absurd fractional weights (e.g. 6.35 kg FitNotes lb->kg) across ALL equipment types',
+        () {
+      final dbLat = ExerciseCatalog.byId['ex_db_lateral_raise']!;
+      final cableIso = ExerciseCatalog.byId['ex_cable_lateral_raise']!;
+      final cableComp = ExerciseCatalog.byId['ex_lat_pulldown']!;
+      final heavyMachine = ExerciseCatalog.byId['ex_leg_press']!;
+      final hackSquat = ExerciseCatalog.byId['ex_hack_squat']!;
+      final tBarRow = ExerciseCatalog.byId['ex_t_bar_row']!;
+      final stdMachine = ExerciseCatalog.byId['ex_leg_extension']!;
+      final kbSwing = ExerciseCatalog.byId['ex_kettlebell_swing']!;
+      final bandPull = ExerciseCatalog.byId['ex_band_pull_apart']!;
+      final weightedDip = ExerciseCatalog.byId['ex_weighted_dip']!;
+
+      // Direct snapping of 6.35 kg (14 lb FitNotes import)
+      expect(engine.snapWeightKg(6.35, dbLat), equals(6.0));
+      expect(engine.snapWeightKg(6.35, cableIso), equals(6.25));
+      expect(engine.snapWeightKg(6.35, cableComp), equals(7.5));
+      expect(engine.snapWeightKg(6.35, heavyMachine), equals(5.0));
+      expect(engine.snapWeightKg(6.35, hackSquat), equals(5.0));
+      expect(engine.snapWeightKg(6.35, tBarRow), equals(5.0));
+      expect(engine.snapWeightKg(6.35, stdMachine), equals(7.5));
+      expect(engine.snapWeightKg(6.35, bench), equals(7.5));
+      expect(engine.snapWeightKg(6.35, kbSwing), equals(8.0)); // min 8 kg
+      expect(engine.snapWeightKg(6.35, bandPull), equals(0.0));
+      expect(engine.snapWeightKg(6.35, weightedDip), equals(7.5));
+      expect(engine.snapWeightKg(0.0, weightedDip), equals(0.0));
+
+      // Commercial dumbbell rack transition across 10 kg: 2, 4, 6, 8, 10, 12.5, 15...
+      expect(weightIncrementKgFor(dbLat, referenceWeightKg: 8.0), equals(2.0));
+      expect(weightIncrementKgFor(dbLat, referenceWeightKg: 10.0), equals(2.5));
+      expect(engine.stepUpWeightKg(8.0, dbLat), equals(10.0));
+      expect(engine.stepUpWeightKg(10.0, dbLat), equals(12.5));
+      expect(engine.stepDownWeightKg(12.5, dbLat), equals(10.0));
+      expect(engine.stepDownWeightKg(10.0, dbLat), equals(8.0));
+      expect(engine.snapWeightKg(11.4, dbLat), equals(12.5));
+      expect(engine.snapWeightKg(10.8, dbLat), equals(10.0));
+
+      // End-to-end: FitNotes 6.35 kg history MUST NEVER return 6.35 kg from predict()
+      final dirtyDbSession = _makeSession(
+        id: 'dirty_db',
+        exerciseId: dbLat.id,
+        at: now.subtract(const Duration(days: 2)),
+        weightKg: 6.35,
+        targetReps: 12,
+        actualReps: 12,
+        rpe: 8.5,
+      );
+      final dbPred = engine.predict(
+        exercise: dbLat,
+        sessions: [dirtyDbSession],
+        desiredReps: 12,
+        now: now,
+      );
+      expect(dbPred.recommendedWeightKg, equals(6.0));
+      expect(dbPred.recommendedWeightKg, isNot(equals(6.35)));
+
+      final dirtyCableSession = _makeSession(
+        id: 'dirty_cable',
+        exerciseId: cableIso.id,
+        at: now.subtract(const Duration(days: 2)),
+        weightKg: 6.35,
+        targetReps: 12,
+        actualReps: 12,
+        rpe: 8.5,
+      );
+      final cablePred = engine.predict(
+        exercise: cableIso,
+        sessions: [dirtyCableSession],
+        desiredReps: 12,
+        now: now,
+      );
+      expect(cablePred.recommendedWeightKg, equals(6.25));
+      expect(cablePred.recommendedWeightKg, isNot(equals(6.35)));
+    });
+
+    test(
+        'predictWorkingSetSequence models rest-interval decay (45s vs 150s), rep-range back-off, prior synergist fatigue, and personal kDecay',
+        () {
+      // 1. Shorter rest (45s) decays faster than longer rest (150s)
+      final shortRest = engine.predictWorkingSetSequence(
+        exercise: bench,
+        sessions: const [],
+        setCount: 4,
+        set1WeightKg: 100.0,
+        targetReps: 10,
+        restSeconds: 45,
+        now: now,
+      );
+      final longRest = engine.predictWorkingSetSequence(
+        exercise: bench,
+        sessions: const [],
+        setCount: 4,
+        set1WeightKg: 100.0,
+        targetReps: 10,
+        restSeconds: 150,
+        now: now,
+      );
+      expect(shortRest.length, equals(4));
+      expect(shortRest.first.weightKg, equals(100.0));
+      expect(shortRest.first.targetReps, equals(10));
+      expect(shortRest.first.targetRirLabel, equals('1–2 RIR'));
+      expect(
+        shortRest.last.predictedFatigueDropPct,
+        greaterThan(longRest.last.predictedFatigueDropPct),
+      );
+      // Short-rest 4-set compound should trigger a real-increment back-off to keep reps >= 8
+      expect(shortRest.any((s) => s.isBackoffForRepRange), isTrue);
+      for (final s in shortRest) {
+        expect(s.targetReps, inInclusiveRange(8, 10));
+        expect(s.weightKg % 2.5, closeTo(0.0, 1e-6));
+      }
+
+      // 2. Prior synergist / primary fatigue increases fatigue drop
+      final freshTri = engine.predictWorkingSetSequence(
+        exercise: ExerciseCatalog.byId['ex_cable_tricep_pushdown']!,
+        sessions: const [],
+        setCount: 3,
+        set1WeightKg: 25.0,
+        targetReps: 12,
+        restSeconds: 75,
+        exerciseOrderIndex: 0,
+        now: now,
+      );
+      final fatiguedTri = engine.predictWorkingSetSequence(
+        exercise: ExerciseCatalog.byId['ex_cable_tricep_pushdown']!,
+        sessions: const [],
+        setCount: 3,
+        set1WeightKg: 25.0,
+        targetReps: 12,
+        restSeconds: 75,
+        exerciseOrderIndex: 4,
+        priorPrimaryMuscles: const {MuscleGroup.chest},
+        priorSynergistMuscles: const {MuscleGroup.triceps},
+        now: now,
+      );
+      expect(freshTri.first.targetRirLabel, equals('0–1 RIR'));
+      expect(
+        fatiguedTri.last.predictedFatigueDropPct,
+        greaterThan(freshTri.last.predictedFatigueDropPct),
+      );
+
+      // 3. Personal multi-set history adapts kDecay (fast fatiguing vs steady lifter)
+      final highDecayHistory = List.generate(
+        3,
+        (idx) => WorkoutSession(
+          id: 'hd_$idx',
+          routineId: 'r1',
+          trainingDayId: 'd1',
+          dayName: 'Push',
+          startedAt: now.subtract(Duration(days: (idx + 1) * 4, hours: 1)),
+          completedAt: now.subtract(Duration(days: (idx + 1) * 4)),
+          exercises: [
+            WorkoutExerciseLog(
+              id: 'log_hd_$idx',
+              exerciseId: bench.id,
+              desiredReps: 10,
+              sets: const [
+                SetEntry(
+                  id: 's1',
+                  setNumber: 1,
+                  weightKg: 100.0,
+                  targetReps: 10,
+                  actualReps: 10,
+                  completed: true,
+                ),
+                SetEntry(
+                  id: 's2',
+                  setNumber: 2,
+                  weightKg: 100.0,
+                  targetReps: 10,
+                  actualReps: 8,
+                  completed: true,
+                ),
+                SetEntry(
+                  id: 's3',
+                  setNumber: 3,
+                  weightKg: 100.0,
+                  targetReps: 10,
+                  actualReps: 6,
+                  completed: true,
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      final lowDecayHistory = List.generate(
+        3,
+        (idx) => WorkoutSession(
+          id: 'ld_$idx',
+          routineId: 'r1',
+          trainingDayId: 'd1',
+          dayName: 'Push',
+          startedAt: now.subtract(Duration(days: (idx + 1) * 4, hours: 1)),
+          completedAt: now.subtract(Duration(days: (idx + 1) * 4)),
+          exercises: [
+            WorkoutExerciseLog(
+              id: 'log_ld_$idx',
+              exerciseId: bench.id,
+              desiredReps: 10,
+              sets: const [
+                SetEntry(
+                  id: 's1',
+                  setNumber: 1,
+                  weightKg: 100.0,
+                  targetReps: 10,
+                  actualReps: 10,
+                  completed: true,
+                ),
+                SetEntry(
+                  id: 's2',
+                  setNumber: 2,
+                  weightKg: 100.0,
+                  targetReps: 10,
+                  actualReps: 10,
+                  completed: true,
+                ),
+                SetEntry(
+                  id: 's3',
+                  setNumber: 3,
+                  weightKg: 100.0,
+                  targetReps: 10,
+                  actualReps: 10,
+                  completed: true,
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      final kHigh =
+          engine.learnIntraExerciseFatigueDecay(bench, highDecayHistory, now: now);
+      final kLow =
+          engine.learnIntraExerciseFatigueDecay(bench, lowDecayHistory, now: now);
+      expect(kHigh, greaterThan(kLow));
+      expect(kHigh, inInclusiveRange(0.02, 0.14));
+      expect(kLow, inInclusiveRange(0.02, 0.14));
+
+      // 4. Deload mode prescribes 3–4 RIR with minimal fatigue drop
+      final deloadSeq = engine.predictWorkingSetSequence(
+        exercise: bench,
+        sessions: const [],
+        setCount: 2,
+        set1WeightKg: 100.0,
+        targetReps: 10,
+        isDeload: true,
+        now: now,
+      );
+      expect(deloadSeq.first.targetRirLabel, equals('3–4 RIR'));
+      expect(deloadSeq.last.weightKg, equals(100.0));
+    });
+
+    test(
+        'min-load short-rest sets NEVER collapse to 0.0 kg or sub-20kg barbell, Close-Grip Bench uses 1–2 RIR, and FitNotes ramp + climbing-RPE sets learn real kDecay',
+        () {
+      final cableIso = ExerciseCatalog.byId['ex_cable_lateral_raise']!;
+      final pinMachine = ExerciseCatalog.byId['ex_leg_extension']!;
+      final legPress = ExerciseCatalog.byId['ex_leg_press']!;
+      final closeGripBench = ExerciseCatalog.byId['ex_close_grip_bench']!;
+
+      // Minimum loads under 5 short-rest (45s) sets must never collapse to 0.0 kg
+      // or below 20.0 kg empty Olympic bar.
+      for (final (ex, minLoad) in [
+        (cableIso, 1.25),
+        (pinMachine, 2.5),
+        (legPress, 5.0),
+        (bench, 20.0),
+      ]) {
+        final seq = engine.predictWorkingSetSequence(
+          exercise: ex,
+          sessions: const [],
+          setCount: 5,
+          set1WeightKg: minLoad,
+          targetReps: 10,
+          restSeconds: 45,
+          now: now,
+        );
+        for (final s in seq) {
+          expect(
+            s.weightKg,
+            equals(minLoad),
+            reason: '${ex.id} at min load $minLoad kg must never drop to ${s.weightKg}',
+          );
+          expect(s.isBackoffForRepRange, isFalse);
+        }
+      }
+
+      // NaN / 0 / negative loads handled safely without throwing
+      final nanSeq = engine.predictWorkingSetSequence(
+        exercise: bench,
+        sessions: const [],
+        setCount: 3,
+        set1WeightKg: double.nan,
+        targetReps: 10,
+        now: now,
+      );
+      expect(nanSeq.every((s) => s.weightKg.isFinite && s.weightKg == 0.0), isTrue);
+
+      // Multi-muscle barbell compound (Close-Grip Barbell Bench) prescribes 1–2 RIR
+      final cgSeq = engine.predictWorkingSetSequence(
+        exercise: closeGripBench,
+        sessions: const [],
+        setCount: 3,
+        set1WeightKg: 80.0,
+        targetReps: 8,
+        now: now,
+      );
+      expect(cgSeq.first.targetRirLabel, equals('1–2 RIR'));
+
+      // Climbing-RPE straight sets (10@RPE7 -> 10@RPE8 -> 10@RPE9) yield higher
+      // kDecay than flat-RPE straight sets (10@RPE7 -> 10@RPE7 -> 10@RPE7).
+      WorkoutSession makeStraightRpeSession(String id, List<double> rpes) =>
+          WorkoutSession(
+            id: id,
+            routineId: 'r1',
+            trainingDayId: 'd1',
+            dayName: 'Push',
+            startedAt: now.subtract(const Duration(days: 3, hours: 1)),
+            completedAt: now.subtract(const Duration(days: 3)),
+            exercises: [
+              WorkoutExerciseLog(
+                id: 'log_$id',
+                exerciseId: bench.id,
+                desiredReps: 10,
+                sets: [
+                  for (var i = 0; i < rpes.length; i++)
+                    SetEntry(
+                      id: '${id}_$i',
+                      setNumber: i + 1,
+                      weightKg: 80.0,
+                      targetReps: 10,
+                      actualReps: 10,
+                      rpe: rpes[i],
+                      completed: true,
+                    ),
+                ],
+              ),
+            ],
+          );
+      final kClimb = engine.learnIntraExerciseFatigueDecay(
+        bench,
+        [makeStraightRpeSession('climb', [7.0, 8.0, 9.5])],
+        now: now,
+      );
+      final kFlat = engine.learnIntraExerciseFatigueDecay(
+        bench,
+        [makeStraightRpeSession('flat', [7.0, 7.0, 7.0])],
+        now: now,
+      );
+      expect(kClimb, greaterThan(kFlat));
+
+      // FitNotes ramp-up pyramid (isWarmup: false on 97/147/197, top zone 237->247)
+      // filters out ramp sets and learns decay from the top working sets.
+      final fitnotesRamp = WorkoutSession(
+        id: 'fn_ramp',
+        routineId: 'r1',
+        trainingDayId: 'fitnotes_import',
+        dayName: 'FitNotes',
+        startedAt: now.subtract(const Duration(days: 2, hours: 1)),
+        completedAt: now.subtract(const Duration(days: 2)),
+        exercises: [
+          WorkoutExerciseLog(
+            id: 'log_ramp',
+            exerciseId: legPress.id,
+            desiredReps: 10,
+            sets: const [
+              SetEntry(id: 'r1', setNumber: 1, weightKg: 95.0, targetReps: 8, actualReps: 8, completed: true),
+              SetEntry(id: 'r2', setNumber: 2, weightKg: 145.0, targetReps: 5, actualReps: 5, completed: true),
+              SetEntry(id: 'r3', setNumber: 3, weightKg: 195.0, targetReps: 12, actualReps: 12, completed: true),
+              SetEntry(id: 'r4', setNumber: 4, weightKg: 195.0, targetReps: 12, actualReps: 8, completed: true),
+            ],
+          ),
+        ],
+      );
+      final kRamp = engine.learnIntraExerciseFatigueDecay(
+        legPress,
+        [fitnotesRamp],
+        now: now,
+      );
+      expect(kRamp, greaterThan(0.07));
+    });
   });
 }

@@ -5,6 +5,7 @@ import 'package:collection/collection.dart';
 import '../models/exercise.dart';
 import '../models/routine.dart';
 import '../models/workout.dart';
+import 'hypertrophy_science_engine.dart';
 import 'progression_engine.dart';
 
 /// Stability-first routine evolution decision for a single scheduled exercise.
@@ -583,6 +584,7 @@ class RoutineEvolutionEngine {
     double? userBodyWeightKg,
     double minProgressionConfidence =
         ProgressionEngine.defaultMinProgressionConfidence,
+    TrainingPhaseType trainingPhase = TrainingPhaseType.maintain,
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
@@ -604,6 +606,7 @@ class RoutineEvolutionEngine {
           recentWindowDays: effectiveWindowDays,
           userBodyWeightKg: userBodyWeightKg,
           minProgressionConfidence: effectiveMinConfidence,
+          trainingPhase: trainingPhase,
           now: clock,
         ),
       );
@@ -644,6 +647,7 @@ class RoutineEvolutionEngine {
     required int recentWindowDays,
     required double? userBodyWeightKg,
     required double minProgressionConfidence,
+    required TrainingPhaseType trainingPhase,
     required DateTime now,
   }) {
     final cutoff = now.subtract(Duration(days: recentWindowDays));
@@ -684,11 +688,21 @@ class RoutineEvolutionEngine {
     final latest = activePeaks.last;
     final baseSets = slot.targetSets;
     final baseReps = slot.targetReps;
-    final recentSessionsOnly = recentPeaks.isNotEmpty
-        ? sessions
-            .where((s) => !(s.completedAt ?? s.startedAt).isBefore(cutoff))
-            .toList()
-        : sessions;
+    bool hasAttemptForExercise(WorkoutSession s) {
+      final log =
+          s.exercises.firstWhereOrNull((e) => e.exerciseId == exercise.id);
+      if (log == null) return false;
+      return log.sets
+          .where((st) => !st.isWarmup)
+          .any((st) => st.completed || (st.actualReps ?? 0) > 0);
+    }
+
+    final recentSessionsOnly = (recentPeaks.isNotEmpty
+            ? sessions
+                .where((s) => !(s.completedAt ?? s.startedAt).isBefore(cutoff))
+            : sessions)
+        .where(hasAttemptForExercise)
+        .toList();
     final isRepSchemeTransition = (latest.modalTargetReps != null &&
             (latest.modalTargetReps! - baseReps).abs() >= 2) ||
         (latest.modalReps != null && latest.modalReps! < baseReps);
@@ -731,9 +745,6 @@ class RoutineEvolutionEngine {
           // Never scale UP above proven modalWeightKg across rep schemes at <90% confidence.
           final provenModal =
               progressionEngine.snapWeightKg(latest.modalWeightKg, exercise);
-          final step = exercise.weightIncrementKg > 0
-              ? exercise.weightIncrementKg
-              : 0.5;
           while (provenModal > 0 && baseWeight > provenModal) {
             final scaledProb = progressionEngine.completionProbabilityFor(
               proposedWeightKg: baseWeight,
@@ -744,7 +755,7 @@ class RoutineEvolutionEngine {
             );
             if (scaledProb >= minProgressionConfidence) break;
             final nextLower =
-                progressionEngine.snapDownWeightKg(baseWeight - step, exercise);
+                progressionEngine.stepDownWeightKg(baseWeight, exercise);
             if (nextLower >= baseWeight || nextLower < provenModal) {
               baseWeight = provenModal;
               break;
@@ -828,7 +839,9 @@ class RoutineEvolutionEngine {
     final consecutiveShortfall =
         latest.completionRate < 0.75 && prev.completionRate < 0.80;
     final severeFatigue = recComp < 0.72 || (recRpe >= 9.6 && recHit < 0.75);
-    if (consecutiveShortfall || severeFatigue) {
+    final cutElevatedFatigue =
+        trainingPhase == TrainingPhaseType.cut && mlBaseline.fatigueScore >= 0.55;
+    if (consecutiveShortfall || severeFatigue || cutElevatedFatigue) {
       if (exercise.isBodyweight) {
         final trimmedReps = math.max(1, baseReps - 1);
         if (trimmedReps < baseReps) {
@@ -882,6 +895,28 @@ class RoutineEvolutionEngine {
           );
         }
       } else {
+        // Cut-phase muscle-retention rule (Murphy & Koehler 2022): preserve
+        // working bar weight as the mechanical-tension anchor and trim 1
+        // working set BEFORE dropping weight when baseSets > 1.
+        if (trainingPhase == TrainingPhaseType.cut && baseSets > 1) {
+          return ExerciseDayAdjustment(
+            exerciseId: exercise.id,
+            exerciseName: exercise.name,
+            action: DayAdjustmentAction.fatigueDeload,
+            currentSets: baseSets,
+            recommendedSets: baseSets - 1,
+            currentReps: baseReps,
+            recommendedReps: baseReps,
+            currentWeightKg: baseWeight,
+            recommendedWeightKg: baseWeight,
+            recentSessionsUsed: recentPeaks.length,
+            recentWindowDays: recentWindowDays,
+            confidence: baselineConfidence,
+            rationale:
+                'Cut-phase fatigue (${(mlBaseline.fatigueScore * 100).round()}% fatigue / ${(recComp * 100).round()}% completion) — trimming 1 working set while keeping ${baseWeight.toStringAsFixed(1)} kg on the bar to preserve muscle (Murphy & Koehler 2022).',
+          );
+        }
+
         final deloadWeight = progressionEngine.snapWeightKg(
           baseWeight * 0.925,
           exercise,
@@ -1002,7 +1037,10 @@ class RoutineEvolutionEngine {
           );
         }
       } else {
-        final inc = exercise.weightIncrementKg;
+        final inc = weightIncrementKgFor(
+          exercise,
+          referenceWeightKg: baseWeight,
+        );
         final relJump = baseWeight > 0 ? inc / baseWeight : 0.0;
         // If a single plate/dumbbell jump is > 8% and we have room inside the
         // hypertrophy rep range, progress +1 rep first (double progression).
@@ -1073,8 +1111,8 @@ class RoutineEvolutionEngine {
         }
 
         // Primary progression: clean single equipment increment at same sets × reps.
-        final nextWeight = progressionEngine.snapWeightKg(
-          baseWeight + inc,
+        final nextWeight = progressionEngine.stepUpWeightKg(
+          baseWeight,
           exercise,
         );
         if (nextWeight.isFinite && nextWeight > baseWeight) {

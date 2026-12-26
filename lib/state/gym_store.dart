@@ -11,6 +11,7 @@ import '../data/preset_templates.dart';
 import '../data/seed_data.dart';
 import '../engine/body_metrics_analyzer.dart';
 import '../engine/fuzzy_search.dart';
+import '../engine/hypertrophy_science_engine.dart';
 import '../engine/physique_goal_engine.dart';
 import '../engine/progression_engine.dart';
 import '../engine/qr_equipment_parser.dart';
@@ -30,6 +31,7 @@ class GymStore extends ChangeNotifier {
     AppStorage? storage,
     ProgressionEngine? engine,
     RoutineEvolutionEngine? routineEvolutionEngine,
+    HypertrophyScienceEngine? scienceEngine,
     BodyMetricsAnalyzer? metricsAnalyzer,
     PhysiqueGoalCalculator? goalCalculator,
     BodyScannerQrRegistry? qrRegistry,
@@ -38,6 +40,10 @@ class GymStore extends ChangeNotifier {
         _engine = engine ?? const ProgressionEngine(),
         _routineEvolutionEngine = routineEvolutionEngine ??
             RoutineEvolutionEngine(
+              progressionEngine: engine ?? const ProgressionEngine(),
+            ),
+        _scienceEngine = scienceEngine ??
+            HypertrophyScienceEngine(
               progressionEngine: engine ?? const ProgressionEngine(),
             ),
         _metricsAnalyzer = metricsAnalyzer ?? const BodyMetricsAnalyzer(),
@@ -51,6 +57,7 @@ class GymStore extends ChangeNotifier {
   final AppStorage _storage;
   final ProgressionEngine _engine;
   final RoutineEvolutionEngine _routineEvolutionEngine;
+  final HypertrophyScienceEngine _scienceEngine;
   final BodyMetricsAnalyzer _metricsAnalyzer;
   final PhysiqueGoalCalculator _goalCalculator;
   final BodyScannerQrRegistry _qrRegistry;
@@ -74,6 +81,7 @@ class GymStore extends ChangeNotifier {
   bool _activeDayAdjustmentsApplied = false;
   Map<String, ({double weightKg, int reps})> _activeSessionAnchors = {};
   Map<String, String> _activeSessionWarmupRationales = {};
+  Map<String, List<SequentialSetTarget>> _activeSessionSetTargets = {};
   Set<String> _activeSessionAiDisabledExerciseIds = {};
   bool _aiRecommendationsEnabled = true;
   WeightUnit _weightUnit = WeightUnit.kg;
@@ -84,6 +92,7 @@ class GymStore extends ChangeNotifier {
   bool get isInitialized => _initialized;
   ProgressionEngine get engine => _engine;
   RoutineEvolutionEngine get routineEvolutionEngine => _routineEvolutionEngine;
+  HypertrophyScienceEngine get scienceEngine => _scienceEngine;
   WeightUnit get weightUnit => _weightUnit;
   AppThemeMode get themeMode => _themeMode;
   String get trainingPhase => _trainingPhase;
@@ -99,6 +108,8 @@ class GymStore extends ChangeNotifier {
       Set.unmodifiable(_activeSessionAiDisabledExerciseIds);
   Map<String, String> get activeSessionWarmupRationales =>
       Map.unmodifiable(_activeSessionWarmupRationales);
+  Map<String, List<SequentialSetTarget>> get activeSessionSetTargets =>
+      Map.unmodifiable(_activeSessionSetTargets);
 
   List<Exercise> get customExercises => List.unmodifiable(_customExercises);
 
@@ -172,6 +183,7 @@ class GymStore extends ChangeNotifier {
     _activeDayAdjustmentsApplied = false;
     _activeSessionAnchors = {};
     _activeSessionWarmupRationales = {};
+    _activeSessionSetTargets = {};
     _activeSessionAiDisabledExerciseIds = {};
     _aiRecommendationsEnabled = snapshot.aiRecommendationsEnabled;
     _weightUnit = snapshot.weightUnit;
@@ -342,6 +354,7 @@ class GymStore extends ChangeNotifier {
     _activeDayAdjustmentsApplied = false;
     _activeSessionAnchors = {};
     _activeSessionWarmupRationales = {};
+    _activeSessionSetTargets = {};
     _activeSessionAiDisabledExerciseIds = {};
     _agentOverrides = {};
     notifyListeners();
@@ -1067,10 +1080,8 @@ class GymStore extends ChangeNotifier {
         (sourcePred.estimated1RmKg * ratio).clamp(0.0, 600.0);
     final reps = (desiredReps ?? target.defaultRepRangeMin).clamp(1, 50);
     final rawWeight = transferred1Rm / (1.0 + reps / 30.0);
-    final inc = target.weightIncrementKg > 0 ? target.weightIncrementKg : 2.5;
-    final snappedWeight = rawWeight <= 0
-        ? 0.0
-        : ((rawWeight / inc).round() * inc).clamp(inc, 500.0).toDouble();
+    final snappedWeight =
+        rawWeight <= 0 ? 0.0 : _engine.snapWeightKg(rawWeight, target);
 
     return SetPrediction(
       exerciseId: target.id,
@@ -1085,6 +1096,34 @@ class GymStore extends ChangeNotifier {
       dataPointsUsed: 0,
       rationale: 'AI Coach: estimated from ${source.name} history',
       source: PredictionSource.priorBlend,
+    );
+  }
+
+  /// Computes the peer-reviewed hypertrophy, fractional weekly volume,
+  /// phase-aware cut/bulk directive, strategic deload status, and daily
+  /// nutrition/ergogenics report for the current store state.
+  HypertrophyScienceReport computeScienceInsights({DateTime? now}) {
+    var latestMetric = bodyMetricTrend.latest;
+    if (latestMetric != null && latestMetric.bodyFatPercent == null) {
+      final sortedMetrics = [..._bodyMetrics]
+        ..sort((a, b) => a.recordedAt.compareTo(b.recordedAt));
+      final latestWithBf = sortedMetrics.lastWhereOrNull(
+        (m) => m.bodyFatPercent != null && m.bodyFatPercent!.isFinite,
+      );
+      if (latestWithBf != null) {
+        latestMetric = latestMetric.copyWith(
+          bodyFatPercent: latestWithBf.bodyFatPercent,
+        );
+      }
+    }
+    return _scienceEngine.generateReport(
+      activeRoutine: activeRoutine,
+      sessions: _sessions,
+      catalog: allExercises,
+      userProfile: _userProfile,
+      rawTrainingPhase: _trainingPhase,
+      latestBodyMetric: latestMetric,
+      now: now,
     );
   }
 
@@ -1240,6 +1279,7 @@ class GymStore extends ChangeNotifier {
       catalog: allExercises,
       recentWindowDays: recentWindowDays,
       userBodyWeightKg: _currentUserBodyWeightKg,
+      trainingPhase: TrainingPhaseType.parse(_trainingPhase),
       now: now,
     );
   }
@@ -1377,6 +1417,7 @@ class GymStore extends ChangeNotifier {
         }
         _activeSession = session.copyWith(exercises: updatedLogs);
         _activeSessionAnchors = nextAnchors;
+        _activeSessionSetTargets = {};
         _activeDayAdjustmentPlan = null;
         _activeDayAdjustmentsApplied = false;
       } else {
@@ -1388,35 +1429,64 @@ class GymStore extends ChangeNotifier {
           for (final a in dayPlan?.adjustments ?? const <ExerciseDayAdjustment>[])
             a.exerciseId: a,
         };
+        final nextSetTargets = <String, List<SequentialSetTarget>>{};
         final updatedLogs = <WorkoutExerciseLog>[];
-        for (final log in session.exercises) {
+        for (var idx = 0; idx < session.exercises.length; idx++) {
+          final log = session.exercises[idx];
+          final exercise = exerciseById(log.exerciseId);
           final hasOverride = _agentOverrides.containsKey(log.exerciseId);
           final adj = adjById[log.exerciseId];
+          final templateSlot = dayTemplate?.exercises
+              .firstWhereOrNull((e) => e.exerciseId == log.exerciseId);
           final double targetWeight;
           final int targetReps;
+          SetPrediction? aiPred;
           if (hasOverride || adj == null) {
-            final pred = predictForExercise(
+            aiPred = predictForExercise(
               log.exerciseId,
               desiredReps: log.desiredReps,
               now: session.startedAt,
             );
-            targetWeight = pred.recommendedWeightKg;
-            targetReps = pred.recommendedReps;
+            targetWeight = aiPred.recommendedWeightKg;
+            targetReps = aiPred.recommendedReps;
           } else {
             targetWeight = adj.currentWeightKg.isFinite
                 ? adj.currentWeightKg.clamp(0.0, 500.0)
                 : 0.0;
             targetReps = adj.currentReps.clamp(1, 50);
           }
-          final updatedSets = log.sets.map((s) {
-            if (s.completed || s.isWarmup) return s;
-            return s.copyWith(
-              weightKg: targetWeight,
+
+          List<SequentialSetTarget>? seqTargets;
+          if (exercise != null) {
+            final workingCount = log.sets.where((s) => !s.isWarmup).length;
+            final restSecs = log.sets
+                    .firstWhereOrNull((s) => !s.isWarmup)
+                    ?.restSeconds ??
+                templateSlot?.restSeconds ??
+                90;
+            final prior = _priorMusclesBeforeIndex(session.exercises, idx);
+            seqTargets = _buildSequentialTargetsForExercise(
+              exercise: exercise,
+              setCount: workingCount > 0 ? workingCount : 1,
+              set1WeightKg: targetWeight,
               targetReps: targetReps,
-              predictedWeightKg: targetWeight,
-              predictedReps: targetReps,
+              restSeconds: restSecs,
+              exerciseOrderIndex: idx,
+              priorPrimaryMuscles: prior.primary,
+              priorSynergistMuscles: prior.synergist,
+              aiPrediction: aiPred,
+              dayAdjustment: adj,
+              now: session.startedAt,
             );
-          }).toList();
+            nextSetTargets[log.exerciseId] = seqTargets;
+          }
+
+          final updatedSets = _applySequentialTargetsToSets(
+            log.sets,
+            targets: seqTargets,
+            fallbackWeightKg: targetWeight,
+            fallbackReps: targetReps,
+          );
           updatedLogs.add(
             log.copyWith(
               desiredReps: targetReps,
@@ -1428,6 +1498,7 @@ class GymStore extends ChangeNotifier {
         }
         _activeSession = session.copyWith(exercises: updatedLogs);
         _activeSessionAnchors = nextAnchors;
+        _activeSessionSetTargets = nextSetTargets;
         _activeDayAdjustmentPlan = dayPlan;
         _activeDayAdjustmentsApplied = false;
       }
@@ -1437,9 +1508,90 @@ class GymStore extends ChangeNotifier {
     await _persist();
   }
 
+  ({Set<MuscleGroup> primary, Set<MuscleGroup> synergist})
+      _priorMusclesBeforeIndex(
+    List<WorkoutExerciseLog> exercises,
+    int index,
+  ) {
+    final primary = <MuscleGroup>{};
+    final synergist = <MuscleGroup>{};
+    for (var i = 0; i < index && i < exercises.length; i++) {
+      final ex = exerciseById(exercises[i].exerciseId);
+      if (ex == null) continue;
+      primary.add(ex.primaryMuscle);
+      synergist.addAll(ex.secondaryMuscles);
+    }
+    return (primary: primary, synergist: synergist);
+  }
+
+  List<SequentialSetTarget> _buildSequentialTargetsForExercise({
+    required Exercise exercise,
+    required int setCount,
+    required double set1WeightKg,
+    required int targetReps,
+    required int restSeconds,
+    required int exerciseOrderIndex,
+    required Set<MuscleGroup> priorPrimaryMuscles,
+    required Set<MuscleGroup> priorSynergistMuscles,
+    SetPrediction? aiPrediction,
+    ExerciseDayAdjustment? dayAdjustment,
+    required DateTime now,
+  }) {
+    final pred = aiPrediction ??
+        predictForExercise(
+          exercise.id,
+          desiredReps: targetReps,
+          now: now,
+        );
+    final isDeload = pred.deloadRecommended ||
+        dayAdjustment?.action == DayAdjustmentAction.fatigueDeload;
+    return _engine.predictWorkingSetSequence(
+      exercise: exercise,
+      sessions: _sessions,
+      setCount: setCount.clamp(1, 12),
+      set1WeightKg: set1WeightKg,
+      targetReps: targetReps,
+      restSeconds: restSeconds,
+      exerciseOrderIndex: exerciseOrderIndex,
+      priorPrimaryMuscles: priorPrimaryMuscles,
+      priorSynergistMuscles: priorSynergistMuscles,
+      estimated1RmKg: pred.estimated1RmKg > 0 ? pred.estimated1RmKg : null,
+      personalizedSlope: pred.personalizedSlope,
+      fatigueScore: pred.fatigueScore,
+      isDeload: isDeload,
+      now: now,
+    );
+  }
+
+  List<SetEntry> _applySequentialTargetsToSets(
+    List<SetEntry> sets, {
+    required List<SequentialSetTarget>? targets,
+    required double fallbackWeightKg,
+    required int fallbackReps,
+  }) {
+    var workingIdx = 0;
+    return sets.map((s) {
+      if (s.isWarmup) return s;
+      final currentWorkingIdx = workingIdx++;
+      if (s.completed) return s;
+      final seq = (targets != null && currentWorkingIdx < targets.length)
+          ? targets[currentWorkingIdx]
+          : null;
+      final w = seq?.weightKg ?? fallbackWeightKg;
+      final r = seq?.targetReps ?? fallbackReps;
+      return s.copyWith(
+        weightKg: w,
+        targetReps: r,
+        predictedWeightKg: w,
+        predictedReps: r,
+      );
+    }).toList();
+  }
+
   /// Toggles AI recommendations on or off for a single [exerciseId] inside the
   /// active workout, reverting uncompleted working sets to exact previous
-  /// workout numbers when disabled or restoring AI baseline when enabled.
+  /// workout numbers when disabled or restoring AI sequential set targets when
+  /// enabled.
   Future<void> toggleActiveExerciseAi(String exerciseId, bool enabled) async {
     final session = _activeSession;
     if (session == null) return;
@@ -1456,8 +1608,10 @@ class GymStore extends ChangeNotifier {
     _activeSessionAiDisabledExerciseIds = nextDisabled;
 
     final log = session.exercises[idx];
+    final exercise = exerciseById(exerciseId);
     final double targetWeight;
     final int targetReps;
+    List<SequentialSetTarget>? seqTargets;
 
     if (!enabled) {
       final prev = previousWorkoutNumbersFor(
@@ -1466,12 +1620,17 @@ class GymStore extends ChangeNotifier {
       );
       targetWeight = prev.weightKg;
       targetReps = prev.reps;
+      final nextSeq = Map<String, List<SequentialSetTarget>>.of(
+        _activeSessionSetTargets,
+      )..remove(exerciseId);
+      _activeSessionSetTargets = nextSeq;
     } else {
       final templateSlot = _findDayTemplateForSession(session)
           ?.exercises
           .firstWhereOrNull((e) => e.exerciseId == exerciseId);
       final adj = _activeDayAdjustmentPlan?.adjustments
           .firstWhereOrNull((a) => a.exerciseId == exerciseId);
+      SetPrediction? aiPred;
       if (!_agentOverrides.containsKey(exerciseId) && adj != null) {
         final rawWeight = _activeDayAdjustmentsApplied && adj.hasChange
             ? adj.recommendedWeightKg
@@ -1483,25 +1642,49 @@ class GymStore extends ChangeNotifier {
         targetReps = rawReps.clamp(1, 50);
       } else {
         final desiredReps = templateSlot?.targetReps ?? log.desiredReps;
-        final pred = predictForExercise(
+        aiPred = predictForExercise(
           exerciseId,
           desiredReps: desiredReps,
           now: session.startedAt,
         );
-        targetWeight = pred.recommendedWeightKg;
-        targetReps = pred.recommendedReps;
+        targetWeight = aiPred.recommendedWeightKg;
+        targetReps = aiPred.recommendedReps;
+      }
+
+      if (exercise != null) {
+        final prior = _priorMusclesBeforeIndex(session.exercises, idx);
+        final workingCount = log.sets.where((s) => !s.isWarmup).length;
+        final restSecs = log.sets
+                .firstWhereOrNull((s) => !s.isWarmup)
+                ?.restSeconds ??
+            templateSlot?.restSeconds ??
+            90;
+        seqTargets = _buildSequentialTargetsForExercise(
+          exercise: exercise,
+          setCount: workingCount > 0 ? workingCount : 1,
+          set1WeightKg: targetWeight,
+          targetReps: targetReps,
+          restSeconds: restSecs,
+          exerciseOrderIndex: idx,
+          priorPrimaryMuscles: prior.primary,
+          priorSynergistMuscles: prior.synergist,
+          aiPrediction: aiPred,
+          dayAdjustment: adj,
+          now: session.startedAt,
+        );
+        _activeSessionSetTargets = {
+          ..._activeSessionSetTargets,
+          exerciseId: seqTargets,
+        };
       }
     }
 
-    final updatedSets = log.sets.map((s) {
-      if (s.completed || s.isWarmup) return s;
-      return s.copyWith(
-        weightKg: targetWeight,
-        targetReps: targetReps,
-        predictedWeightKg: targetWeight,
-        predictedReps: targetReps,
-      );
-    }).toList();
+    final updatedSets = _applySequentialTargetsToSets(
+      log.sets,
+      targets: seqTargets,
+      fallbackWeightKg: targetWeight,
+      fallbackReps: targetReps,
+    );
 
     final updatedLogs = [...session.exercises];
     updatedLogs[idx] = log.copyWith(
@@ -1564,10 +1747,8 @@ class GymStore extends ChangeNotifier {
       }
       var snapped = _engine.snapWeightKg(raw, exercise);
       if (snapped >= nextWorkingWeightKg) {
-        final inc = exercise.weightIncrementKg;
-        final steppedDown = inc > 0
-            ? _engine.snapDownWeightKg(nextWorkingWeightKg - inc, exercise)
-            : double.parse((nextWorkingWeightKg * 0.75).toStringAsFixed(1));
+        final steppedDown =
+            _engine.stepDownWeightKg(nextWorkingWeightKg, exercise);
         if (steppedDown <= 0 ||
             steppedDown >= nextWorkingWeightKg ||
             (exercise.equipment == EquipmentType.barbell &&
@@ -1597,7 +1778,8 @@ class GymStore extends ChangeNotifier {
   /// seeding non-overridden exercises at their 90-day consistent baseline (or
   /// exact previous workout numbers when [aiRecommendationsEnabled] is false),
   /// prepending science- and AI-prescribed warm-up ramp sets with rest
-  /// intervals, and computing [activeDayAdjustmentPlan] when AI is enabled.
+  /// intervals, applying sequential set-by-set fatigue targets in AI mode, and
+  /// computing [activeDayAdjustmentPlan] when AI is enabled.
   Future<WorkoutSession> startWorkout(
     TrainingDayTemplate dayTemplate, {
     String? routineId,
@@ -1616,6 +1798,7 @@ class GymStore extends ChangeNotifier {
     };
     final anchors = <String, ({double weightKg, int reps})>{};
     final warmupRationales = <String, String>{};
+    final setTargetsByExercise = <String, List<SequentialSetTarget>>{};
     final warmedPrimaryMuscles = <MuscleGroup>{};
     final warmedSynergistMuscles = <MuscleGroup>{};
     final logs = <WorkoutExerciseLog>[];
@@ -1658,6 +1841,11 @@ class GymStore extends ChangeNotifier {
       }
 
       final sets = <SetEntry>[];
+      final priorPrimarySnapshot = Set<MuscleGroup>.of(warmedPrimaryMuscles);
+      final priorSynergistSnapshot =
+          Set<MuscleGroup>.of(warmedSynergistMuscles);
+      List<SequentialSetTarget>? sequence;
+
       if (exercise != null) {
         aiPred ??= predictForExercise(
           item.exerciseId,
@@ -1673,8 +1861,8 @@ class GymStore extends ChangeNotifier {
           workingWeightKg: seedWeight,
           workingReps: seedReps,
           stepIndex: stepIndex,
-          warmedPrimaryMuscles: warmedPrimaryMuscles,
-          warmedSynergistMuscles: warmedSynergistMuscles,
+          warmedPrimaryMuscles: priorPrimarySnapshot,
+          warmedSynergistMuscles: priorSynergistSnapshot,
           estimated1RmKg:
               aiPred.estimated1RmKg > 0 ? aiPred.estimated1RmKg : null,
           fatigueScore: aiPred.fatigueScore,
@@ -1695,19 +1883,41 @@ class GymStore extends ChangeNotifier {
             ),
           );
         }
+
+        if (_aiRecommendationsEnabled) {
+          sequence = _buildSequentialTargetsForExercise(
+            exercise: exercise,
+            setCount: seedSets,
+            set1WeightKg: seedWeight,
+            targetReps: seedReps,
+            restSeconds: item.restSeconds,
+            exerciseOrderIndex: stepIndex,
+            priorPrimaryMuscles: priorPrimarySnapshot,
+            priorSynergistMuscles: priorSynergistSnapshot,
+            aiPrediction: aiPred,
+            dayAdjustment: adj,
+            now: clock,
+          );
+          setTargetsByExercise[item.exerciseId] = sequence;
+        }
+
         warmedPrimaryMuscles.add(exercise.primaryMuscle);
         warmedSynergistMuscles.addAll(exercise.secondaryMuscles);
       }
 
       for (var index = 0; index < seedSets; index++) {
+        final seqTarget =
+            (sequence != null && index < sequence.length) ? sequence[index] : null;
+        final w = seqTarget?.weightKg ?? seedWeight;
+        final r = seqTarget?.targetReps ?? seedReps;
         sets.add(
           SetEntry(
             id: _uuid.v4(),
             setNumber: sets.length + 1,
-            weightKg: seedWeight,
-            targetReps: seedReps,
-            predictedWeightKg: seedWeight,
-            predictedReps: seedReps,
+            weightKg: w,
+            targetReps: r,
+            predictedWeightKg: w,
+            predictedReps: r,
             restSeconds: item.restSeconds,
           ),
         );
@@ -1743,6 +1953,7 @@ class GymStore extends ChangeNotifier {
     );
     _activeSessionAnchors = anchors;
     _activeSessionWarmupRationales = warmupRationales;
+    _activeSessionSetTargets = setTargetsByExercise;
     _activeSessionAiDisabledExerciseIds = {};
     _activeDayAdjustmentPlan = dayPlan;
     _activeDayAdjustmentsApplied = false;
@@ -1774,9 +1985,13 @@ class GymStore extends ChangeNotifier {
     final nextAnchors = Map<String, ({double weightKg, int reps})>.of(
       _activeSessionAnchors,
     );
+    final nextSetTargets = Map<String, List<SequentialSetTarget>>.of(
+      _activeSessionSetTargets,
+    );
     final updatedLogs = <WorkoutExerciseLog>[];
 
-    for (final log in session.exercises) {
+    for (var exIdx = 0; exIdx < session.exercises.length; exIdx++) {
+      final log = session.exercises[exIdx];
       final adj = byExerciseId[log.exerciseId];
       if (adj == null ||
           _activeSessionAiDisabledExerciseIds.contains(log.exerciseId)) {
@@ -1784,6 +1999,7 @@ class GymStore extends ChangeNotifier {
         continue;
       }
 
+      final exercise = exerciseById(log.exerciseId);
       final nextWeight = adj.recommendedWeightKg.isFinite
           ? adj.recommendedWeightKg.clamp(0.0, 500.0)
           : 0.0;
@@ -1794,24 +2010,57 @@ class GymStore extends ChangeNotifier {
               ?.weightKg ??
           adj.currentWeightKg;
 
+      final templateRest = log.sets
+              .firstWhereOrNull((s) => !s.isWarmup)
+              ?.restSeconds ??
+          90;
+      List<SequentialSetTarget>? seqTargets;
+      if (exercise != null) {
+        final prior = _priorMusclesBeforeIndex(session.exercises, exIdx);
+        seqTargets = _buildSequentialTargetsForExercise(
+          exercise: exercise,
+          setCount: targetWorkingSets,
+          set1WeightKg: nextWeight,
+          targetReps: nextReps,
+          restSeconds: templateRest,
+          exerciseOrderIndex: exIdx,
+          priorPrimaryMuscles: prior.primary,
+          priorSynergistMuscles: prior.synergist,
+          dayAdjustment: adj,
+          now: session.startedAt,
+        );
+        nextSetTargets[log.exerciseId] = seqTargets;
+      }
+
       var logChanged = log.desiredReps != nextReps;
       final updatedSets = <SetEntry>[];
+      var workingIdx = 0;
       for (final s in log.sets) {
-        if (s.completed || s.isWarmup) {
+        if (s.isWarmup) {
+          updatedSets.add(s);
+          continue;
+        }
+        final currentWorkingIdx = workingIdx++;
+        if (s.completed) {
           updatedSets.add(s);
         } else {
-          if ((s.weightKg - nextWeight).abs() >= 0.001 ||
-              s.targetReps != nextReps ||
-              s.predictedWeightKg != nextWeight ||
-              s.predictedReps != nextReps) {
+          final seq = (seqTargets != null && currentWorkingIdx < seqTargets.length)
+              ? seqTargets[currentWorkingIdx]
+              : null;
+          final w = seq?.weightKg ?? nextWeight;
+          final r = seq?.targetReps ?? nextReps;
+          if ((s.weightKg - w).abs() >= 0.001 ||
+              s.targetReps != r ||
+              s.predictedWeightKg != w ||
+              s.predictedReps != r) {
             logChanged = true;
           }
           updatedSets.add(
             s.copyWith(
-              weightKg: nextWeight,
-              targetReps: nextReps,
-              predictedWeightKg: nextWeight,
-              predictedReps: nextReps,
+              weightKg: w,
+              targetReps: r,
+              predictedWeightKg: w,
+              predictedReps: r,
             ),
           );
         }
@@ -1819,18 +2068,20 @@ class GymStore extends ChangeNotifier {
 
       var currentWorkingCount = updatedSets.where((s) => !s.isWarmup).length;
       if (targetWorkingSets > currentWorkingCount) {
-        final templateRest = updatedSets
-            .firstWhereOrNull((s) => !s.isWarmup)
-            ?.restSeconds;
         while (currentWorkingCount < targetWorkingSets) {
+          final seq = (seqTargets != null && currentWorkingCount < seqTargets.length)
+              ? seqTargets[currentWorkingCount]
+              : null;
+          final w = seq?.weightKg ?? nextWeight;
+          final r = seq?.targetReps ?? nextReps;
           updatedSets.add(
             SetEntry(
               id: _uuid.v4(),
               setNumber: updatedSets.length + 1,
-              weightKg: nextWeight,
-              targetReps: nextReps,
-              predictedWeightKg: nextWeight,
-              predictedReps: nextReps,
+              weightKg: w,
+              targetReps: r,
+              predictedWeightKg: w,
+              predictedReps: r,
               restSeconds: templateRest,
             ),
           );
@@ -1857,7 +2108,7 @@ class GymStore extends ChangeNotifier {
       final rescaled = (oldWorkingWeight - nextWeight).abs() >= 0.01
           ? _rescaleUncompletedWarmups(
               updatedSets,
-              exercise: exerciseById(log.exerciseId),
+              exercise: exercise,
               oldWorkingWeightKg: oldWorkingWeight,
               nextWorkingWeightKg: nextWeight,
               nextWorkingReps: nextReps,
@@ -1882,6 +2133,7 @@ class GymStore extends ChangeNotifier {
     if (!mutated) return false;
     _activeSession = session.copyWith(exercises: updatedLogs);
     _activeSessionAnchors = nextAnchors;
+    _activeSessionSetTargets = nextSetTargets;
     _activeDayAdjustmentsApplied = true;
     notifyListeners();
     await _persist();
@@ -1900,7 +2152,8 @@ class GymStore extends ChangeNotifier {
   }
 
   /// Scales [anchorWeightKg] from [anchorReps] to [targetReps] monotonically
-  /// without rounding lock, returning exact [anchorWeightKg] when reps match.
+  /// without rounding lock, snapping to realistic equipment increments so
+  /// un-snapped FitNotes weights (e.g. 6.35 kg) never leak through.
   double _scaleAnchoredWeight({
     required Exercise exercise,
     required double anchorWeightKg,
@@ -1908,14 +2161,15 @@ class GymStore extends ChangeNotifier {
     required int targetReps,
   }) {
     if (exercise.isBodyweight || anchorWeightKg <= 0) return 0.0;
-    if (targetReps == anchorReps) return anchorWeightKg;
+    final snappedAnchor = _engine.snapWeightKg(anchorWeightKg, exercise);
+    if (targetReps == anchorReps) return snappedAnchor;
     final ratio = _engine.priorIntensityForReps(targetReps) /
         _engine.priorIntensityForReps(anchorReps);
-    var scaled = _engine.snapWeightKg(anchorWeightKg * ratio, exercise);
-    if (targetReps > anchorReps && scaled > anchorWeightKg) {
-      scaled = anchorWeightKg;
-    } else if (targetReps < anchorReps && scaled < anchorWeightKg) {
-      scaled = anchorWeightKg;
+    var scaled = _engine.snapWeightKg(snappedAnchor * ratio, exercise);
+    if (targetReps > anchorReps && scaled > snappedAnchor) {
+      scaled = snappedAnchor;
+    } else if (targetReps < anchorReps && scaled < snappedAnchor) {
+      scaled = snappedAnchor;
     }
     return scaled;
   }
@@ -1986,6 +2240,7 @@ class GymStore extends ChangeNotifier {
     if (idx < 0) return null;
 
     final log = session.exercises[idx];
+    final exercise = exerciseById(exerciseId);
     final safeNewReps = newDesiredReps.clamp(1, 50);
     final oldWorkingWeight =
         log.sets.firstWhereOrNull((s) => !s.isWarmup)?.weightKg ?? 0.0;
@@ -1997,20 +2252,45 @@ class GymStore extends ChangeNotifier {
       now: now ?? session.startedAt,
     );
 
-    final updatedSets = log.sets.map((set) {
-      if (set.completed || set.isWarmup) return set;
-      return set.copyWith(
-        weightKg: preview.toWeightKg,
+    final aiActiveForExercise = _aiRecommendationsEnabled &&
+        !_activeSessionAiDisabledExerciseIds.contains(exerciseId);
+    List<SequentialSetTarget>? seqTargets;
+    if (aiActiveForExercise && exercise != null) {
+      final workingCount = log.sets.where((s) => !s.isWarmup).length;
+      final restSecs =
+          log.sets.firstWhereOrNull((s) => !s.isWarmup)?.restSeconds ?? 90;
+      final prior = _priorMusclesBeforeIndex(session.exercises, idx);
+      final adj = _activeDayAdjustmentPlan?.adjustments
+          .firstWhereOrNull((a) => a.exerciseId == exerciseId);
+      seqTargets = _buildSequentialTargetsForExercise(
+        exercise: exercise,
+        setCount: workingCount > 0 ? workingCount : 1,
+        set1WeightKg: preview.toWeightKg,
         targetReps: safeNewReps,
-        predictedWeightKg: preview.toWeightKg,
-        predictedReps: safeNewReps,
+        restSeconds: restSecs,
+        exerciseOrderIndex: idx,
+        priorPrimaryMuscles: prior.primary,
+        priorSynergistMuscles: prior.synergist,
+        dayAdjustment: adj,
+        now: now ?? session.startedAt,
       );
-    }).toList();
+      _activeSessionSetTargets = {
+        ..._activeSessionSetTargets,
+        exerciseId: seqTargets,
+      };
+    }
+
+    final updatedSets = _applySequentialTargetsToSets(
+      log.sets,
+      targets: seqTargets,
+      fallbackWeightKg: preview.toWeightKg,
+      fallbackReps: safeNewReps,
+    );
 
     final rescaledSets = (oldWorkingWeight - preview.toWeightKg).abs() >= 0.01
         ? _rescaleUncompletedWarmups(
             updatedSets,
-            exercise: exerciseById(exerciseId),
+            exercise: exercise,
             oldWorkingWeightKg: oldWorkingWeight,
             nextWorkingWeightKg: preview.toWeightKg,
             nextWorkingReps: safeNewReps,
@@ -2127,19 +2407,52 @@ class GymStore extends ChangeNotifier {
     if (exIdx < 0) return;
 
     final log = session.exercises[exIdx];
+    final exercise = exerciseById(exerciseId);
     final template = log.sets.lastWhereOrNull((s) => !s.isWarmup) ??
         (log.sets.isNotEmpty ? log.sets.last : null);
+    final firstWorking = log.sets.firstWhereOrNull((s) => !s.isWarmup);
     final prediction = predictForExercise(
       exerciseId,
       desiredReps: log.desiredReps,
     );
+    final nextWorkingCount = log.sets.where((s) => !s.isWarmup).length + 1;
+    final aiActiveForExercise = _aiRecommendationsEnabled &&
+        !_activeSessionAiDisabledExerciseIds.contains(exerciseId);
+
+    double nextWeight = template?.weightKg ?? prediction.recommendedWeightKg;
+    int nextReps = template?.targetReps ?? log.desiredReps;
+
+    if (aiActiveForExercise && exercise != null) {
+      final prior = _priorMusclesBeforeIndex(session.exercises, exIdx);
+      final seq = _buildSequentialTargetsForExercise(
+        exercise: exercise,
+        setCount: nextWorkingCount,
+        set1WeightKg: firstWorking?.weightKg ?? prediction.recommendedWeightKg,
+        targetReps: log.desiredReps,
+        restSeconds: template?.restSeconds ?? 90,
+        exerciseOrderIndex: exIdx,
+        priorPrimaryMuscles: prior.primary,
+        priorSynergistMuscles: prior.synergist,
+        aiPrediction: prediction,
+        now: session.startedAt,
+      );
+      _activeSessionSetTargets = {
+        ..._activeSessionSetTargets,
+        exerciseId: seq,
+      };
+      if (seq.isNotEmpty) {
+        nextWeight = seq.last.weightKg;
+        nextReps = seq.last.targetReps;
+      }
+    }
+
     final nextSet = SetEntry(
       id: _uuid.v4(),
       setNumber: log.sets.length + 1,
-      weightKg: template?.weightKg ?? prediction.recommendedWeightKg,
-      targetReps: template?.targetReps ?? log.desiredReps,
-      predictedWeightKg: prediction.recommendedWeightKg,
-      predictedReps: log.desiredReps,
+      weightKg: nextWeight,
+      targetReps: nextReps,
+      predictedWeightKg: nextWeight,
+      predictedReps: nextReps,
       restSeconds: template?.restSeconds,
     );
 
@@ -2177,6 +2490,30 @@ class GymStore extends ChangeNotifier {
         remaining[i].copyWith(setNumber: i + 1),
     ];
 
+    final exercise = exerciseById(exerciseId);
+    final aiActiveForExercise = _aiRecommendationsEnabled &&
+        !_activeSessionAiDisabledExerciseIds.contains(exerciseId);
+    if (!target.isWarmup && aiActiveForExercise && exercise != null) {
+      final remainingWorking = renumbered.where((s) => !s.isWarmup).toList();
+      final firstWorking = remainingWorking.firstOrNull;
+      final prior = _priorMusclesBeforeIndex(session.exercises, exIdx);
+      final seq = _buildSequentialTargetsForExercise(
+        exercise: exercise,
+        setCount: remainingWorking.length,
+        set1WeightKg: firstWorking?.weightKg ?? 0.0,
+        targetReps: log.desiredReps,
+        restSeconds: firstWorking?.restSeconds ?? 90,
+        exerciseOrderIndex: exIdx,
+        priorPrimaryMuscles: prior.primary,
+        priorSynergistMuscles: prior.synergist,
+        now: session.startedAt,
+      );
+      _activeSessionSetTargets = {
+        ..._activeSessionSetTargets,
+        exerciseId: seq,
+      };
+    }
+
     final updatedLogs = [...session.exercises];
     updatedLogs[exIdx] = log.copyWith(sets: renumbered);
     _activeSession = session.copyWith(exercises: updatedLogs);
@@ -2198,6 +2535,7 @@ class GymStore extends ChangeNotifier {
     _activeSessionAnchors.remove(exerciseId);
     _activeSessionAiDisabledExerciseIds.remove(exerciseId);
     _activeSessionWarmupRationales.remove(exerciseId);
+    _activeSessionSetTargets.remove(exerciseId);
     notifyListeners();
     await _persist();
     return true;
@@ -2213,16 +2551,43 @@ class GymStore extends ChangeNotifier {
     if (session == null || exercise == null) return;
     if (session.exercises.any((e) => e.exerciseId == exerciseId)) return;
 
+    final count = setsCount.clamp(1, 10);
     final reps = desiredReps ?? exercise.defaultRepRangeMin;
     final prediction = predictForExercise(exerciseId, desiredReps: reps);
-    final sets = List.generate(setsCount.clamp(1, 10), (i) {
+
+    List<SequentialSetTarget>? seq;
+    if (_aiRecommendationsEnabled) {
+      final exIdx = session.exercises.length;
+      final prior = _priorMusclesBeforeIndex(session.exercises, exIdx);
+      seq = _buildSequentialTargetsForExercise(
+        exercise: exercise,
+        setCount: count,
+        set1WeightKg: prediction.recommendedWeightKg,
+        targetReps: prediction.recommendedReps,
+        restSeconds: 90,
+        exerciseOrderIndex: exIdx,
+        priorPrimaryMuscles: prior.primary,
+        priorSynergistMuscles: prior.synergist,
+        aiPrediction: prediction,
+        now: session.startedAt,
+      );
+      _activeSessionSetTargets = {
+        ..._activeSessionSetTargets,
+        exerciseId: seq,
+      };
+    }
+
+    final sets = List.generate(count, (i) {
+      final target = (seq != null && i < seq.length) ? seq[i] : null;
+      final w = target?.weightKg ?? prediction.recommendedWeightKg;
+      final r = target?.targetReps ?? prediction.recommendedReps;
       return SetEntry(
         id: _uuid.v4(),
         setNumber: i + 1,
-        weightKg: prediction.recommendedWeightKg,
-        targetReps: prediction.recommendedReps,
-        predictedWeightKg: prediction.recommendedWeightKg,
-        predictedReps: prediction.recommendedReps,
+        weightKg: w,
+        targetReps: r,
+        predictedWeightKg: w,
+        predictedReps: r,
       );
     });
 
@@ -2400,14 +2765,35 @@ class GymStore extends ChangeNotifier {
             now: now ?? session.startedAt,
           );
 
+    final targetExercise = exerciseById(toExerciseId)!;
+    List<SequentialSetTarget>? seq;
+    if (_aiRecommendationsEnabled) {
+      final prior = _priorMusclesBeforeIndex(session.exercises, idx);
+      seq = _buildSequentialTargetsForExercise(
+        exercise: targetExercise,
+        setCount: setCount,
+        set1WeightKg: prediction.recommendedWeightKg,
+        targetReps: prediction.recommendedReps,
+        restSeconds: workingRest ?? 90,
+        exerciseOrderIndex: idx,
+        priorPrimaryMuscles: prior.primary,
+        priorSynergistMuscles: prior.synergist,
+        aiPrediction: prediction,
+        now: now ?? session.startedAt,
+      );
+    }
+
     final sets = List.generate(setCount, (i) {
+      final target = (seq != null && i < seq.length) ? seq[i] : null;
+      final w = target?.weightKg ?? prediction.recommendedWeightKg;
+      final r = target?.targetReps ?? prediction.recommendedReps;
       return SetEntry(
         id: _uuid.v4(),
         setNumber: i + 1,
-        weightKg: prediction.recommendedWeightKg,
-        targetReps: prediction.recommendedReps,
-        predictedWeightKg: prediction.recommendedWeightKg,
-        predictedReps: prediction.recommendedReps,
+        weightKg: w,
+        targetReps: r,
+        predictedWeightKg: w,
+        predictedReps: r,
         restSeconds: workingRest,
       );
     });
@@ -2427,6 +2813,13 @@ class GymStore extends ChangeNotifier {
     _activeSessionAnchors.remove(fromExerciseId);
     _activeSessionAiDisabledExerciseIds.remove(fromExerciseId);
     _activeSessionWarmupRationales.remove(fromExerciseId);
+    _activeSessionSetTargets.remove(fromExerciseId);
+    if (seq != null) {
+      _activeSessionSetTargets = {
+        ..._activeSessionSetTargets,
+        toExerciseId: seq,
+      };
+    }
     notifyListeners();
     await _persist();
     return true;
@@ -2519,6 +2912,7 @@ class GymStore extends ChangeNotifier {
     _activeDayAdjustmentsApplied = false;
     _activeSessionAnchors = {};
     _activeSessionWarmupRationales = {};
+    _activeSessionSetTargets = {};
     _activeSessionAiDisabledExerciseIds = {};
 
     // Decrement or expire single-session agent overrides for trained exercises.
@@ -2557,6 +2951,7 @@ class GymStore extends ChangeNotifier {
     _activeDayAdjustmentsApplied = false;
     _activeSessionAnchors = {};
     _activeSessionWarmupRationales = {};
+    _activeSessionSetTargets = {};
     _activeSessionAiDisabledExerciseIds = {};
     notifyListeners();
     await _persist();

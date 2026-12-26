@@ -44,19 +44,21 @@ IDGAF keeps your training simple, measurable, and consistent. Open the app, star
 
 ### Coach AI
 - **Coach AI Inbox:** Every recommendation and external agent update lands in a clean inbox where you can **Approve**, **Reject**, or **Ignore** in one tap—plus full **1-tap Revert** in the Audit Log.
+- **Sequential Set Fatigue & RIR Modeling:** Learns your personal multi-set fatigue decay alongside inter-set rest recovery and intra-session muscle overlap to predict realistic set-by-set rep targets (`1–2 RIR` compounds, `0–1 RIR` isolations) and fatigue-compensated back-off loads so you stay in your target rep range.
+- **Real Gym Equipment Increments:** Snaps every AI load, progression step, back-off, warm-up, and active workout stepper to realistic gym increments by equipment class (barbells `2.5 kg`, dumbbells `2/2.5 kg`, isolation cables `1.25 kg`, compound cables `2.5 kg`, heavy/plate-loaded machines `5 kg`, pin machines `2.5 kg`).
 - **High-Confidence Progression:** Analyzes your recent training history and bodyweight to recommend weight, rep, or set increases only when your completion confidence reaches **90%+**.
-- **Consistency-First Start-Workout Briefings:** Holds your proven working numbers steady by default, surfacing clear before-and-after recommendations only when you are ready to progress or need a recovery trim.
-- **Adaptive Warm-Up Sets:** Prescribes warm-up sets and short rest intervals tailored to each exercise's position in your workout, which muscles are already warm, and your recent performance.
-- **Instant Revert Controls:** Toggle AI recommendations globally or on any individual lift to switch straight back to your previous workout numbers at any time.
+- **Weekly Fractional Volume Tracker:** Counts direct sets (`1.0×`) and synergist sets (`0.5×`) across every muscle group against the meta-analytic `10–16` set efficiency window (`Planned` and `Last 7d`).
+- **Phase-Aware Deload & Nutrition Guidance:** Tailors daily protein (including `g/kg FFM` during cuts), fat floor, calorie delta, creatine/caffeine guidance, cut-phase load protection, and load-maintained (`3–4 RIR`) deload readiness to your active phase and logged body metrics.
+- **Adaptive Warm-Up Sets & Instant Revert Controls:** Prescribes position-aware warm-up sets and lets you toggle AI recommendations globally or per lift to switch back to previous workout numbers at any time.
 - **Long-Term Routine Evolution:** Keeps your routine stable for measurable progressive overload, flagging optional exercise rotations only after 3–4+ months of consistent training and a confirmed plateau.
 
 ### Routines & Library
 - **Switchable Gym Environments:** Move smoothly between Commercial Gym, Home Gym, and Hotel/Travel routines while keeping your complete exercise history unified across every split.
 - **Curated Training Splits:** Includes cable-focused, station-grouped **Full Body 3-Day**, **Push / Pull / Legs**, **Upper / Lower**, **PHUL**, **PPLUL**, **5×5 Strength**, **Arnold 6-Day**, and **Hotel Travel**, plus full routine, training-day, and custom exercise editing.
-- **Exercise Library with Form Guides:** Browse 60+ built-in exercises with fuzzy search (with match highlighting), muscle and equipment dropdown filters, and tap-to-watch embedded YouTube form videos.
+- **Exercise Library with Form Guides & True PR History:** Browse 60+ built-in exercises with fuzzy search (with match highlighting), muscle and equipment dropdown filters, tap-to-watch embedded YouTube form videos, and a chronological PR ledger tracking only genuine all-time e1RM, weight, and rep PRs.
 
-### Body Composition & Adaptive Goals
-- **Progress Charts:** Track body weight, body fat percentage, skeletal muscle mass, and FFMI over time.
+### Body Composition, Lift Progression & Adaptive Goals
+- **Lift Progression & Progress Charts:** Search any exercise with fuzzy search to graph lift progression across `1M`, `3M`, `6M`, `1Y`, or `All` time periods with dated axes and tooltips, alongside body weight, body fat %, skeletal muscle mass, and FFMI trends.
 - **Personalized Targets:** Set your age, sex, height, ethnicity, and goal (*Healthy*, *Athletic*, *Jacked*, *Strength*, or *Custom*) to calculate evidence-based target ranges.
 - **InBody QR Camera Scan, Photo Import & Manual Logging:** Scan QR codes live with your camera, **import a QR photo or screenshot directly from your gallery**, or enter body measurements manually—100% on-device.
 

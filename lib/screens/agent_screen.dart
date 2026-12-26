@@ -1,8 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
+import '../engine/hypertrophy_science_engine.dart';
 import '../engine/routine_evolution_engine.dart';
 import '../models/models.dart';
 import '../state/gym_store.dart';
+import '../storage/app_storage.dart';
 import '../theme/ironiq_theme.dart';
 import '../widgets/store_scope.dart';
 import 'agent_bridge_screen.dart';
@@ -10,6 +14,9 @@ import 'agent_bridge_screen.dart';
 /// Dedicated Coach AI Personal Trainer tab:
 /// - Coach AI Inbox (pending recommendations & bulk update proposals with
 ///   1-tap Approve / Reject / Ignore)
+/// - Phase, Deload & Nutrition Science Card (Cut / Maintain / Lean Bulk,
+///   Spiering deload readiness, FFM/BW protein, hormonal fat floor, ergogenics)
+/// - Weekly Fractional Volume Card (Pelland et al. 2026 1.0× direct / 0.5× synergist)
 /// - Routine Stability & Evolution (3.5-month plateau gate)
 /// - Active Overrides
 /// - Coaching Activity / Audit Log (with 1-tap Revert)
@@ -30,6 +37,7 @@ class AgentScreen extends StatefulWidget {
 
 class _AgentScreenState extends State<AgentScreen> {
   final Set<String> _dismissedSwapKeys = <String>{};
+  bool _showActualWeeklyVolume = false;
 
   Future<AgentCommandResult> _executeCommand(
     GymStore store,
@@ -130,6 +138,7 @@ class _AgentScreenState extends State<AgentScreen> {
     final pendingProposals = store.agentAuditLog
         .where((e) => e.status == AgentAuditStatus.proposed)
         .toList();
+    final scienceReport = store.computeScienceInsights();
 
     return SafeArea(
       top: false,
@@ -684,7 +693,25 @@ class _AgentScreenState extends State<AgentScreen> {
                   ),
                   const SizedBox(height: 16),
 
-                  // 2. Routine Stability & Evolution Card (3.5-month plateau gate)
+                  // 2. Phase, Deload & Nutrition Science Card
+                  _CoachPhaseScienceCard(
+                    report: scienceReport,
+                    unit: unit,
+                    onSelectPhase: (phaseLabel) =>
+                        store.setTrainingPhase(phaseLabel),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // 3. Weekly Fractional Volume Card (1.0× direct / 0.5× synergist)
+                  _CoachFractionalVolumeCard(
+                    report: scienceReport,
+                    showActual: _showActualWeeklyVolume,
+                    onToggleMode: (actual) =>
+                        setState(() => _showActualWeeklyVolume = actual),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // 4. Routine Stability & Evolution Card (3.5-month plateau gate)
                   _RoutineEvolutionCard(
                     report: store.evaluateActiveRoutineEvolution(),
                     dismissedSwapKeys: _dismissedSwapKeys,
@@ -1262,3 +1289,856 @@ class _EvolutionMetaChip extends StatelessWidget {
     );
   }
 }
+
+/// Coach AI Personal Trainer — Phase, Deload & Nutrition Science Card.
+/// Displays active phase switcher (`Cut` / `Maintain` / `Lean Bulk`),
+/// Spiering (2021) deload readiness, daily Protein (`g/day` + `g/kg`),
+/// hormonal Fat Floor, Energy Delta, and Creatine/Caffeine guidance.
+class _CoachPhaseScienceCard extends StatelessWidget {
+  const _CoachPhaseScienceCard({
+    required this.report,
+    required this.unit,
+    required this.onSelectPhase,
+  });
+
+  final HypertrophyScienceReport report;
+  final WeightUnit unit;
+  final Future<void> Function(String phaseLabel) onSelectPhase;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = IronIQPalette.of(context);
+    final nutrition = report.nutrition;
+    final deload = report.deload;
+    final directive = report.phaseDirective;
+    final erg = nutrition.ergogenics;
+
+    final safeBw = nutrition.referenceWeightKg.isFinite &&
+            nutrition.referenceWeightKg > 0
+        ? nutrition.referenceWeightKg
+        : 75.0;
+    final useFfmBasis = nutrition.usedFfmForProtein &&
+        nutrition.fatFreeMassKg != null &&
+        nutrition.fatFreeMassKg!.isFinite &&
+        nutrition.fatFreeMassKg! > 0;
+    final proteinDenominator =
+        useFfmBasis ? nutrition.fatFreeMassKg! : safeBw;
+    final proteinPerKg = nutrition.proteinTargetGrams / proteinDenominator;
+    final proteinPerKgLabel =
+        '${proteinPerKg.toStringAsFixed(1)} g/kg ${useFfmBasis ? 'FFM' : 'BW'}';
+
+    final deltaKcal = nutrition.calorieDeltaKcal;
+    final (String deltaText, Color deltaBg, Color deltaFg) = deltaKcal < 0
+        ? (
+            '$deltaKcal kcal/d',
+            palette.accentSignalTint,
+            palette.accentSignal,
+          )
+        : (deltaKcal > 0
+            ? (
+                '+$deltaKcal kcal/d',
+                palette.semanticSuccessTint,
+                palette.semanticSuccess,
+              )
+            : (
+                '0 kcal/d',
+                palette.surfaceSubtle,
+                palette.inkSecondary,
+              ));
+
+    return Container(
+      key: const Key('coach-phase-science-card'),
+      width: double.infinity,
+      decoration: palette.cardDecoration(
+        borderColor: deload.isDeloadRecommended
+            ? palette.semanticWarning.withValues(alpha: 0.45)
+            : palette.borderHairline,
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              palette.iconBadge(
+                Icons.science_outlined,
+                size: 36,
+                iconSize: 18,
+                backgroundColor: palette.accentSignalTint,
+                iconColor: palette.accentSignal,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Phase, Deload & Nutrition',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: IronIQTheme.cardTitle.copyWith(
+                        fontSize: 15.5,
+                        height: 1.25,
+                        color: palette.inkPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${unit.formatWeight(safeBw)} ${unit.label} · ${nutrition.weeklyScaleRateLabel}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: IronIQTheme.bodySecondary.copyWith(
+                        fontSize: 12.5,
+                        color: palette.inkSecondary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Phase Segmented Control: Cut / Maintain / Lean Bulk
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: palette.surfaceSubtle,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(color: palette.borderHairline, width: 1.0),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _PhaseSegmentButton(
+                    key: const Key('coach-phase-cut'),
+                    label: 'Cut',
+                    selected: report.phase == TrainingPhaseType.cut,
+                    onTap: () => onSelectPhase('Cut Phase'),
+                  ),
+                ),
+                const SizedBox(width: 3),
+                Expanded(
+                  child: _PhaseSegmentButton(
+                    key: const Key('coach-phase-maintain'),
+                    label: 'Maintain',
+                    selected: report.phase == TrainingPhaseType.maintain,
+                    onTap: () => onSelectPhase('Maintenance'),
+                  ),
+                ),
+                const SizedBox(width: 3),
+                Expanded(
+                  child: _PhaseSegmentButton(
+                    key: const Key('coach-phase-bulk'),
+                    label: 'Lean Bulk',
+                    selected: report.phase == TrainingPhaseType.bulk,
+                    onTap: () => onSelectPhase('Lean Bulk'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Phase Training Directive
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            decoration: BoxDecoration(
+              color: palette.bgCanvas,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(color: palette.borderHairline, width: 1.0),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        directive.headline,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: palette.inkPrimary,
+                        ),
+                      ),
+                    ),
+                    if (directive.recommendedSetTrim > 0) ...[
+                      const SizedBox(width: 6),
+                      _EvolutionMetaChip(
+                        label: 'Trim −${directive.recommendedSetTrim} set',
+                        bg: palette.semanticWarningTint,
+                        fg: palette.semanticWarning,
+                        tabular: true,
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  directive.rationale,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.35,
+                    color: palette.inkSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          // Spiering (2021) Deload Readiness Strip
+          Container(
+            key: const Key('coach-deload-status'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            decoration: BoxDecoration(
+              color: deload.isDeloadRecommended
+                  ? palette.semanticWarningTint
+                      .withValues(alpha: palette.isDark ? 0.45 : 0.75)
+                  : palette.bgCanvas,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: deload.isDeloadRecommended
+                    ? palette.semanticWarning.withValues(alpha: 0.4)
+                    : palette.borderHairline,
+                width: 1.0,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      deload.isDeloadRecommended
+                          ? Icons.battery_alert_rounded
+                          : Icons.verified_outlined,
+                      size: 16,
+                      color: deload.isDeloadRecommended
+                          ? palette.semanticWarning
+                          : palette.semanticSuccess,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        deload.isDeloadRecommended
+                            ? deload.headline
+                            : 'Spiering Deload Readiness',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: palette.inkPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    _EvolutionMetaChip(
+                      label: deload.isDeloadRecommended
+                          ? deload.targetRirLabel
+                          : '${deload.consecutiveTrainingWeeks} wk · Ready',
+                      bg: deload.isDeloadRecommended
+                          ? palette.surfaceCard
+                          : palette.semanticSuccessTint,
+                      fg: deload.isDeloadRecommended
+                          ? palette.semanticWarning
+                          : palette.semanticSuccess,
+                      tabular: true,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  deload.protocolSummary,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.35,
+                    color: palette.inkSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Daily Nutrition Targets
+          Column(
+            key: const Key('coach-nutrition-targets'),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          Text(
+                            '${nutrition.targetCaloriesKcal} kcal',
+                            key: const Key('coach-calories-target'),
+                            style: IronIQTheme.tabularNumeric.copyWith(
+                              fontSize: 19,
+                              fontWeight: FontWeight.w700,
+                              color: palette.inkPrimary,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '/ day',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: palette.inkMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    key: const Key('coach-energy-delta'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: deltaBg,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      deltaText,
+                      style: IronIQTheme.tabularNumeric.copyWith(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: deltaFg,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.bgCanvas,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: palette.borderHairline, width: 1.0),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _ScienceMetricCell(
+                        key: const Key('coach-protein-target'),
+                        label: 'Protein',
+                        value: '${nutrition.proteinTargetGrams} g',
+                        sublabel: proteinPerKgLabel,
+                      ),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 30,
+                      color: palette.borderHairline,
+                    ),
+                    Expanded(
+                      child: _ScienceMetricCell(
+                        key: const Key('coach-fat-floor'),
+                        label: 'Fat Floor',
+                        value: '${nutrition.fatTargetGrams} g',
+                        sublabel: 'Min ${nutrition.fatFloorGrams}g',
+                      ),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 30,
+                      color: palette.borderHairline,
+                    ),
+                    Expanded(
+                      child: _ScienceMetricCell(
+                        label: 'Carbs',
+                        value: '${nutrition.carbsTargetGrams} g',
+                        sublabel: 'Training fuel',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Protein basis: ${nutrition.proteinBasisLabel}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: palette.inkMuted,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // Creatine & Caffeine Ergogenic Guidance
+          Wrap(
+            key: const Key('coach-ergogenics-row'),
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _EvolutionMetaChip(
+                label:
+                    'Creatine ${erg.creatineGramsPerDayMin.toStringAsFixed(0)}–${erg.creatineGramsPerDayMax.toStringAsFixed(0)} g/d',
+                bg: palette.surfaceSubtle,
+                fg: palette.inkSecondary,
+                borderColor: palette.borderHairline,
+                tabular: true,
+              ),
+              _EvolutionMetaChip(
+                label:
+                    'Caffeine ${erg.caffeineMgMin}–${erg.caffeineMgMax} mg pre · ${erg.caffeineSleepCutoffHours} cutoff',
+                bg: palette.surfaceSubtle,
+                fg: palette.inkSecondary,
+                borderColor: palette.borderHairline,
+                tabular: true,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhaseSegmentButton extends StatelessWidget {
+  const _PhaseSegmentButton({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.semanticLabel,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = IronIQPalette.of(context);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: semanticLabel ?? 'Select $label training phase',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          constraints: const BoxConstraints(minHeight: 38),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? palette.selectedPillBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected ? palette.selectedPillFg : palette.inkSecondary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ScienceMetricCell extends StatelessWidget {
+  const _ScienceMetricCell({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.sublabel,
+  });
+
+  final String label;
+  final String value;
+  final String sublabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = IronIQPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Column(
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+              color: palette.inkMuted,
+            ),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: IronIQTheme.tabularNumeric.copyWith(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                color: palette.inkPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 1),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              sublabel,
+              style: IronIQTheme.tabularNumeric.copyWith(
+                fontSize: 10.5,
+                color: palette.inkSecondary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Coach AI Personal Trainer — Weekly Fractional Volume Card.
+/// Visualizes Pelland et al. (2026) `1.0× direct / 0.5× synergist` weekly set
+/// bars per muscle group against the `10–16` set efficiency window.
+class _CoachFractionalVolumeCard extends StatelessWidget {
+  const _CoachFractionalVolumeCard({
+    required this.report,
+    required this.showActual,
+    required this.onToggleMode,
+  });
+
+  final HypertrophyScienceReport report;
+  final bool showActual;
+  final ValueChanged<bool> onToggleMode;
+
+  static String _fmtSets(double v) {
+    if (!v.isFinite || v <= 0) return '0';
+    if ((v - v.roundToDouble()).abs() < 0.05) {
+      return v.round().toString();
+    }
+    return v.toStringAsFixed(1);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = IronIQPalette.of(context);
+    const double maxScale = 22.0;
+
+    return Container(
+      key: const Key('coach-fractional-volume-card'),
+      width: double.infinity,
+      decoration: palette.cardDecoration(),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              palette.iconBadge(
+                Icons.bar_chart_rounded,
+                size: 36,
+                iconSize: 18,
+                backgroundColor: palette.semanticInfoTint,
+                iconColor: palette.semanticInfo,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Weekly Fractional Volume',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: IronIQTheme.cardTitle.copyWith(
+                        fontSize: 15.5,
+                        height: 1.25,
+                        color: palette.inkPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '1.0× direct · 0.5× synergist · 10–16 major · 8–12 small',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: IronIQTheme.bodySecondary.copyWith(
+                        fontSize: 12,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Planned Routine vs Last 7d toggle
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: palette.surfaceSubtle,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: palette.borderHairline, width: 1.0),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _PhaseSegmentButton(
+                    key: const Key('volume-mode-planned'),
+                    label:
+                        'Planned (${_fmtSets(report.totalPlannedWeeklySets)})',
+                    semanticLabel:
+                        'Show Planned (${_fmtSets(report.totalPlannedWeeklySets)}) fractional volume',
+                    selected: !showActual,
+                    onTap: () => onToggleMode(false),
+                  ),
+                ),
+                const SizedBox(width: 3),
+                Expanded(
+                  child: _PhaseSegmentButton(
+                    key: const Key('volume-mode-actual'),
+                    label: 'Last 7d (${_fmtSets(report.totalActualLast7dSets)})',
+                    semanticLabel:
+                        'Show Last 7d (${_fmtSets(report.totalActualLast7dSets)}) fractional volume',
+                    selected: showActual,
+                    onTap: () => onToggleMode(true),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Muscle Group Bars
+          ...report.muscleVolumes.asMap().entries.map((entry) {
+            final idx = entry.key;
+            final m = entry.value;
+            final isLast = idx == report.muscleVolumes.length - 1;
+            final sets =
+                showActual ? m.actualFractionalSets : m.plannedFractionalSets;
+            final direct =
+                showActual ? m.actualDirectSets : m.plannedDirectSets;
+            final syn =
+                showActual ? m.actualSynergistSets : m.plannedSynergistSets;
+            final zone = showActual ? m.actualZone : m.plannedZone;
+
+            final (String statusLabel, Color badgeBg, Color badgeFg) =
+                switch (zone) {
+              VolumeZone.optimal => (
+                  'Optimal',
+                  palette.semanticSuccessTint,
+                  palette.semanticSuccess,
+                ),
+              VolumeZone.belowMed || VolumeZone.building => (
+                  'Under-dosed',
+                  palette.semanticWarningTint,
+                  palette.semanticWarning,
+                ),
+              VolumeZone.highVolume || VolumeZone.diminishingReturns => (
+                  'High Volume',
+                  palette.accentSignalTint,
+                  palette.accentSignal,
+                ),
+            };
+
+            final fillFrac = (sets / maxScale).clamp(0.0, 1.0);
+            final optStartFrac = (m.optimalMinSets / maxScale).clamp(0.0, 1.0);
+            final optWidthFrac =
+                ((m.optimalMaxSets - m.optimalMinSets) / maxScale)
+                    .clamp(0.0, 1.0);
+
+            return Padding(
+              key: Key('fractional-vol-row-${m.muscle.name}'),
+              padding: EdgeInsets.only(bottom: isLast ? 0 : 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                m.muscle.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: palette.inkPrimary,
+                                ),
+                              ),
+                            ),
+                            if (sets > 0) ...[
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  '${_fmtSets(direct)}d + ${_fmtSets(syn)}×½',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: IronIQTheme.tabularNumeric.copyWith(
+                                    fontSize: 11,
+                                    color: palette.inkMuted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '${_fmtSets(sets)} sets',
+                        style: IronIQTheme.tabularNumeric.copyWith(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: palette.inkPrimary,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        constraints: const BoxConstraints(minWidth: 78),
+                        alignment: Alignment.center,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          statusLabel,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: badgeFg,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  SizedBox(
+                    height: 7,
+                    width: double.infinity,
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final trackW = constraints.maxWidth;
+                        return ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: Stack(
+                            children: [
+                              Container(
+                                width: trackW,
+                                height: 7,
+                                color: palette.surfaceSubtle,
+                              ),
+                              Positioned(
+                                left: trackW * optStartFrac,
+                                width: trackW * optWidthFrac,
+                                top: 0,
+                                bottom: 0,
+                                child: Container(
+                                  color: palette.semanticSuccess.withValues(
+                                    alpha: palette.isDark ? 0.22 : 0.16,
+                                  ),
+                                ),
+                              ),
+                              if (fillFrac > 0 && trackW > 0)
+                                Container(
+                                  width: math.min(
+                                    trackW,
+                                    math.max(4.0, trackW * fillFrac),
+                                  ),
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: badgeFg,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Container(
+                width: 10,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: palette.semanticSuccess.withValues(
+                    alpha: palette.isDark ? 0.35 : 0.25,
+                  ),
+                  borderRadius: BorderRadius.circular(3),
+                  border: Border.all(
+                    color: palette.semanticSuccess.withValues(alpha: 0.5),
+                    width: 0.8,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Shaded band = optimal window (10–16 major · 8–12 small) · Pelland et al. (2026)',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: palette.inkMuted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
