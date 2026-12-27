@@ -159,6 +159,17 @@ class AgentController {
           mutatesState: true,
         ),
         AgentToolSchema(
+          name: 'update_subgroup_bias',
+          description:
+              'Update anatomical muscle subgroup priority biases (0.5..1.5) to scale weekly optimal set targets and Coach AI recommendations.',
+          parameters: {
+            'biases':
+                'Map<MuscleSubgroup name, double 0.5..1.5> (optional if reset=true)',
+            'reset': 'bool (optional, resets all biases to 1.0)',
+          },
+          mutatesState: true,
+        ),
+        AgentToolSchema(
           name: 'get_audit_log',
           description: 'Read agent audit log entries.',
           parameters: {'limit': 'int (optional, default 25)'},
@@ -576,6 +587,7 @@ class AgentController {
             'activeWorkoutDay': _store.activeSession?.dayName,
             'activeOverrides': _store.agentOverrides
                 .map((k, v) => MapEntry(k, v.toJson())),
+            'subgroupBiases': _store.subgroupBiases,
             'bodyMetricTrend': _store.bodyMetricTrend.toJson(),
           },
         );
@@ -803,6 +815,9 @@ class AgentController {
 
       case 'set_aggressiveness':
         return _handleSetAggressiveness(args, actor: cleanActor);
+
+      case 'update_subgroup_bias':
+        return _handleUpdateSubgroupBias(args, actor: cleanActor);
 
       case 'get_audit_log':
         final limRes = _optInt(args, 'limit');
@@ -1409,6 +1424,17 @@ class AgentController {
           ProgressionAggressiveness.fromName(prevAgg),
         );
       }
+    } else if (entry.action == 'update_subgroup_bias') {
+      final rawPrev = prev?['subgroupBiases'];
+      final restored = <String, double>{};
+      if (rawPrev is Map) {
+        for (final e in rawPrev.entries) {
+          if (e.key is String && e.value is num && (e.value as num).isFinite) {
+            restored[e.key as String] = (e.value as num).toDouble();
+          }
+        }
+      }
+      await _store.setSubgroupBiases(restored);
     } else if (entry.action == 'update_profile') {
       final prevProfile = prev?['userProfile'];
       if (prevProfile is Map<String, dynamic>) {
@@ -1826,6 +1852,15 @@ class AgentController {
       final childAuditIds = prev?['childAuditIds'] is List
           ? (prev!['childAuditIds'] as List).whereType<String>().toList()
           : const <String>[];
+      final rawSubBiases = rawDomain['subgroupBiases'];
+      final restoredSubBiases = <String, double>{};
+      if (rawSubBiases is Map) {
+        for (final e in rawSubBiases.entries) {
+          if (e.key is String && e.value is num && (e.value as num).isFinite) {
+            restoredSubBiases[e.key as String] = (e.value as num).toDouble();
+          }
+        }
+      }
 
       await _store.restorePreBatchDomainState(
         routines: routines,
@@ -1837,6 +1872,7 @@ class AgentController {
         aiRecommendationsEnabled: rawAi,
         userProfile: UserProfile.fromJson(rawProfile),
         validatedOverrides: validatedOverrides,
+        subgroupBiases: restoredSubBiases,
         addedBodyMetricIds: addedBodyMetricIds,
         deletedBodyMetrics: deletedBodyMetrics,
         addedCustomExerciseIds: addedCustomExerciseIds,
@@ -1957,6 +1993,97 @@ class AgentController {
       command: 'set_aggressiveness',
       auditId: auditId,
       data: {'aggressiveness': parsed.name},
+    );
+  }
+
+  Future<AgentCommandResult> _handleUpdateSubgroupBias(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final rawReset = args['reset'];
+    if (rawReset != null && rawReset is! bool) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_subgroup_bias',
+        error: 'Parameter "reset" must be a boolean.',
+      );
+    }
+    final isReset = rawReset == true;
+    final rawBiases = args['biases'];
+    if (!isReset && rawBiases is! Map) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_subgroup_bias',
+        error:
+            'Parameter "biases" must be a map of {subgroupName: multiplier (0.5..1.5)}, or pass "reset": true.',
+      );
+    }
+
+    final validNames = MuscleSubgroup.values.map((s) => s.name).toSet();
+    final nextBiases = isReset
+        ? <String, double>{}
+        : Map<String, double>.of(_store.subgroupBiases);
+
+    if (!isReset && rawBiases is Map) {
+      if (rawBiases.isEmpty) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_subgroup_bias',
+          error: 'Parameter "biases" cannot be empty.',
+        );
+      }
+      for (final entry in rawBiases.entries) {
+        final key = entry.key;
+        final val = entry.value;
+        if (key is! String || !validNames.contains(key)) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'update_subgroup_bias',
+            error:
+                'Unknown subgroup "$key". Valid subgroups: ${validNames.join(', ')}.',
+          );
+        }
+        if (val is! num || !val.isFinite || val < 0.5 || val > 1.5) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'update_subgroup_bias',
+            error:
+                'Bias for "$key" must be a finite number between 0.5 and 1.5.',
+          );
+        }
+        final rounded = double.parse(val.toDouble().toStringAsFixed(2));
+        if ((rounded - 1.0).abs() < 0.005) {
+          nextBiases.remove(key);
+        } else {
+          nextBiases[key] = rounded;
+        }
+      }
+    }
+
+    final previous = Map<String, double>.of(_store.subgroupBiases);
+    await _store.setSubgroupBiases(nextBiases);
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final summary = isReset
+        ? 'Reset all subgroup priority biases to 1.0×'
+        : 'Updated ${rawBiases is Map ? rawBiases.length : nextBiases.length} subgroup priority bias(es)';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'update_subgroup_bias',
+      summary: summary,
+      payload: {'subgroupBiases': _store.subgroupBiases, 'reset': isReset},
+      previousState: {'subgroupBiases': previous},
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'update_subgroup_bias',
+      auditId: auditId,
+      data: {'subgroupBiases': _store.subgroupBiases},
     );
   }
 
@@ -3249,6 +3376,14 @@ class AgentController {
       case 'set_aggressiveness':
         final pace = args['aggressiveness'] ?? args['mode'] ?? 'updated';
         raw = 'Progression pace → ${_titleCase(pace.toString())}';
+      case 'update_subgroup_bias':
+        if (args['reset'] == true) {
+          raw = 'Reset all subgroup priority biases → 1.0×';
+        } else {
+          final b = args['biases'];
+          final count = b is Map ? b.length : 0;
+          raw = 'Update $count subgroup priority bias${count == 1 ? '' : 'es'}';
+        }
       case 'update_profile':
         final parts = <String>[];
         if (args['goalPreset'] != null) {
@@ -3648,6 +3783,7 @@ class AgentController {
           'themeMode': _store.themeMode.name,
           'aiRecommendationsEnabled': _store.aiRecommendationsEnabled,
           'trainingPhase': _store.trainingPhase,
+          'subgroupBiases': _store.subgroupBiases,
         },
         'activeWorkout': activeWorkoutSummary,
         'pendingProposals': pendingProposals,

@@ -90,6 +90,7 @@ class _AgentScreenState extends State<AgentScreen> {
       'remove_routine_exercise' => 'Remove Exercise',
       'apply_routine_swap' => 'Exercise Swap',
       'set_aggressiveness' => 'Progression Pace',
+      'update_subgroup_bias' => 'Subgroup Bias',
       'update_profile' => 'Profile',
       'log_body_measurement' => 'Body Metric',
       'delete_body_measurement' => 'Delete Metric',
@@ -708,6 +709,64 @@ class _AgentScreenState extends State<AgentScreen> {
                     showActual: _showActualWeeklyVolume,
                     onToggleMode: (actual) =>
                         setState(() => _showActualWeeklyVolume = actual),
+                    onOpenBiasSheet: () async {
+                      final updated =
+                          await showModalBottomSheet<Map<String, double>>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Colors.transparent,
+                        builder: (_) => _SubgroupBiasSheet(
+                          initialBiases: store.subgroupBiases,
+                        ),
+                      );
+                      if (updated != null && mounted) {
+                        await store.setSubgroupBiases(updated);
+                      }
+                    },
+                    onQueueSuggestion: (suggestion) async {
+                      final res = await store.agentController.executeCommand(
+                        'batch',
+                        {
+                          'ops': [
+                            {
+                              'command': suggestion.actionType == 'swap'
+                                  ? 'apply_routine_swap'
+                                  : 'add_routine_exercise',
+                              'args': suggestion.actionType == 'swap'
+                                  ? {
+                                      'routineId': suggestion.targetRoutineId,
+                                      'dayId': suggestion.targetDayId,
+                                      'fromExerciseId':
+                                          suggestion.replaceExerciseId,
+                                      'toExerciseId':
+                                          suggestion.recommendedExerciseId,
+                                      'reason': suggestion.rationale,
+                                    }
+                                  : {
+                                      'routineId': suggestion.targetRoutineId,
+                                      'dayId': suggestion.targetDayId,
+                                      'exerciseId':
+                                          suggestion.recommendedExerciseId,
+                                      'targetSets': suggestion.recommendedSets,
+                                      'targetReps': suggestion.recommendedReps,
+                                    },
+                            },
+                          ],
+                        },
+                        actor: 'coach_ai_subgroup_optimizer',
+                      );
+                      if (!context.mounted) return false;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            res.ok
+                                ? 'Queued "${suggestion.recommendedExerciseName}" in Coach AI Inbox for approval.'
+                                : (res.error ?? 'Could not queue suggestion.'),
+                          ),
+                        ),
+                      );
+                      return res.ok;
+                    },
                   ),
                   const SizedBox(height: 16),
 
@@ -1834,17 +1893,23 @@ class _ScienceMetricCell extends StatelessWidget {
 
 /// Coach AI Personal Trainer — Weekly Fractional Volume Card.
 /// Visualizes Pelland et al. (2026) `1.0× direct / 0.5× synergist` weekly set
-/// bars per muscle group against the `10–16` set efficiency window.
-class _CoachFractionalVolumeCard extends StatelessWidget {
+/// bars per muscle group with tap-to-expand anatomical subgroups, RPG priority
+/// bias entry pill, and actionable subgroup gap suggestions.
+class _CoachFractionalVolumeCard extends StatefulWidget {
   const _CoachFractionalVolumeCard({
     required this.report,
     required this.showActual,
     required this.onToggleMode,
+    this.onOpenBiasSheet,
+    this.onQueueSuggestion,
   });
 
   final HypertrophyScienceReport report;
   final bool showActual;
   final ValueChanged<bool> onToggleMode;
+  final VoidCallback? onOpenBiasSheet;
+  final Future<bool> Function(SubgroupOptimizationSuggestion)?
+      onQueueSuggestion;
 
   static String _fmtSets(double v) {
     if (!v.isFinite || v <= 0) return '0';
@@ -1854,10 +1919,30 @@ class _CoachFractionalVolumeCard extends StatelessWidget {
     return v.toStringAsFixed(1);
   }
 
+  static String _fmtBias(double v) {
+    if ((v * 10 - (v * 10).roundToDouble()).abs() < 0.05) {
+      return '${v.toStringAsFixed(1)}×';
+    }
+    return '${v.toStringAsFixed(2)}×';
+  }
+
+  @override
+  State<_CoachFractionalVolumeCard> createState() =>
+      _CoachFractionalVolumeCardState();
+}
+
+class _CoachFractionalVolumeCardState
+    extends State<_CoachFractionalVolumeCard> {
+  final Set<MuscleGroup> _expandedMuscles = {};
+  final Set<String> _queuedSuggestionKeys = {};
+
   @override
   Widget build(BuildContext context) {
     final palette = IronIQPalette.of(context);
+    final report = widget.report;
+    final showActual = widget.showActual;
     const double maxScale = 22.0;
+    final activeBiasCount = report.subgroupBiases.length;
 
     return Container(
       key: const Key('coach-fractional-volume-card'),
@@ -1894,17 +1979,94 @@ class _CoachFractionalVolumeCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '1.0× direct · 0.5× synergist · 10–16 major · 8–12 small',
-                      maxLines: 2,
+                      'Tap any muscle for subgroups · 1.0× direct · 0.5× syn',
+                      maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: IronIQTheme.bodySecondary.copyWith(
-                        fontSize: 12,
+                        fontSize: 11.5,
                         color: palette.inkSecondary,
                       ),
                     ),
                   ],
                 ),
               ),
+              if (widget.onOpenBiasSheet != null) ...[
+                const SizedBox(width: 8),
+                Semantics(
+                  button: true,
+                  label: activeBiasCount > 0
+                      ? 'Subgroup priority bias, $activeBiasCount active'
+                      : 'Subgroup priority bias',
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      key: const Key('coach-subgroup-bias-btn'),
+                      onTap: widget.onOpenBiasSheet,
+                      borderRadius: BorderRadius.circular(999),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        child: Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: activeBiasCount > 0
+                                  ? palette.accentSignalTint
+                                  : palette.surfaceSubtle,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: activeBiasCount > 0
+                                    ? palette.accentSignal
+                                        .withValues(alpha: 0.45)
+                                    : palette.borderHairline,
+                                width: 1.0,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.tune_rounded,
+                                  size: 15,
+                                  color: activeBiasCount > 0
+                                      ? palette.accentSignal
+                                      : palette.inkPrimary,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  activeBiasCount > 0
+                                      ? 'Bias · $activeBiasCount'
+                                      : 'Bias',
+                                  style: IronIQTheme.tabularNumeric.copyWith(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: activeBiasCount > 0
+                                        ? palette.accentSignal
+                                        : palette.inkPrimary,
+                                  ),
+                                ),
+                                if (activeBiasCount > 0) ...[
+                                  const SizedBox(width: 5),
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: palette.accentSignal,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 12),
@@ -1923,34 +2085,36 @@ class _CoachFractionalVolumeCard extends StatelessWidget {
                   child: _PhaseSegmentButton(
                     key: const Key('volume-mode-planned'),
                     label:
-                        'Planned (${_fmtSets(report.totalPlannedWeeklySets)})',
+                        'Planned (${_CoachFractionalVolumeCard._fmtSets(report.totalPlannedWeeklySets)})',
                     semanticLabel:
-                        'Show Planned (${_fmtSets(report.totalPlannedWeeklySets)}) fractional volume',
+                        'Show Planned (${_CoachFractionalVolumeCard._fmtSets(report.totalPlannedWeeklySets)}) fractional volume',
                     selected: !showActual,
-                    onTap: () => onToggleMode(false),
+                    onTap: () => widget.onToggleMode(false),
                   ),
                 ),
                 const SizedBox(width: 3),
                 Expanded(
                   child: _PhaseSegmentButton(
                     key: const Key('volume-mode-actual'),
-                    label: 'Last 7d (${_fmtSets(report.totalActualLast7dSets)})',
+                    label:
+                        'Last 7d (${_CoachFractionalVolumeCard._fmtSets(report.totalActualLast7dSets)})',
                     semanticLabel:
-                        'Show Last 7d (${_fmtSets(report.totalActualLast7dSets)}) fractional volume',
+                        'Show Last 7d (${_CoachFractionalVolumeCard._fmtSets(report.totalActualLast7dSets)}) fractional volume',
                     selected: showActual,
-                    onTap: () => onToggleMode(true),
+                    onTap: () => widget.onToggleMode(true),
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
 
-          // Muscle Group Bars
+          // Muscle Group Bars (Tap-to-Expand Anatomical Subgroups)
           ...report.muscleVolumes.asMap().entries.map((entry) {
             final idx = entry.key;
             final m = entry.value;
             final isLast = idx == report.muscleVolumes.length - 1;
+            final isExpanded = _expandedMuscles.contains(m.muscle);
             final sets =
                 showActual ? m.actualFractionalSets : m.plannedFractionalSets;
             final direct =
@@ -1986,32 +2150,333 @@ class _CoachFractionalVolumeCard extends StatelessWidget {
 
             return Padding(
               key: Key('fractional-vol-row-${m.muscle.name}'),
-              padding: EdgeInsets.only(bottom: isLast ? 0 : 10),
+              padding: EdgeInsets.only(bottom: isLast ? 0 : 6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                m.muscle.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: palette.inkPrimary,
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      key: Key('fractional-macro-row-${m.muscle.name}'),
+                      onTap: m.subgroups.isEmpty
+                          ? null
+                          : () {
+                              setState(() {
+                                if (isExpanded) {
+                                  _expandedMuscles.remove(m.muscle);
+                                } else {
+                                  _expandedMuscles.add(m.muscle);
+                                }
+                              });
+                            },
+                      borderRadius: BorderRadius.circular(8),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text.rich(
+                                      TextSpan(
+                                        children: [
+                                          TextSpan(
+                                            text: m.muscle.label,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: palette.inkPrimary,
+                                            ),
+                                          ),
+                                          if (sets > 0)
+                                            TextSpan(
+                                              text:
+                                                  '  ${_CoachFractionalVolumeCard._fmtSets(direct)}d + ${_CoachFractionalVolumeCard._fmtSets(syn)}×½',
+                                              style: IronIQTheme.tabularNumeric
+                                                  .copyWith(
+                                                fontSize: 11,
+                                                color: palette.inkMuted,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '${_CoachFractionalVolumeCard._fmtSets(sets)} sets',
+                                    style: IronIQTheme.tabularNumeric.copyWith(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: palette.inkPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    constraints:
+                                        const BoxConstraints(minWidth: 78),
+                                    alignment: Alignment.center,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: badgeBg,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      statusLabel,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: badgeFg,
+                                      ),
+                                    ),
+                                  ),
+                                  if (m.subgroups.isNotEmpty) ...[
+                                    const SizedBox(width: 2),
+                                    AnimatedRotation(
+                                      turns: isExpanded ? 0.5 : 0.0,
+                                      duration:
+                                          const Duration(milliseconds: 180),
+                                      child: Icon(
+                                        Icons.expand_more_rounded,
+                                        size: 16,
+                                        color: palette.inkMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 5),
+                              SizedBox(
+                                height: 7,
+                                width: double.infinity,
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final trackW = constraints.maxWidth;
+                                    return ClipRRect(
+                                      borderRadius: BorderRadius.circular(999),
+                                      child: Stack(
+                                        children: [
+                                          Container(
+                                            width: trackW,
+                                            height: 7,
+                                            color: palette.surfaceSubtle,
+                                          ),
+                                          Positioned(
+                                            left: trackW * optStartFrac,
+                                            width: trackW * optWidthFrac,
+                                            top: 0,
+                                            bottom: 0,
+                                            child: Container(
+                                              color: palette.semanticSuccess
+                                                  .withValues(
+                                                alpha: palette.isDark
+                                                    ? 0.22
+                                                    : 0.16,
+                                              ),
+                                            ),
+                                          ),
+                                          if (fillFrac > 0 && trackW > 0)
+                                            Container(
+                                              width: math.min(
+                                                trackW,
+                                                math.max(
+                                                    4.0, trackW * fillFrac),
+                                              ),
+                                              height: 7,
+                                              decoration: BoxDecoration(
+                                                color: badgeFg,
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    );
+                                  },
                                 ),
                               ),
-                            ),
-                            if (sets > 0) ...[
-                              const SizedBox(width: 5),
-                              Flexible(
-                                child: Text(
-                                  '${_fmtSets(direct)}d + ${_fmtSets(syn)}×½',
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (isExpanded && m.subgroups.isNotEmpty)
+                    Container(
+                      key: Key('fractional-subgroups-${m.muscle.name}'),
+                      margin: const EdgeInsets.only(top: 6, bottom: 4),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: palette.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: palette.borderHairline,
+                          width: 1.0,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: m.subgroups.asMap().entries.map((subEntry) {
+                          final subIdx = subEntry.key;
+                          final sg = subEntry.value;
+                          final isSubLast = subIdx == m.subgroups.length - 1;
+                          final sSets = showActual
+                              ? sg.actualFractionalSets
+                              : sg.plannedFractionalSets;
+                          final sDir = showActual
+                              ? sg.actualDirectSets
+                              : sg.plannedDirectSets;
+                          final sSyn = showActual
+                              ? sg.actualSynergistSets
+                              : sg.plannedSynergistSets;
+                          final sZone =
+                              showActual ? sg.actualZone : sg.plannedZone;
+
+                          final (String sLabel, Color sBg, Color sFg) =
+                              switch (sZone) {
+                            VolumeZone.optimal => (
+                                'Optimal',
+                                palette.semanticSuccessTint,
+                                palette.semanticSuccess,
+                              ),
+                            VolumeZone.belowMed || VolumeZone.building => (
+                                'Under-dosed',
+                                palette.semanticWarningTint,
+                                palette.semanticWarning,
+                              ),
+                            VolumeZone.highVolume ||
+                            VolumeZone.diminishingReturns =>
+                              (
+                                'High Volume',
+                                palette.accentSignalTint,
+                                palette.accentSignal,
+                              ),
+                          };
+
+                          const double subMaxScale = 20.0;
+                          final sFill = (sSets / subMaxScale).clamp(0.0, 1.0);
+                          final sOptStart =
+                              (sg.optimalMinSets / subMaxScale).clamp(0.0, 1.0);
+                          final sOptWidth =
+                              ((sg.optimalMaxSets - sg.optimalMinSets) /
+                                      subMaxScale)
+                                  .clamp(0.0, 1.0 - sOptStart);
+                          final hasBias =
+                              (sg.biasMultiplier - 1.0).abs() >= 0.005;
+                          final isBoosted = sg.biasMultiplier > 1.005;
+
+                          return Padding(
+                            padding:
+                                EdgeInsets.only(bottom: isSubLast ? 0 : 9),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                // Line 1: Subgroup name + optional bias chip + sets + status pill
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              sg.subgroup.label,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: palette.inkPrimary,
+                                              ),
+                                            ),
+                                          ),
+                                          if (hasBias) ...[
+                                            const SizedBox(width: 5),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 5,
+                                                vertical: 1,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: isBoosted
+                                                    ? palette.accentSignalTint
+                                                    : palette.surfaceCard,
+                                                borderRadius:
+                                                    BorderRadius.circular(5),
+                                                border: Border.all(
+                                                  color: isBoosted
+                                                      ? palette.accentSignal
+                                                          .withValues(
+                                                              alpha: 0.4)
+                                                      : palette.borderHairline,
+                                                ),
+                                              ),
+                                              child: Text(
+                                                _CoachFractionalVolumeCard
+                                                    ._fmtBias(
+                                                        sg.biasMultiplier),
+                                                style: IronIQTheme
+                                                    .tabularNumeric
+                                                    .copyWith(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: isBoosted
+                                                      ? palette.accentSignal
+                                                      : palette.inkSecondary,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      '${_CoachFractionalVolumeCard._fmtSets(sSets)} sets',
+                                      style:
+                                          IronIQTheme.tabularNumeric.copyWith(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: palette.inkPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      constraints:
+                                          const BoxConstraints(minWidth: 74),
+                                      alignment: Alignment.center,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: sBg,
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        sLabel,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                          color: sFg,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                // Line 2: Formula & live target micro-caption
+                                Text(
+                                  '${_CoachFractionalVolumeCard._fmtSets(sDir)}d + ${_CoachFractionalVolumeCard._fmtSets(sSyn)}×½ · target ${_CoachFractionalVolumeCard._fmtSets(sg.optimalMinSets)}–${_CoachFractionalVolumeCard._fmtSets(sg.optimalMaxSets)} sets',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: IronIQTheme.tabularNumeric.copyWith(
@@ -2019,88 +2484,63 @@ class _CoachFractionalVolumeCard extends StatelessWidget {
                                     color: palette.inkMuted,
                                   ),
                                 ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '${_fmtSets(sets)} sets',
-                        style: IronIQTheme.tabularNumeric.copyWith(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: palette.inkPrimary,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Container(
-                        constraints: const BoxConstraints(minWidth: 78),
-                        alignment: Alignment.center,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: badgeBg,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          statusLabel,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                            color: badgeFg,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  SizedBox(
-                    height: 7,
-                    width: double.infinity,
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final trackW = constraints.maxWidth;
-                        return ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: Stack(
-                            children: [
-                              Container(
-                                width: trackW,
-                                height: 7,
-                                color: palette.surfaceSubtle,
-                              ),
-                              Positioned(
-                                left: trackW * optStartFrac,
-                                width: trackW * optWidthFrac,
-                                top: 0,
-                                bottom: 0,
-                                child: Container(
-                                  color: palette.semanticSuccess.withValues(
-                                    alpha: palette.isDark ? 0.22 : 0.16,
+                                const SizedBox(height: 4),
+                                SizedBox(
+                                  height: 5,
+                                  width: double.infinity,
+                                  child: LayoutBuilder(
+                                    builder: (context, constraints) {
+                                      final tw = constraints.maxWidth;
+                                      return ClipRRect(
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        child: Stack(
+                                          children: [
+                                            Container(
+                                              width: tw,
+                                              height: 5,
+                                              color: palette.surfaceCard,
+                                            ),
+                                            Positioned(
+                                              left: tw * sOptStart,
+                                              width: tw * sOptWidth,
+                                              top: 0,
+                                              bottom: 0,
+                                              child: Container(
+                                                color: palette.semanticSuccess
+                                                    .withValues(
+                                                  alpha: palette.isDark
+                                                      ? 0.26
+                                                      : 0.20,
+                                                ),
+                                              ),
+                                            ),
+                                            if (sFill > 0 && tw > 0)
+                                              Container(
+                                                width: math.min(
+                                                  tw,
+                                                  math.max(3.5, tw * sFill),
+                                                ),
+                                                height: 5,
+                                                decoration: BoxDecoration(
+                                                  color: sFg,
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                          999),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      );
+                                    },
                                   ),
                                 ),
-                              ),
-                              if (fillFrac > 0 && trackW > 0)
-                                Container(
-                                  width: math.min(
-                                    trackW,
-                                    math.max(4.0, trackW * fillFrac),
-                                  ),
-                                  height: 7,
-                                  decoration: BoxDecoration(
-                                    color: badgeFg,
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        );
-                      },
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
                     ),
-                  ),
                 ],
               ),
             );
@@ -2135,6 +2575,646 @@ class _CoachFractionalVolumeCard extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+
+          // Actionable Subgroup Optimization Callout (1-tap Queue in Inbox)
+          if (report.subgroupSuggestions.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const Key('subgroup-optimization-callout'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: palette.surfaceSubtle,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: palette.borderHairline, width: 1.0),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 15,
+                        color: palette.accentSignal,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Subgroup Focus Opportunities',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: palette.inkPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ...report.subgroupSuggestions.asMap().entries.map((e) {
+                    final sIdx = e.key;
+                    final s = e.value;
+                    final isSLast =
+                        sIdx == report.subgroupSuggestions.length - 1;
+                    final sKey =
+                        '${s.targetRoutineId}|${s.targetDayId}|${s.subgroup.name}|${s.recommendedExerciseId}';
+                    final queued = _queuedSuggestionKeys.contains(sKey);
+
+                    return Padding(
+                      padding: EdgeInsets.only(bottom: isSLast ? 0 : 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  s.subgroup.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.accentSignal,
+                                  ),
+                                ),
+                                const SizedBox(height: 1),
+                                Text(
+                                  s.recommendedExerciseName,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.2,
+                                    color: palette.inkPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${_CoachFractionalVolumeCard._fmtSets(s.currentPlannedSets)}/${_CoachFractionalVolumeCard._fmtSets(s.targetMinSets)} sets/wk · +${s.recommendedSets}×${s.recommendedReps} on ${s.targetDayName}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: IronIQTheme.tabularNumeric.copyWith(
+                                    fontSize: 11,
+                                    color: palette.inkSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (widget.onQueueSuggestion != null) ...[
+                            const SizedBox(width: 8),
+                            OutlinedButton(
+                              key: Key(
+                                'queue-subgroup-opt-${s.subgroup.name}',
+                              ),
+                              onPressed: queued
+                                  ? null
+                                  : () async {
+                                      final ok =
+                                          await widget.onQueueSuggestion!(s);
+                                      if (ok && mounted) {
+                                        setState(
+                                          () => _queuedSuggestionKeys.add(sKey),
+                                        );
+                                      }
+                                    },
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(0, 44),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                side: BorderSide(
+                                  color: queued
+                                      ? palette.semanticSuccess
+                                      : palette.borderStrong,
+                                ),
+                                foregroundColor: queued
+                                    ? palette.semanticSuccess
+                                    : palette.inkPrimary,
+                                shape: const StadiumBorder(),
+                              ),
+                              child: Text(
+                                queued ? 'Queued' : 'Queue in Inbox',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Braun / Teenage Engineering Tactile Subgroup Priority Allocation Console.
+/// Supports `RPG Rebalance` (conserves macro pool across sibling subgroups)
+/// and `Free Override` (independent `0.50×–1.50×` tuning).
+class _SubgroupBiasSheet extends StatefulWidget {
+  const _SubgroupBiasSheet({required this.initialBiases});
+
+  final Map<String, double> initialBiases;
+
+  @override
+  State<_SubgroupBiasSheet> createState() => _SubgroupBiasSheetState();
+}
+
+class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
+  late Map<String, double> _draftBiases;
+  bool _rpgMode = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _draftBiases = Map<String, double>.of(widget.initialBiases);
+  }
+
+  double _biasOf(MuscleSubgroup sg) =>
+      (_draftBiases[sg.name] ?? 1.0).clamp(0.50, 1.50);
+
+  void _updateSubgroup(MuscleSubgroup sg, double nextValue) {
+    final clamped =
+        double.parse(nextValue.clamp(0.50, 1.50).toStringAsFixed(2));
+    setState(() {
+      if (_rpgMode) {
+        _draftBiases = HypertrophyScienceEngine.rebalanceSubgroupBiases(
+          currentBiases: _draftBiases,
+          changedSubgroup: sg,
+          newValue: clamped,
+        );
+      } else {
+        if ((clamped - 1.0).abs() < 0.005) {
+          _draftBiases.remove(sg.name);
+        } else {
+          _draftBiases[sg.name] = clamped;
+        }
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = IronIQPalette.of(context);
+    final screenH = MediaQuery.sizeOf(context).height;
+
+    return Container(
+      key: const Key('subgroup-bias-sheet'),
+      constraints: BoxConstraints(maxHeight: screenH * 0.88),
+      decoration: BoxDecoration(
+        color: palette.bgCanvas,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      child: Column(
+        children: [
+          // Pinned Top Console
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: palette.borderStrong,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Subgroup Priority Bias',
+                  style: IronIQTheme.cardTitle.copyWith(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: palette.inkPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Scale optimal set windows (0.5×–1.5×) & Coach AI focus',
+                  style: IronIQTheme.bodySecondary.copyWith(
+                    fontSize: 12.5,
+                    color: palette.inkSecondary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  key: const Key('bias-mode-toggle'),
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: palette.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(10),
+                    border:
+                        Border.all(color: palette.borderHairline, width: 1.0),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _PhaseSegmentButton(
+                          key: const Key('bias-mode-rpg'),
+                          label: 'RPG Rebalance',
+                          semanticLabel:
+                              'RPG Rebalance mode, conserves total macro volume across sibling subgroups',
+                          selected: _rpgMode,
+                          onTap: () => setState(() => _rpgMode = true),
+                        ),
+                      ),
+                      const SizedBox(width: 3),
+                      Expanded(
+                        child: _PhaseSegmentButton(
+                          key: const Key('bias-mode-free'),
+                          label: 'Free Override',
+                          semanticLabel:
+                              'Free Override mode, adjust any subgroup independently',
+                          selected: !_rpgMode,
+                          onTap: () => setState(() => _rpgMode = false),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Scrollable Macro Group Allocation Cards
+          Expanded(
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              itemCount:
+                  HypertrophyScienceEngine.trackedHypertrophyMuscles.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                final muscle =
+                    HypertrophyScienceEngine.trackedHypertrophyMuscles[index];
+                final subgroups = MuscleSubgroup.forParent(muscle);
+                final poolSum = subgroups.fold<double>(
+                  0.0,
+                  (sum, sg) => sum + _biasOf(sg),
+                );
+
+                return Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: palette.surfaceCard,
+                    borderRadius: BorderRadius.circular(14),
+                    border:
+                        Border.all(color: palette.borderHairline, width: 1.0),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Macro Card Header + Live Pool Readout
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              muscle.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: palette.inkPrimary,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            _rpgMode
+                                ? '${poolSum.toStringAsFixed(2)}× pool'
+                                : 'Free',
+                            style: IronIQTheme.tabularNumeric.copyWith(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: palette.inkSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+
+                      // 6px Segmented Proportional Split Bar
+                      SizedBox(
+                        height: 6,
+                        child: Row(
+                          children: subgroups.asMap().entries.map((entry) {
+                            final i = entry.key;
+                            final sg = entry.value;
+                            final b = _biasOf(sg);
+                            final segColor = b > 1.02
+                                ? palette.accentSignal
+                                : b < 0.98
+                                    ? palette.borderStrong
+                                        .withValues(alpha: 0.55)
+                                    : palette.inkPrimary
+                                        .withValues(alpha: 0.30);
+                            return Expanded(
+                              flex: math.max(1, (b * 100).round()),
+                              child: Container(
+                                margin: EdgeInsets.only(
+                                  right: i == subgroups.length - 1 ? 0 : 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: segColor,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Hybrid Tactile Stepper-Fader per Subgroup
+                      ...subgroups.asMap().entries.map((entry) {
+                        final i = entry.key;
+                        final sg = entry.value;
+                        final b = _biasOf(sg);
+                        final isBoosted = b > 1.02;
+                        final isDialedDown = b < 0.98;
+                        final optMin = (sg.optimalMinSets * b).clamp(2.0, 20.0);
+                        final optMax = math
+                            .max(optMin + 2.0, sg.optimalMaxSets * b)
+                            .clamp(2.0, 20.0);
+
+                        final activeTrackColor = isBoosted
+                            ? palette.accentSignal
+                            : isDialedDown
+                                ? palette.inkMuted
+                                : palette.inkPrimary;
+
+                        return Padding(
+                          key: Key('bias-row-${sg.name}'),
+                          padding: EdgeInsets.only(
+                            bottom: i == subgroups.length - 1 ? 0 : 8,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      sg.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: palette.inkPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '${_CoachFractionalVolumeCard._fmtSets(optMin)}–${_CoachFractionalVolumeCard._fmtSets(optMax)} sets/wk',
+                                    style: IronIQTheme.tabularNumeric.copyWith(
+                                      fontSize: 11.5,
+                                      color: palette.inkSecondary,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    key: Key('bias-value-${sg.name}'),
+                                    constraints:
+                                        const BoxConstraints(minWidth: 48),
+                                    alignment: Alignment.center,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isBoosted
+                                          ? palette.accentSignalTint
+                                          : palette.surfaceSubtle,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      '${b.toStringAsFixed(2)}×',
+                                      style:
+                                          IronIQTheme.tabularNumeric.copyWith(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: isBoosted
+                                            ? palette.accentSignal
+                                            : isDialedDown
+                                                ? palette.inkSecondary
+                                                : palette.inkPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              SizedBox(
+                                height: 44,
+                                child: Row(
+                                  children: [
+                                    // Left -0.10x detent button (44x44 hit target)
+                                    Semantics(
+                                      button: true,
+                                      label: 'Decrease ${sg.label} bias',
+                                      child: InkWell(
+                                        key: Key('bias-dec-${sg.name}'),
+                                        onTap: b <= 0.501
+                                            ? null
+                                            : () =>
+                                                _updateSubgroup(sg, b - 0.10),
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: SizedBox(
+                                          width: 44,
+                                          height: 44,
+                                          child: Center(
+                                            child: Container(
+                                              width: 34,
+                                              height: 34,
+                                              decoration: BoxDecoration(
+                                                color: palette.surfaceSubtle,
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                border: Border.all(
+                                                  color: palette.borderHairline,
+                                                ),
+                                              ),
+                                              child: Icon(
+                                                Icons.remove_rounded,
+                                                size: 16,
+                                                color: b <= 0.501
+                                                    ? palette.inkMuted
+                                                    : palette.inkPrimary,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    // Center Recessed Detent Fader with 1.0x tick
+                                    Expanded(
+                                      child: Stack(
+                                        alignment: Alignment.center,
+                                        children: [
+                                          Container(
+                                            width: 1.5,
+                                            height: 12,
+                                            color: palette.borderStrong,
+                                          ),
+                                          SliderTheme(
+                                            data: SliderTheme.of(context)
+                                                .copyWith(
+                                              trackHeight: 6,
+                                              activeTrackColor:
+                                                  activeTrackColor,
+                                              inactiveTrackColor:
+                                                  palette.surfaceSubtle,
+                                              thumbColor: activeTrackColor,
+                                              overlayColor: activeTrackColor
+                                                  .withValues(alpha: 0.12),
+                                              thumbShape:
+                                                  const RoundSliderThumbShape(
+                                                enabledThumbRadius: 8,
+                                              ),
+                                              overlayShape:
+                                                  const RoundSliderOverlayShape(
+                                                overlayRadius: 16,
+                                              ),
+                                            ),
+                                            child: Slider(
+                                              key: Key(
+                                                  'bias-slider-${sg.name}'),
+                                              value: b,
+                                              min: 0.5,
+                                              max: 1.5,
+                                              divisions: 20,
+                                              onChanged: (v) =>
+                                                  _updateSubgroup(sg, v),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    // Right +0.10x detent button (44x44 hit target)
+                                    Semantics(
+                                      button: true,
+                                      label: 'Increase ${sg.label} bias',
+                                      child: InkWell(
+                                        key: Key('bias-inc-${sg.name}'),
+                                        onTap: b >= 1.499
+                                            ? null
+                                            : () =>
+                                                _updateSubgroup(sg, b + 0.10),
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: SizedBox(
+                                          width: 44,
+                                          height: 44,
+                                          child: Center(
+                                            child: Container(
+                                              width: 34,
+                                              height: 34,
+                                              decoration: BoxDecoration(
+                                                color: palette.surfaceSubtle,
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                border: Border.all(
+                                                  color: palette.borderHairline,
+                                                ),
+                                              ),
+                                              child: Icon(
+                                                Icons.add_rounded,
+                                                size: 16,
+                                                color: b >= 1.499
+                                                    ? palette.inkMuted
+                                                    : palette.inkPrimary,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+
+          // Pinned Bottom Bar (Reset + Save)
+          Container(
+            decoration: BoxDecoration(
+              color: palette.surfaceCard,
+              border: Border(
+                top: BorderSide(color: palette.borderHairline, width: 1.0),
+              ),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Row(
+                  children: [
+                    OutlinedButton(
+                      key: const Key('bias-reset-btn'),
+                      onPressed: () {
+                        setState(() => _draftBiases = {});
+                      },
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(88, 46),
+                        shape: const StadiumBorder(),
+                        side: BorderSide(color: palette.borderStrong),
+                        foregroundColor: palette.inkPrimary,
+                      ),
+                      child: const Text(
+                        'Reset',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        key: const Key('bias-save-btn'),
+                        onPressed: () {
+                          Navigator.of(context).pop(_draftBiases);
+                        },
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 46),
+                          shape: const StadiumBorder(),
+                          backgroundColor: palette.accentSignal,
+                          foregroundColor: Colors.white,
+                        ),
+                        child: const Text(
+                          'Save',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ],
       ),

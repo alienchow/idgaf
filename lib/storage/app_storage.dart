@@ -57,6 +57,7 @@ class AppStateSnapshot {
     this.trainingPhase = 'Cut Phase',
     this.userProfile = const UserProfile(),
     this.aiRecommendationsEnabled = true,
+    this.subgroupBiases = const {},
   });
 
   static const int currentSchemaVersion = 2;
@@ -77,6 +78,7 @@ class AppStateSnapshot {
   final String trainingPhase;
   final UserProfile userProfile;
   final bool aiRecommendationsEnabled;
+  final Map<String, double> subgroupBiases;
 
   Map<String, dynamic> toJson() => {
         'schemaVersion': schemaVersion,
@@ -95,6 +97,7 @@ class AppStateSnapshot {
         'trainingPhase': trainingPhase,
         'userProfile': userProfile.toJson(),
         'aiRecommendationsEnabled': aiRecommendationsEnabled,
+        'subgroupBiases': subgroupBiases,
       };
 
   static const int maxAuditLogEntries = 250;
@@ -202,6 +205,23 @@ class AppStateSnapshot {
           ? parsedMetrics.sublist(parsedMetrics.length - maxImportedBodyMetrics)
           : parsedMetrics;
 
+      final rawBiases = json['subgroupBiases'];
+      final validSubgroupNames = MuscleSubgroup.values.map((s) => s.name).toSet();
+      final subgroupBiases = <String, double>{};
+      if (rawBiases is Map<String, dynamic>) {
+        for (final entry in rawBiases.entries) {
+          if (!validSubgroupNames.contains(entry.key)) continue;
+          final rawVal = entry.value;
+          if (rawVal is num && rawVal.isFinite) {
+            final clamped =
+                double.parse(rawVal.toDouble().clamp(0.50, 1.50).toStringAsFixed(2));
+            if ((clamped - 1.0).abs() >= 0.005) {
+              subgroupBiases[entry.key] = clamped;
+            }
+          }
+        }
+      }
+
       return AppStateSnapshot(
         schemaVersion: schemaVersion,
         customExercises: customExercises,
@@ -229,6 +249,7 @@ class AppStateSnapshot {
             ? UserProfile.fromJson(json['userProfile'] as Map<String, dynamic>)
             : const UserProfile(),
         aiRecommendationsEnabled: json['aiRecommendationsEnabled'] != false,
+        subgroupBiases: subgroupBiases,
       );
     } catch (_) {
       return null;

@@ -241,4 +241,223 @@ void main() {
       }
     });
   });
+
+  group('Scientific Synergist Audit & 14-Exercise Hypertrophy Expansion', () {
+    test('zero non-core exercises grant 0.5x MuscleGroup.core synergist credit',
+        () {
+      expect(ExerciseCatalog.builtInExercises.length, equals(77));
+      for (final ex in ExerciseCatalog.builtInExercises) {
+        expect(
+          ex.secondaryMuscles.contains(MuscleGroup.core),
+          isFalse,
+          reason:
+              '${ex.id} must not grant bogus isometric core synergist credit',
+        );
+      }
+
+      expect(
+        ExerciseCatalog.byId['ex_barbell_back_squat']!.secondaryMuscles,
+        isEmpty,
+      );
+      expect(
+        ExerciseCatalog.byId['ex_plank']!.secondaryMuscles,
+        isEmpty,
+      );
+      expect(
+        ExerciseCatalog.byId['ex_ab_wheel_rollout']!.secondaryMuscles,
+        equals([MuscleGroup.back]),
+      );
+    });
+
+    test('all horizontal rows grant 0.5x biceps and rear-delt (shoulders) credit',
+        () {
+      const horizontalRowIds = [
+        'ex_barbell_row',
+        'ex_seated_cable_row',
+        'ex_single_arm_db_row',
+        'ex_chest_supported_row',
+        'ex_t_bar_row',
+        'ex_iso_lateral_back_row',
+      ];
+      for (final id in horizontalRowIds) {
+        final ex = ExerciseCatalog.byId[id];
+        expect(ex, isNotNull, reason: 'Missing row $id');
+        expect(ex!.primaryMuscle, equals(MuscleGroup.back), reason: id);
+        expect(
+          ex.secondaryMuscles,
+          unorderedEquals([MuscleGroup.biceps, MuscleGroup.shoulders]),
+          reason: '$id must grant biceps & rear-delt synergist credit',
+        );
+      }
+    });
+
+    test(
+        'all 14 new science-backed exercises exist with realistic equipment increments and FitNotes alias resolution',
+        () {
+      const expectedExercises = <String, ({
+        MuscleGroup primary,
+        List<MuscleGroup> secondary,
+        EquipmentType equipment,
+        double incrementKg,
+        bool isUnilateral,
+        bool isBodyweight,
+        String alias,
+      })>{
+        'ex_seated_leg_curl': (
+          primary: MuscleGroup.legs,
+          secondary: [],
+          equipment: EquipmentType.machine,
+          incrementKg: 2.5,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'Seated Leg Curl Machine',
+        ),
+        'ex_pendulum_squat': (
+          primary: MuscleGroup.legs,
+          secondary: [],
+          equipment: EquipmentType.machine,
+          incrementKg: 5.0,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'Pendulum Squat Machine',
+        ),
+        'ex_barbell_hip_thrust': (
+          primary: MuscleGroup.legs,
+          secondary: [],
+          equipment: EquipmentType.barbell,
+          incrementKg: 2.5,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'Hip Thrust',
+        ),
+        'ex_nordic_hamstring_curl': (
+          primary: MuscleGroup.legs,
+          secondary: [],
+          equipment: EquipmentType.bodyweight,
+          incrementKg: 0.0,
+          isUnilateral: false,
+          isBodyweight: true,
+          alias: 'Nordic Curl',
+        ),
+        'ex_copenhagen_adduction': (
+          primary: MuscleGroup.legs,
+          secondary: [],
+          equipment: EquipmentType.bodyweight,
+          incrementKg: 0.0,
+          isUnilateral: true,
+          isBodyweight: true,
+          alias: 'Copenhagen Plank',
+        ),
+        'ex_machine_shoulder_press': (
+          primary: MuscleGroup.shoulders,
+          secondary: [MuscleGroup.triceps],
+          equipment: EquipmentType.machine,
+          incrementKg: 2.5,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'Shoulder Press Machine',
+        ),
+        'ex_machine_lateral_raise': (
+          primary: MuscleGroup.shoulders,
+          secondary: [],
+          equipment: EquipmentType.machine,
+          incrementKg: 2.5,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'Lateral Raise Machine',
+        ),
+        'ex_reverse_pec_deck': (
+          primary: MuscleGroup.shoulders,
+          secondary: [MuscleGroup.back],
+          equipment: EquipmentType.machine,
+          incrementKg: 2.5,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'Rear Delt Machine Fly',
+        ),
+        'ex_bayesian_cable_curl': (
+          primary: MuscleGroup.biceps,
+          secondary: [],
+          equipment: EquipmentType.cable,
+          incrementKg: 1.25,
+          isUnilateral: true,
+          isBodyweight: false,
+          alias: 'Bayesian Curl',
+        ),
+        'ex_ez_bar_curl': (
+          primary: MuscleGroup.biceps,
+          secondary: [],
+          equipment: EquipmentType.barbell,
+          incrementKg: 2.5,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'EZ Bar Curl',
+        ),
+        'ex_incline_machine_press': (
+          primary: MuscleGroup.chest,
+          secondary: [MuscleGroup.triceps, MuscleGroup.shoulders],
+          equipment: EquipmentType.machine,
+          incrementKg: 2.5,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'Incline Chest Press Machine',
+        ),
+        'ex_incline_barbell_bench': (
+          primary: MuscleGroup.chest,
+          secondary: [MuscleGroup.triceps, MuscleGroup.shoulders],
+          equipment: EquipmentType.barbell,
+          incrementKg: 2.5,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'Incline Barbell Press',
+        ),
+        'ex_wrist_curl': (
+          primary: MuscleGroup.biceps,
+          secondary: [],
+          equipment: EquipmentType.dumbbell,
+          incrementKg: 2.0,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'Wrist Curl',
+        ),
+        'ex_reverse_wrist_curl': (
+          primary: MuscleGroup.biceps,
+          secondary: [],
+          equipment: EquipmentType.dumbbell,
+          incrementKg: 2.0,
+          isUnilateral: false,
+          isBodyweight: false,
+          alias: 'Reverse Wrist Curl',
+        ),
+      };
+
+      for (final entry in expectedExercises.entries) {
+        final id = entry.key;
+        final spec = entry.value;
+        final ex = ExerciseCatalog.byId[id];
+        expect(ex, isNotNull, reason: 'Missing new exercise $id');
+        expect(ex!.primaryMuscle, equals(spec.primary), reason: id);
+        expect(
+          ex.secondaryMuscles,
+          unorderedEquals(spec.secondary),
+          reason: id,
+        );
+        expect(ex.equipment, equals(spec.equipment), reason: id);
+        expect(ex.weightIncrementKg, equals(spec.incrementKg), reason: id);
+        expect(ex.isUnilateral, equals(spec.isUnilateral), reason: id);
+        expect(ex.isBodyweight, equals(spec.isBodyweight), reason: id);
+        expect(
+          ExerciseCatalog.matchByNameOrAlias(spec.alias)?.id,
+          equals(id),
+          reason: 'Alias "${spec.alias}" should resolve to $id',
+        );
+      }
+
+      // Verify dumbbell HSR wrist curls step by 2.5 kg at >= 10 kg.
+      expect(
+        ExerciseCatalog.byId['ex_wrist_curl']!.weightIncrementKgAt(12.5),
+        equals(2.5),
+      );
+    });
+  });
 }

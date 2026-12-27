@@ -177,6 +177,7 @@ class RoutineEvolutionEngine {
     required Routine routine,
     required List<WorkoutSession> sessions,
     required List<Exercise> catalog,
+    Map<String, double> subgroupBiases = const {},
     int? minTenureDays,
     DateTime? now,
   }) {
@@ -184,6 +185,34 @@ class RoutineEvolutionEngine {
     final requiredTenure = (minTenureDays ?? defaultMinTenureDays).clamp(90, 180);
     final byId = {for (final ex in catalog) ex.id: ex};
     final evaluations = <RoutineEvolutionRecommendation>[];
+
+    // Compute planned anatomical subgroup deficits so plateau swaps prefer
+    // candidates that close under-dosed (and especially high-bias) subgroups.
+    final scienceVolumes = const HypertrophyScienceEngine()
+        .computeFractionalWeeklyVolume(
+      activeRoutine: routine,
+      sessions: sessions,
+      catalog: catalog,
+      subgroupBiases: subgroupBiases,
+      now: clock,
+    );
+    final underDosedSubgroups = <MuscleSubgroup, double>{};
+    for (final mv in scienceVolumes) {
+      for (final sg in mv.subgroups) {
+        final rawScaledMin = sg.subgroup.optimalMinSets * sg.biasMultiplier;
+        if (sg.biasMultiplier < 0.995 &&
+            sg.plannedFractionalSets + 0.49 >= rawScaledMin) {
+          continue;
+        }
+        final deficit = sg.optimalMinSets - sg.plannedFractionalSets;
+        if (deficit > 0.49) {
+          final weight = sg.biasMultiplier > 1.0
+              ? 1.0 + (sg.biasMultiplier - 1.0) * 2.0
+              : sg.biasMultiplier;
+          underDosedSubgroups[sg.subgroup] = weight;
+        }
+      }
+    }
 
     for (final day in routine.days) {
       final dayExerciseIds = day.exercises.map((e) => e.exerciseId).toSet();
@@ -197,6 +226,7 @@ class RoutineEvolutionEngine {
           exercise: exercise,
           sessions: sessions,
           catalog: catalog,
+          underDosedSubgroups: underDosedSubgroups,
           minTenureDays: requiredTenure,
           now: clock,
         );
@@ -223,6 +253,7 @@ class RoutineEvolutionEngine {
     required Exercise exercise,
     required List<WorkoutSession> sessions,
     required List<Exercise> catalog,
+    required Map<MuscleSubgroup, double> underDosedSubgroups,
     required int minTenureDays,
     required DateTime now,
   }) {
@@ -379,6 +410,7 @@ class RoutineEvolutionEngine {
       routine: routine,
       dayExerciseIds: dayExerciseIds,
       catalog: catalog,
+      underDosedSubgroups: underDosedSubgroups,
     );
 
     if (replacement == null) {
@@ -400,6 +432,15 @@ class RoutineEvolutionEngine {
       );
     }
 
+    final repProfile = subgroupsForExercise(replacement);
+    final boostedLabels = [
+      for (final sg in repProfile.directSubgroups)
+        if (underDosedSubgroups.containsKey(sg)) sg.label,
+    ];
+    final subgroupNote = boostedLabels.isNotEmpty
+        ? ' Also boosts under-dosed ${boostedLabels.join(', ')}.'
+        : '';
+
     final rpeText =
         avgRecentRpe != null ? ' at avg RPE ${avgRecentRpe.toStringAsFixed(1)}' : '';
     return RoutineEvolutionRecommendation(
@@ -416,7 +457,7 @@ class RoutineEvolutionEngine {
       recentPeak1RmKg: recentPeak,
       avgRecentRpe: avgRecentRpe,
       rationale:
-          'Stalled for 4+ sessions (${trendPct.toStringAsFixed(1)}% e1RM trend$rpeText) after $tenureDays days (${peaks.length} sessions). Rotating to ${replacement.name} (${replacement.equipment.label}) provides a fresh ${exercise.primaryMuscle.label.toLowerCase()} stimulus.',
+          'Stalled for 4+ sessions (${trendPct.toStringAsFixed(1)}% e1RM trend$rpeText) after $tenureDays days (${peaks.length} sessions). Rotating to ${replacement.name} (${replacement.equipment.label}) provides a fresh ${exercise.primaryMuscle.label.toLowerCase()} stimulus.$subgroupNote',
       recommendedReplacementId: replacement.id,
       recommendedReplacementName: replacement.name,
       recommendedReplacementEquipment: replacement.equipment.label,
@@ -506,6 +547,7 @@ class RoutineEvolutionEngine {
     required Routine routine,
     required Set<String> dayExerciseIds,
     required List<Exercise> catalog,
+    Map<MuscleSubgroup, double> underDosedSubgroups = const {},
   }) {
     final allowedEquipment = _allowedEquipmentFor(routine.environment);
     final routineExerciseIds = {
@@ -522,8 +564,8 @@ class RoutineEvolutionEngine {
 
     if (candidates.isEmpty) return null;
 
-    int score(Exercise c) {
-      var s = 0;
+    double score(Exercise c) {
+      var s = 0.0;
       // Prefer a different equipment modality to break mechanical accommodation.
       if (c.equipment != current.equipment) s += 30;
       // Prefer cables & machines for high stimulus-to-fatigue hypertrophy swaps.
@@ -537,6 +579,19 @@ class RoutineEvolutionEngine {
           .where((m) => current.secondaryMuscles.contains(m))
           .length;
       s += overlap * 5;
+      // Subgroup-coverage bonus: prioritize candidates whose directSubgroups
+      // close under-dosed (and especially high-bias) anatomical subgroups.
+      if (underDosedSubgroups.isNotEmpty) {
+        final prof = subgroupsForExercise(c);
+        for (final sg in prof.directSubgroups) {
+          final w = underDosedSubgroups[sg];
+          if (w != null) s += 22.0 * w;
+        }
+        for (final sg in prof.synergistSubgroups) {
+          final w = underDosedSubgroups[sg];
+          if (w != null) s += 8.0 * w;
+        }
+      }
       return s;
     }
 

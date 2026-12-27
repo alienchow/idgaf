@@ -171,6 +171,204 @@ void main() {
       expect(engine.classifyWeeklyVolume(21.0, MuscleGroup.biceps),
           equals(VolumeZone.diminishingReturns));
     });
+
+    test(
+        'Full Body routine with 2 sets Cable Crunch reports exact 2.0 Core sets (no isometric bracing inflation) and rows grant 0.5x biceps + shoulders',
+        () {
+      final fullBody = Routine(
+        id: 'r_fb_science',
+        name: 'Full Body Science Check',
+        description: 'Verifies accurate fractional volume accounting',
+        environment: RoutineEnvironment.gym,
+        createdAt: now,
+        days: const [
+          TrainingDayTemplate(
+            id: 'd_fb',
+            name: 'Full Body A',
+            focus: 'Full Body',
+            exercises: [
+              TrainingDayExercise(
+                exerciseId: 'ex_barbell_back_squat',
+                targetSets: 3,
+                targetReps: 6,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_romanian_deadlift',
+                targetSets: 3,
+                targetReps: 8,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_barbell_row',
+                targetSets: 3,
+                targetReps: 8,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_overhead_barbell_press',
+                targetSets: 3,
+                targetReps: 8,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_pull_up',
+                targetSets: 3,
+                targetReps: 8,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_cable_crunch',
+                targetSets: 2,
+                targetReps: 15,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final volumes = engine.computeFractionalWeeklyVolume(
+        activeRoutine: fullBody,
+        sessions: [
+          _sessionWithSets(
+            id: 's_row',
+            at: now.subtract(const Duration(days: 1)),
+            exerciseId: 'ex_seated_cable_row',
+            workingSets: 4,
+          ),
+        ],
+        catalog: ExerciseCatalog.builtInExercises,
+        now: now,
+      );
+
+      final core = volumes.firstWhere((v) => v.muscle == MuscleGroup.core);
+      final back = volumes.firstWhere((v) => v.muscle == MuscleGroup.back);
+      final biceps = volumes.firstWhere((v) => v.muscle == MuscleGroup.biceps);
+      final shoulders =
+          volumes.firstWhere((v) => v.muscle == MuscleGroup.shoulders);
+
+      // Exact 2.0 Core sets (NOT inflated to 6.5+ by Squat/RDL/Row/OHP/Pull-Up!)
+      expect(core.plannedDirectSets, equals(2.0));
+      expect(core.plannedSynergistSets, equals(0.0));
+      expect(core.plannedFractionalSets, equals(2.0));
+
+      // Back: 3 (Row) + 3 (Pull-Up) direct + 0.5 * 3 (RDL) = 7.5 (NOT inflated by Squat!)
+      expect(back.plannedDirectSets, equals(6.0));
+      expect(back.plannedSynergistSets, equals(3.0));
+      expect(back.plannedFractionalSets, equals(7.5));
+
+      // Planned shoulders: 3 (OHP) direct + 0.5 * 3 (Barbell Row) = 4.5
+      expect(shoulders.plannedDirectSets, equals(3.0));
+      expect(shoulders.plannedSynergistSets, equals(3.0));
+      expect(shoulders.plannedFractionalSets, equals(4.5));
+
+      // Planned biceps: 0 direct + 0.5 * (3 Row + 3 Pull-Up) = 3.0
+      expect(biceps.plannedFractionalSets, equals(3.0));
+
+      // Actual last 7d from 4 sets Seated Cable Row: 4.0 back, 2.0 biceps, 2.0 shoulders
+      expect(back.actualFractionalSets, equals(4.0));
+      expect(biceps.actualFractionalSets, equals(2.0));
+      expect(shoulders.actualFractionalSets, equals(2.0));
+    });
+
+    test(
+        'cardio exercises contribute 0 hypertrophy fractional sets to legs, back, or core',
+        () {
+      final cardioRoutine = Routine(
+        id: 'r_cardio_only',
+        name: 'Cardio Conditioning',
+        description: 'Cardio must not count as hypertrophy volume',
+        environment: RoutineEnvironment.gym,
+        createdAt: now,
+        days: const [
+          TrainingDayTemplate(
+            id: 'd_cardio',
+            name: 'Zone 2',
+            focus: 'Cardio',
+            exercises: [
+              TrainingDayExercise(
+                exerciseId: 'ex_incline_treadmill_walk',
+                targetSets: 4,
+                targetReps: 20,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_rowing_ergometer',
+                targetSets: 4,
+                targetReps: 15,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_stationary_bike',
+                targetSets: 3,
+                targetReps: 20,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_jump_rope',
+                targetSets: 5,
+                targetReps: 10,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final cardioSessions = [
+        _sessionWithSets(
+          id: 'c_row',
+          at: now.subtract(const Duration(days: 1)),
+          exerciseId: 'ex_rowing_ergometer',
+          workingSets: 4,
+        ),
+        _sessionWithSets(
+          id: 'c_tread',
+          at: now.subtract(const Duration(days: 2)),
+          exerciseId: 'ex_incline_treadmill_walk',
+          workingSets: 3,
+        ),
+      ];
+
+      final volumes = engine.computeFractionalWeeklyVolume(
+        activeRoutine: cardioRoutine,
+        sessions: cardioSessions,
+        catalog: ExerciseCatalog.builtInExercises,
+        now: now,
+      );
+
+      for (final status in volumes) {
+        expect(
+          status.plannedFractionalSets,
+          equals(0.0),
+          reason: '${status.muscle.name} planned sets must be 0 for cardio',
+        );
+        expect(
+          status.actualFractionalSets,
+          equals(0.0),
+          reason: '${status.muscle.name} actual sets must be 0 for cardio',
+        );
+      }
+    });
+
+    test(
+        'lower-body multi-joint compounds with empty secondaryMuscles retain compound 1–2 RIR classification',
+        () {
+      for (final id in [
+        'ex_barbell_back_squat',
+        'ex_pendulum_squat',
+        'ex_leg_press',
+        'ex_hack_squat',
+        'ex_barbell_hip_thrust',
+      ]) {
+        final ex = ExerciseCatalog.byId[id]!;
+        final seq = engine.progressionEngine.predictWorkingSetSequence(
+          exercise: ex,
+          sessions: const [],
+          setCount: 3,
+          set1WeightKg: 100.0,
+          targetReps: 8,
+          restSeconds: 180,
+          now: now,
+        );
+        expect(
+          seq.first.targetRirLabel,
+          equals('1–2 RIR'),
+          reason: '$id is a compound and must use 1–2 RIR, not 0–1 RIR',
+        );
+      }
+    });
   });
 
   group('HypertrophyScienceEngine — Cut Phase & Spiering (2021) Deload Engine', () {
@@ -643,6 +841,535 @@ void main() {
       expect(bulkAdj.action, equals(DayAdjustmentAction.fatigueDeload));
       expect(bulkAdj.recommendedSets, equals(4)); // sets unchanged
       expect(bulkAdj.recommendedWeightKg, lessThan(100.0)); // weight trimmed
+    });
+  });
+
+  group('Anatomical Subgroups, Gap Optimizer, Intra-Session Fatigue & RPG Biases', () {
+    test('every built-in exercise has an explicit subgroup profile and Bench/Row/OH Tri/Core map accurately', () {
+      for (final ex in ExerciseCatalog.builtInExercises) {
+        expect(
+          kBuiltInExerciseSubgroups.containsKey(ex.id),
+          isTrue,
+          reason: '${ex.id} missing from kBuiltInExerciseSubgroups',
+        );
+      }
+
+      final routine = Routine(
+        id: 'r_sub_test',
+        name: 'Subgroup Precision Check',
+        description: 'Tests anatomical subgroup credit',
+        environment: RoutineEnvironment.gym,
+        createdAt: now,
+        days: const [
+          TrainingDayTemplate(
+            id: 'd_sub',
+            name: 'Full Body Sub',
+            focus: 'Full Body',
+            exercises: [
+              TrainingDayExercise(
+                exerciseId: 'ex_barbell_bench_press',
+                targetSets: 4,
+                targetReps: 8,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_barbell_row',
+                targetSets: 4,
+                targetReps: 8,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_overhead_cable_extension',
+                targetSets: 3,
+                targetReps: 12,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_leg_press',
+                targetSets: 4,
+                targetReps: 10,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_cable_crunch',
+                targetSets: 2,
+                targetReps: 15,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final volumes = engine.computeFractionalWeeklyVolume(
+        activeRoutine: routine,
+        sessions: const [],
+        catalog: ExerciseCatalog.builtInExercises,
+        now: now,
+      );
+
+      SubgroupFractionalVolume subOf(MuscleGroup parent, MuscleSubgroup sg) =>
+          volumes
+              .firstWhere((v) => v.muscle == parent)
+              .subgroups
+              .firstWhere((s) => s.subgroup == sg);
+
+      // Bench Press: 0.5x frontDelts & tricepsLateralMedial, NEVER sideDelts or tricepsLongHead
+      expect(subOf(MuscleGroup.shoulders, MuscleSubgroup.frontDelts).plannedFractionalSets, equals(2.0));
+      expect(subOf(MuscleGroup.shoulders, MuscleSubgroup.sideDelts).plannedFractionalSets, equals(0.0));
+      // Rows: 0.5x rearDelts only
+      expect(subOf(MuscleGroup.shoulders, MuscleSubgroup.rearDelts).plannedFractionalSets, equals(2.0));
+      // Overhead Cable Extension: 1.0x tricepsLongHead (3.0), 0.5x tricepsLateralMedial (+ 0.5x4 bench = 3.5)
+      expect(subOf(MuscleGroup.triceps, MuscleSubgroup.tricepsLongHead).plannedFractionalSets, equals(3.0));
+      expect(subOf(MuscleGroup.triceps, MuscleSubgroup.tricepsLateralMedial).plannedFractionalSets, equals(3.5));
+      // Leg Press: 1.0x quads, 0.5x glutes, 0x core
+      expect(subOf(MuscleGroup.legs, MuscleSubgroup.quads).plannedFractionalSets, equals(4.0));
+      expect(subOf(MuscleGroup.legs, MuscleSubgroup.glutes).plannedFractionalSets, equals(2.0));
+      // Core: exact 2.0 rectusAbdominis with 0x synergist from Leg Press / Bench / Row
+      expect(subOf(MuscleGroup.core, MuscleSubgroup.rectusAbdominis).plannedDirectSets, equals(2.0));
+      expect(subOf(MuscleGroup.core, MuscleSubgroup.rectusAbdominis).plannedSynergistSets, equals(0.0));
+    });
+
+    test('subgroup-accurate intra-session fatigue: Bench Press pre-fatigues Front Delts & Tricep Pushdown but NOT Cable Lateral Raise', () {
+      final benchProfile = subgroupsForExercise(
+        ExerciseCatalog.byId['ex_barbell_bench_press']!,
+      );
+      final priorDirect = benchProfile.directSubgroups.toSet();
+      final priorSyn = benchProfile.synergistSubgroups.toSet();
+
+      final latRaiseFresh = engine.progressionEngine.predictWorkingSetSequence(
+        exercise: ExerciseCatalog.byId['ex_cable_lateral_raise']!,
+        sessions: const [],
+        setCount: 3,
+        set1WeightKg: 10.0,
+        targetReps: 12,
+        restSeconds: 60,
+        exerciseOrderIndex: 1,
+        now: now,
+      );
+      final latRaiseAfterBench =
+          engine.progressionEngine.predictWorkingSetSequence(
+        exercise: ExerciseCatalog.byId['ex_cable_lateral_raise']!,
+        sessions: const [],
+        setCount: 3,
+        set1WeightKg: 10.0,
+        targetReps: 12,
+        restSeconds: 60,
+        exerciseOrderIndex: 1,
+        priorDirectSubgroups: priorDirect,
+        priorSynergistSubgroups: priorSyn,
+        now: now,
+      );
+      // Zero subgroup overlap between Bench Press and Cable Lateral Raise (sideDelts)!
+      expect(
+        latRaiseAfterBench.last.predictedFatigueDropPct,
+        equals(latRaiseFresh.last.predictedFatigueDropPct),
+      );
+
+      final pushdownFresh = engine.progressionEngine.predictWorkingSetSequence(
+        exercise: ExerciseCatalog.byId['ex_cable_tricep_pushdown']!,
+        sessions: const [],
+        setCount: 3,
+        set1WeightKg: 30.0,
+        targetReps: 12,
+        restSeconds: 60,
+        exerciseOrderIndex: 1,
+        now: now,
+      );
+      final pushdownAfterBench =
+          engine.progressionEngine.predictWorkingSetSequence(
+        exercise: ExerciseCatalog.byId['ex_cable_tricep_pushdown']!,
+        sessions: const [],
+        setCount: 3,
+        set1WeightKg: 30.0,
+        targetReps: 12,
+        restSeconds: 60,
+        exerciseOrderIndex: 1,
+        priorDirectSubgroups: priorDirect,
+        priorSynergistSubgroups: priorSyn,
+        now: now,
+      );
+      // Tricep Pushdown (tricepsLateralMedial) DOES overlap with Bench Press synergist!
+      expect(
+        pushdownAfterBench.last.predictedFatigueDropPct,
+        greaterThan(pushdownFresh.last.predictedFatigueDropPct),
+      );
+    });
+
+    test('subgroup-aware plateau swap prefers candidate covering under-dosed Triceps Long Head and explains why', () {
+      const evo = RoutineEvolutionEngine();
+      final routine = Routine(
+        id: 'r_evo_sub',
+        name: 'Tricep Plateau Test',
+        description: 'No overhead tricep work',
+        environment: RoutineEnvironment.gym,
+        createdAt: now.subtract(const Duration(days: 140)),
+        days: const [
+          TrainingDayTemplate(
+            id: 'd_arm',
+            name: 'Push',
+            focus: 'Push',
+            exercises: [
+              TrainingDayExercise(
+                exerciseId: 'ex_barbell_bench_press',
+                targetSets: 4,
+                targetReps: 8,
+              ),
+              TrainingDayExercise(
+                exerciseId: 'ex_cable_tricep_pushdown',
+                targetSets: 4,
+                targetReps: 12,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final stalledSessions = [125, 105, 85, 60, 40, 20, 3]
+          .map(
+            (d) => _sessionWithSets(
+              id: 'tri_$d',
+              at: now.subtract(Duration(days: d)),
+              exerciseId: 'ex_cable_tricep_pushdown',
+              workingSets: 4,
+              weightKg: 30.0,
+              targetReps: 12,
+              rpe: 9.5,
+            ),
+          )
+          .toList();
+
+      final report = evo.evaluateRoutine(
+        routine: routine,
+        sessions: stalledSessions,
+        catalog: ExerciseCatalog.builtInExercises,
+        now: now,
+      );
+      final triRec = report.swapCandidates
+          .firstWhere((c) => c.exerciseId == 'ex_cable_tricep_pushdown');
+      expect(
+        triRec.recommendedReplacementId,
+        anyOf('ex_db_overhead_tricep_ext', 'ex_overhead_cable_extension'),
+      );
+      expect(triRec.rationale, contains('Also boosts under-dosed'));
+      expect(triRec.rationale, contains('Long Head'));
+    });
+
+    test('RPG sibling rebalancing conserves macro pool, bias scales targets & suppresses de-prioritized gaps, persists, and update_subgroup_bias reverts cleanly', () async {
+      // 1. RPG sibling rebalancing conserves sum (3.00 for Shoulders)
+      final rebalanced = HypertrophyScienceEngine.rebalanceSubgroupBiases(
+        currentBiases: const {},
+        changedSubgroup: MuscleSubgroup.sideDelts,
+        newValue: 1.40,
+      );
+      expect(rebalanced['sideDelts'], closeTo(1.40, 0.01));
+      expect(rebalanced['frontDelts'], closeTo(0.80, 0.01));
+      expect(rebalanced['rearDelts'], closeTo(0.80, 0.01));
+      final shoulderSum = (rebalanced['sideDelts'] ?? 1.0) +
+          (rebalanced['frontDelts'] ?? 1.0) +
+          (rebalanced['rearDelts'] ?? 1.0);
+      expect(shoulderSum, closeTo(3.00, 0.01));
+
+      // 2. Dynamic target scaling & gap suppression for de-prioritized calves (0.50x)
+      final calfRoutine = Routine(
+        id: 'r_calf_bias',
+        name: 'Calf Bias Routine',
+        description: '2 sets calves',
+        environment: RoutineEnvironment.gym,
+        createdAt: now,
+        days: const [
+          TrainingDayTemplate(
+            id: 'd1',
+            name: 'Leg Day',
+            focus: 'Legs',
+            exercises: [
+              TrainingDayExercise(
+                exerciseId: 'ex_standing_calf_raise',
+                targetSets: 2,
+                targetReps: 15,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final defaultVol = engine.computeFractionalWeeklyVolume(
+        activeRoutine: calfRoutine,
+        sessions: const [],
+        catalog: ExerciseCatalog.builtInExercises,
+        now: now,
+      );
+      final defaultCalves = defaultVol
+          .firstWhere((m) => m.muscle == MuscleGroup.legs)
+          .subgroups
+          .firstWhere((s) => s.subgroup == MuscleSubgroup.calves);
+      expect(defaultCalves.optimalMinSets, equals(4.0));
+      expect(defaultCalves.plannedZone, equals(VolumeZone.building));
+
+      final dialedDownVol = engine.computeFractionalWeeklyVolume(
+        activeRoutine: calfRoutine,
+        sessions: const [],
+        catalog: ExerciseCatalog.builtInExercises,
+        subgroupBiases: const {'calves': 0.50, 'sideDelts': 1.50},
+        now: now,
+      );
+      final loweredCalves = dialedDownVol
+          .firstWhere((m) => m.muscle == MuscleGroup.legs)
+          .subgroups
+          .firstWhere((s) => s.subgroup == MuscleSubgroup.calves);
+      expect(loweredCalves.optimalMinSets, equals(2.0));
+      expect(loweredCalves.plannedZone, equals(VolumeZone.optimal));
+
+      final gaps = engine.detectSubgroupGaps(
+        activeRoutine: calfRoutine,
+        muscleVolumes: dialedDownVol,
+        catalog: ExerciseCatalog.builtInExercises,
+        subgroupBiases: const {'calves': 0.50, 'sideDelts': 1.50},
+        maxSuggestions: 3,
+      );
+      expect(gaps.any((g) => g.subgroup == MuscleSubgroup.calves), isFalse);
+      expect(gaps.first.subgroup, equals(MuscleSubgroup.sideDelts));
+
+      // 3. Persistence across reload + audited/revertible update_subgroup_bias
+      final storage = InMemoryStorage();
+      final store1 = GymStore(storage: storage, seedInitialData: false);
+      await store1.init(now: now);
+
+      // Invalid subgroup or out-of-range bias rejected fail-fast
+      final badKey = await store1.agentController.executeCommand(
+        'update_subgroup_bias',
+        {'biases': {'notARealSubgroup': 1.2}},
+      );
+      expect(badKey.ok, isFalse);
+      final badRange = await store1.agentController.executeCommand(
+        'update_subgroup_bias',
+        {'biases': {'sideDelts': 2.5}},
+      );
+      expect(badRange.ok, isFalse);
+
+      // Valid update_subgroup_bias succeeds, persists, and appears in get_science_insights
+      final okRes = await store1.agentController.executeCommand(
+        'update_subgroup_bias',
+        {'biases': {'sideDelts': 1.35, 'frontDelts': 0.65}},
+      );
+      expect(okRes.ok, isTrue);
+      expect(okRes.auditId, isNotNull);
+      expect(store1.subgroupBiases['sideDelts'], equals(1.35));
+
+      final insightsRes = await store1.agentController.executeCommand(
+        'get_science_insights',
+        const {},
+      );
+      expect(insightsRes.ok, isTrue);
+      expect(
+        (insightsRes.data?['subgroupBiases'] as Map?)?['sideDelts'],
+        equals(1.35),
+      );
+      expect(insightsRes.data?['subgroupSuggestions'], isA<List<dynamic>>());
+
+      // Reload from persisted storage -> biases preserved
+      final store2 = GymStore(storage: storage, seedInitialData: false);
+      await store2.init(now: now);
+      expect(store2.subgroupBiases['sideDelts'], equals(1.35));
+      expect(store2.subgroupBiases['frontDelts'], equals(0.65));
+
+      // 1-tap revert restores empty biases cleanly
+      final revRes = await store2.agentController.executeCommand(
+        'revert_audit_entry',
+        {'auditId': okRes.auditId!},
+      );
+      expect(revRes.ok, isTrue);
+      expect(store2.subgroupBiases, isEmpty);
+    });
+
+    test(
+        'regression: AgentPasteProtocol batch approve/revert restores subgroupBiases, RPG 0.05 detents & round-trip conserve exact pool + NaN safe, de-prioritized 2-set accessory suppresses gaps, and cardio step-0 leaks zero Squat pre-fatigue',
+        () async {
+      // 1. RPG 10x 0.05 detents on Legs (5 siblings) & Shoulders (3 siblings) + round-trip + NaN
+      var legsMap = <String, double>{};
+      for (var step = 1; step <= 10; step++) {
+        legsMap = HypertrophyScienceEngine.rebalanceSubgroupBiases(
+          currentBiases: legsMap,
+          changedSubgroup: MuscleSubgroup.quads,
+          newValue: 1.0 + step * 0.05,
+        );
+        final pool = MuscleSubgroup.forParent(MuscleGroup.legs)
+            .fold<double>(0.0, (s, sg) => s + (legsMap[sg.name] ?? 1.0));
+        expect(pool, closeTo(5.00, 0.0001));
+      }
+      for (var step = 9; step >= 0; step--) {
+        legsMap = HypertrophyScienceEngine.rebalanceSubgroupBiases(
+          currentBiases: legsMap,
+          changedSubgroup: MuscleSubgroup.quads,
+          newValue: 1.0 + step * 0.05,
+        );
+        final pool = MuscleSubgroup.forParent(MuscleGroup.legs)
+            .fold<double>(0.0, (s, sg) => s + (legsMap[sg.name] ?? 1.0));
+        expect(pool, closeTo(5.00, 0.0001));
+      }
+
+      var shMap = <String, double>{};
+      for (var step = 1; step <= 10; step++) {
+        shMap = HypertrophyScienceEngine.rebalanceSubgroupBiases(
+          currentBiases: shMap,
+          changedSubgroup: MuscleSubgroup.sideDelts,
+          newValue: 1.0 + step * 0.05,
+        );
+      }
+      for (var step = 9; step >= 0; step--) {
+        shMap = HypertrophyScienceEngine.rebalanceSubgroupBiases(
+          currentBiases: shMap,
+          changedSubgroup: MuscleSubgroup.sideDelts,
+          newValue: 1.0 + step * 0.05,
+        );
+      }
+      final shPool = MuscleSubgroup.forParent(MuscleGroup.shoulders)
+          .fold<double>(0.0, (s, sg) => s + (shMap[sg.name] ?? 1.0));
+      expect(shPool, closeTo(3.00, 0.0001));
+
+      // NaN / Infinity must never throw
+      expect(
+        () => HypertrophyScienceEngine.rebalanceSubgroupBiases(
+          currentBiases: shMap,
+          changedSubgroup: MuscleSubgroup.sideDelts,
+          newValue: double.nan,
+        ),
+        returnsNormally,
+      );
+
+      // 2. De-prioritized 2-set accessory (spinalErectors at 0.50x with 1.0 fractional set from 2 sets RDL) suppresses gap nag
+      final rdlRoutine = Routine(
+        id: 'r_erector',
+        name: 'RDL Only',
+        description: '2 sets RDL = 1.0 spinalErectors',
+        environment: RoutineEnvironment.gym,
+        createdAt: now,
+        days: const [
+          TrainingDayTemplate(
+            id: 'd1',
+            name: 'Day 1',
+            focus: 'Legs',
+            exercises: [
+              TrainingDayExercise(
+                exerciseId: 'ex_romanian_deadlift',
+                targetSets: 2,
+                targetReps: 8,
+              ),
+            ],
+          ),
+        ],
+      );
+      const erectorBiases = {'spinalErectors': 0.50};
+      final erectorVol = engine.computeFractionalWeeklyVolume(
+        activeRoutine: rdlRoutine,
+        sessions: const [],
+        catalog: ExerciseCatalog.builtInExercises,
+        subgroupBiases: erectorBiases,
+        now: now,
+      );
+      final erectorGaps = engine.detectSubgroupGaps(
+        activeRoutine: rdlRoutine,
+        muscleVolumes: erectorVol,
+        catalog: ExerciseCatalog.builtInExercises,
+        subgroupBiases: erectorBiases,
+        maxSuggestions: 19,
+      );
+      expect(
+        erectorGaps.any((g) => g.subgroup == MuscleSubgroup.spinalErectors),
+        isFalse,
+      );
+
+      // 3. AgentPasteProtocol -> approve_proposal -> revert_audit_entry restores subgroupBiases
+      final store = GymStore(storage: InMemoryStorage(), seedInitialData: false);
+      await store.init(now: now);
+      await store.setSubgroupBiases({'upperChest': 1.20, 'midLowerChest': 0.80});
+
+      final pasteRes = await AgentPasteProtocol.executePastedInput(
+        store.agentController,
+        '{"command":"update_subgroup_bias","args":{"biases":{"sideDelts":1.40,"frontDelts":0.60}}}',
+      );
+      expect(pasteRes.ok, isTrue);
+      expect(pasteRes.hasQueuedMutations, isTrue);
+      // Not applied yet before approval
+      expect(store.subgroupBiases['sideDelts'], isNull);
+
+      final batchAuditId = store.agentAuditLog
+          .firstWhere((e) => e.status == AgentAuditStatus.proposed)
+          .id;
+      final approveRes = await store.agentController.executeCommand(
+        'approve_proposal',
+        {'auditId': batchAuditId},
+      );
+      expect(approveRes.ok, isTrue);
+      expect(store.subgroupBiases['sideDelts'], equals(1.40));
+      expect(store.subgroupBiases['upperChest'], equals(1.20));
+
+      // get_state & get_full_snapshot expose subgroupBiases
+      final stateRes =
+          await store.agentController.executeCommand('get_state', const {});
+      expect((stateRes.data?['subgroupBiases'] as Map?)?['sideDelts'], equals(1.40));
+      final snapRes = await store.agentController
+          .executeCommand('get_full_snapshot', const {});
+      expect(
+        ((snapRes.data?['settings'] as Map?)?['subgroupBiases'] as Map?)?['sideDelts'],
+        equals(1.40),
+      );
+
+      // 1-tap batch revert restores exact pre-batch subgroupBiases
+      final revertRes = await store.agentController.executeCommand(
+        'revert_audit_entry',
+        {'auditId': batchAuditId},
+      );
+      expect(revertRes.ok, isTrue);
+      expect(store.subgroupBiases['sideDelts'], isNull);
+      expect(store.subgroupBiases['upperChest'], equals(1.20));
+      expect(store.subgroupBiases['midLowerChest'], equals(0.80));
+
+      // 4. Cardio step-0 before Squat step-1 leaks zero hypertrophy pre-fatigue
+      const cardioPlusSquat = TrainingDayTemplate(
+        id: 'd_cardio_sq',
+        name: 'Cardio + Squat',
+        focus: 'Legs',
+        exercises: [
+          TrainingDayExercise(
+            exerciseId: 'ex_incline_treadmill_walk',
+            targetSets: 1,
+            targetReps: 15,
+          ),
+          TrainingDayExercise(
+            exerciseId: 'ex_barbell_back_squat',
+            targetSets: 3,
+            targetReps: 6,
+            restSeconds: 180,
+          ),
+        ],
+      );
+      const benchPlusSquat = TrainingDayTemplate(
+        id: 'd_bench_sq',
+        name: 'Bench + Squat',
+        focus: 'Full Body',
+        exercises: [
+          TrainingDayExercise(
+            exerciseId: 'ex_barbell_bench_press',
+            targetSets: 3,
+            targetReps: 8,
+            restSeconds: 120,
+          ),
+          TrainingDayExercise(
+            exerciseId: 'ex_barbell_back_squat',
+            targetSets: 3,
+            targetReps: 6,
+            restSeconds: 180,
+          ),
+        ],
+      );
+      await store.startWorkout(cardioPlusSquat, now: now);
+      final squatAfterCardio =
+          store.activeSessionSetTargets['ex_barbell_back_squat']!.last.predictedFatigueDropPct;
+      await store.cancelActiveWorkout();
+
+      await store.startWorkout(benchPlusSquat, now: now);
+      final squatAfterBench =
+          store.activeSessionSetTargets['ex_barbell_back_squat']!.last.predictedFatigueDropPct;
+      await store.cancelActiveWorkout();
+
+      // Both are at step index 1 with zero leg subgroup overlap -> identical fatigue drop!
+      expect(squatAfterCardio, equals(squatAfterBench));
     });
   });
 }

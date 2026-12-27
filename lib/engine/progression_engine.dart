@@ -1303,6 +1303,7 @@ class ProgressionEngine {
   }
 
   bool _isIsolationExercise(Exercise exercise) {
+    if (kMultiJointLowerBodyCompoundIds.contains(exercise.id)) return false;
     if (exercise.secondaryMuscles.isEmpty) return true;
     // Multi-muscle barbell presses/pulls (e.g. Close-Grip Barbell Bench Press)
     // are heavy compounds and should use 1–2 RIR rather than 0–1 RIR failure.
@@ -1785,6 +1786,8 @@ class ProgressionEngine {
     int exerciseOrderIndex = 0,
     Set<MuscleGroup> priorPrimaryMuscles = const {},
     Set<MuscleGroup> priorSynergistMuscles = const {},
+    Set<MuscleSubgroup> priorDirectSubgroups = const {},
+    Set<MuscleSubgroup> priorSynergistSubgroups = const {},
     double? estimated1RmKg,
     double? personalizedSlope,
     double fatigueScore = 0.0,
@@ -1814,13 +1817,28 @@ class ProgressionEngine {
 
     final orderFactor = math.min(0.20, safeOrder * 0.025);
     var overlapFactor = 0.0;
-    if (priorPrimaryMuscles.contains(exercise.primaryMuscle)) {
-      overlapFactor += 0.18;
-    } else if (priorSynergistMuscles.contains(exercise.primaryMuscle)) {
-      overlapFactor += 0.10;
-    }
-    if (exercise.secondaryMuscles.any(priorPrimaryMuscles.contains)) {
-      overlapFactor += 0.06;
+    final hasSubgroupContext =
+        priorDirectSubgroups.isNotEmpty || priorSynergistSubgroups.isNotEmpty;
+    if (hasSubgroupContext) {
+      final profile = subgroupsForExercise(exercise);
+      if (profile.directSubgroups.any(priorDirectSubgroups.contains)) {
+        overlapFactor += 0.18;
+      } else if (profile.directSubgroups
+          .any(priorSynergistSubgroups.contains)) {
+        overlapFactor += 0.10;
+      }
+      if (profile.synergistSubgroups.any(priorDirectSubgroups.contains)) {
+        overlapFactor += 0.06;
+      }
+    } else {
+      if (priorPrimaryMuscles.contains(exercise.primaryMuscle)) {
+        overlapFactor += 0.18;
+      } else if (priorSynergistMuscles.contains(exercise.primaryMuscle)) {
+        overlapFactor += 0.10;
+      }
+      if (exercise.secondaryMuscles.any(priorPrimaryMuscles.contains)) {
+        overlapFactor += 0.06;
+      }
     }
     final safeFatigue =
         fatigueScore.isFinite ? fatigueScore.clamp(0.0, 1.0) : 0.0;

@@ -1014,7 +1014,8 @@ void main() {
           .map((t) => t.name)
           .toSet();
       expect(schemaNames, equals(store.agentController.allowedCommands));
-      expect(schemaNames.length, equals(43));
+      expect(schemaNames.length, equals(44));
+      expect(schemaNames, contains('update_subgroup_bias'));
       for (final cmd in schemaNames) {
         final res = await store.agentController.executeCommand(cmd, const {});
         expect(

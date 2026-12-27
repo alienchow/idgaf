@@ -88,6 +88,7 @@ class GymStore extends ChangeNotifier {
   AppThemeMode _themeMode = AppThemeMode.light;
   String _trainingPhase = 'Cut Phase';
   UserProfile _userProfile = const UserProfile();
+  Map<String, double> _subgroupBiases = {};
 
   bool get isInitialized => _initialized;
   ProgressionEngine get engine => _engine;
@@ -97,6 +98,8 @@ class GymStore extends ChangeNotifier {
   AppThemeMode get themeMode => _themeMode;
   String get trainingPhase => _trainingPhase;
   UserProfile get userProfile => _userProfile;
+  Map<String, double> get subgroupBiases => Map.unmodifiable(_subgroupBiases);
+  int get activeSubgroupBiasCount => _subgroupBiases.length;
   PhysiqueTargets get physiqueTargets => _goalCalculator.calculate(_userProfile);
   ProgressionAggressiveness get aggressiveness => _aggressiveness;
   WorkoutSession? get activeSession => _activeSession;
@@ -190,6 +193,7 @@ class GymStore extends ChangeNotifier {
     _themeMode = snapshot.themeMode;
     _trainingPhase = snapshot.trainingPhase;
     _userProfile = snapshot.userProfile;
+    _subgroupBiases = Map<String, double>.of(snapshot.subgroupBiases);
   }
 
   AppStateSnapshot createSnapshot() => AppStateSnapshot(
@@ -207,6 +211,7 @@ class GymStore extends ChangeNotifier {
         trainingPhase: _trainingPhase,
         userProfile: _userProfile,
         aiRecommendationsEnabled: _aiRecommendationsEnabled,
+        subgroupBiases: _subgroupBiases,
       );
 
   Future<void> _persist() async {
@@ -238,6 +243,7 @@ class GymStore extends ChangeNotifier {
         'userProfile': _userProfile.toJson(),
         'agentOverrides':
             _agentOverrides.map((k, v) => MapEntry(k, v.toJson())),
+        'subgroupBiases': Map<String, double>.of(_subgroupBiases),
       };
 
   /// Restores batch-mutable domain state while preserving unrelated `_sessions`,
@@ -256,6 +262,7 @@ class GymStore extends ChangeNotifier {
     required bool aiRecommendationsEnabled,
     required UserProfile userProfile,
     required Map<String, AgentRecommendationOverride> validatedOverrides,
+    Map<String, double> subgroupBiases = const {},
     List<String> addedBodyMetricIds = const [],
     List<BodyMetricEntry> deletedBodyMetrics = const [],
     List<String> addedCustomExerciseIds = const [],
@@ -280,6 +287,19 @@ class GymStore extends ChangeNotifier {
     _aiRecommendationsEnabled = aiRecommendationsEnabled;
     _userProfile = userProfile;
     _agentOverrides = Map.of(validatedOverrides);
+    final validSubgroupNames = MuscleSubgroup.values.map((s) => s.name).toSet();
+    final sanitizedBiases = <String, double>{};
+    for (final entry in subgroupBiases.entries) {
+      if (!validSubgroupNames.contains(entry.key) || !entry.value.isFinite) {
+        continue;
+      }
+      final clamped =
+          double.parse(entry.value.clamp(0.50, 1.50).toStringAsFixed(2));
+      if ((clamped - 1.0).abs() >= 0.005) {
+        sanitizedBiases[entry.key] = clamped;
+      }
+    }
+    _subgroupBiases = sanitizedBiases;
 
     if (addedBodyMetricIds.isNotEmpty) {
       final toRemove = addedBodyMetricIds.toSet();
@@ -448,6 +468,33 @@ class GymStore extends ChangeNotifier {
     notifyListeners();
     await _persist();
     return physiqueTargets;
+  }
+
+  /// Replaces the persisted anatomical subgroup priority biases (`0.50..1.50`),
+  /// stripping neutral `1.00` entries and invalid subgroup keys.
+  Future<void> setSubgroupBiases(Map<String, double> biases) async {
+    final validNames = MuscleSubgroup.values.map((s) => s.name).toSet();
+    final sanitized = <String, double>{};
+    for (final entry in biases.entries) {
+      if (!validNames.contains(entry.key)) continue;
+      final v = entry.value;
+      if (!v.isFinite) continue;
+      final clamped = double.parse(v.clamp(0.50, 1.50).toStringAsFixed(2));
+      if ((clamped - 1.0).abs() >= 0.005) {
+        sanitized[entry.key] = clamped;
+      }
+    }
+    _subgroupBiases = sanitized;
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Resets all anatomical subgroup priority biases back to `1.00×`.
+  Future<void> resetSubgroupBiases() async {
+    if (_subgroupBiases.isEmpty) return;
+    _subgroupBiases = {};
+    notifyListeners();
+    await _persist();
   }
 
   // ==================== EXERCISES ====================
@@ -1123,6 +1170,7 @@ class GymStore extends ChangeNotifier {
       userProfile: _userProfile,
       rawTrainingPhase: _trainingPhase,
       latestBodyMetric: latestMetric,
+      subgroupBiases: _subgroupBiases,
       now: now,
     );
   }
@@ -1250,6 +1298,7 @@ class GymStore extends ChangeNotifier {
       routine: routine,
       sessions: _sessions,
       catalog: allExercises,
+      subgroupBiases: _subgroupBiases,
       minTenureDays: minTenureDays,
       now: now,
     );
@@ -1474,6 +1523,8 @@ class GymStore extends ChangeNotifier {
               exerciseOrderIndex: idx,
               priorPrimaryMuscles: prior.primary,
               priorSynergistMuscles: prior.synergist,
+              priorDirectSubgroups: prior.directSubgroups,
+              priorSynergistSubgroups: prior.synergistSubgroups,
               aiPrediction: aiPred,
               dayAdjustment: adj,
               now: session.startedAt,
@@ -1508,20 +1559,34 @@ class GymStore extends ChangeNotifier {
     await _persist();
   }
 
-  ({Set<MuscleGroup> primary, Set<MuscleGroup> synergist})
-      _priorMusclesBeforeIndex(
+  ({
+    Set<MuscleGroup> primary,
+    Set<MuscleGroup> synergist,
+    Set<MuscleSubgroup> directSubgroups,
+    Set<MuscleSubgroup> synergistSubgroups,
+  }) _priorMusclesBeforeIndex(
     List<WorkoutExerciseLog> exercises,
     int index,
   ) {
     final primary = <MuscleGroup>{};
     final synergist = <MuscleGroup>{};
+    final directSub = <MuscleSubgroup>{};
+    final synSub = <MuscleSubgroup>{};
     for (var i = 0; i < index && i < exercises.length; i++) {
       final ex = exerciseById(exercises[i].exerciseId);
-      if (ex == null) continue;
+      if (ex == null || ex.primaryMuscle == MuscleGroup.cardio) continue;
       primary.add(ex.primaryMuscle);
       synergist.addAll(ex.secondaryMuscles);
+      final prof = subgroupsForExercise(ex);
+      directSub.addAll(prof.directSubgroups);
+      synSub.addAll(prof.synergistSubgroups);
     }
-    return (primary: primary, synergist: synergist);
+    return (
+      primary: primary,
+      synergist: synergist,
+      directSubgroups: directSub,
+      synergistSubgroups: synSub,
+    );
   }
 
   List<SequentialSetTarget> _buildSequentialTargetsForExercise({
@@ -1533,6 +1598,8 @@ class GymStore extends ChangeNotifier {
     required int exerciseOrderIndex,
     required Set<MuscleGroup> priorPrimaryMuscles,
     required Set<MuscleGroup> priorSynergistMuscles,
+    required Set<MuscleSubgroup> priorDirectSubgroups,
+    required Set<MuscleSubgroup> priorSynergistSubgroups,
     SetPrediction? aiPrediction,
     ExerciseDayAdjustment? dayAdjustment,
     required DateTime now,
@@ -1555,6 +1622,8 @@ class GymStore extends ChangeNotifier {
       exerciseOrderIndex: exerciseOrderIndex,
       priorPrimaryMuscles: priorPrimaryMuscles,
       priorSynergistMuscles: priorSynergistMuscles,
+      priorDirectSubgroups: priorDirectSubgroups,
+      priorSynergistSubgroups: priorSynergistSubgroups,
       estimated1RmKg: pred.estimated1RmKg > 0 ? pred.estimated1RmKg : null,
       personalizedSlope: pred.personalizedSlope,
       fatigueScore: pred.fatigueScore,
@@ -1668,6 +1737,8 @@ class GymStore extends ChangeNotifier {
           exerciseOrderIndex: idx,
           priorPrimaryMuscles: prior.primary,
           priorSynergistMuscles: prior.synergist,
+          priorDirectSubgroups: prior.directSubgroups,
+          priorSynergistSubgroups: prior.synergistSubgroups,
           aiPrediction: aiPred,
           dayAdjustment: adj,
           now: session.startedAt,
@@ -1801,6 +1872,8 @@ class GymStore extends ChangeNotifier {
     final setTargetsByExercise = <String, List<SequentialSetTarget>>{};
     final warmedPrimaryMuscles = <MuscleGroup>{};
     final warmedSynergistMuscles = <MuscleGroup>{};
+    final warmedDirectSubgroups = <MuscleSubgroup>{};
+    final warmedSynergistSubgroups = <MuscleSubgroup>{};
     final logs = <WorkoutExerciseLog>[];
 
     for (var stepIndex = 0; stepIndex < dayTemplate.exercises.length; stepIndex++) {
@@ -1844,6 +1917,10 @@ class GymStore extends ChangeNotifier {
       final priorPrimarySnapshot = Set<MuscleGroup>.of(warmedPrimaryMuscles);
       final priorSynergistSnapshot =
           Set<MuscleGroup>.of(warmedSynergistMuscles);
+      final priorDirectSubSnapshot =
+          Set<MuscleSubgroup>.of(warmedDirectSubgroups);
+      final priorSynSubSnapshot =
+          Set<MuscleSubgroup>.of(warmedSynergistSubgroups);
       List<SequentialSetTarget>? sequence;
 
       if (exercise != null) {
@@ -1894,6 +1971,8 @@ class GymStore extends ChangeNotifier {
             exerciseOrderIndex: stepIndex,
             priorPrimaryMuscles: priorPrimarySnapshot,
             priorSynergistMuscles: priorSynergistSnapshot,
+            priorDirectSubgroups: priorDirectSubSnapshot,
+            priorSynergistSubgroups: priorSynSubSnapshot,
             aiPrediction: aiPred,
             dayAdjustment: adj,
             now: clock,
@@ -1901,8 +1980,13 @@ class GymStore extends ChangeNotifier {
           setTargetsByExercise[item.exerciseId] = sequence;
         }
 
-        warmedPrimaryMuscles.add(exercise.primaryMuscle);
-        warmedSynergistMuscles.addAll(exercise.secondaryMuscles);
+        if (exercise.primaryMuscle != MuscleGroup.cardio) {
+          warmedPrimaryMuscles.add(exercise.primaryMuscle);
+          warmedSynergistMuscles.addAll(exercise.secondaryMuscles);
+          final prof = subgroupsForExercise(exercise);
+          warmedDirectSubgroups.addAll(prof.directSubgroups);
+          warmedSynergistSubgroups.addAll(prof.synergistSubgroups);
+        }
       }
 
       for (var index = 0; index < seedSets; index++) {
@@ -2026,6 +2110,8 @@ class GymStore extends ChangeNotifier {
           exerciseOrderIndex: exIdx,
           priorPrimaryMuscles: prior.primary,
           priorSynergistMuscles: prior.synergist,
+          priorDirectSubgroups: prior.directSubgroups,
+          priorSynergistSubgroups: prior.synergistSubgroups,
           dayAdjustment: adj,
           now: session.startedAt,
         );
@@ -2271,6 +2357,8 @@ class GymStore extends ChangeNotifier {
         exerciseOrderIndex: idx,
         priorPrimaryMuscles: prior.primary,
         priorSynergistMuscles: prior.synergist,
+        priorDirectSubgroups: prior.directSubgroups,
+        priorSynergistSubgroups: prior.synergistSubgroups,
         dayAdjustment: adj,
         now: now ?? session.startedAt,
       );
@@ -2433,6 +2521,8 @@ class GymStore extends ChangeNotifier {
         exerciseOrderIndex: exIdx,
         priorPrimaryMuscles: prior.primary,
         priorSynergistMuscles: prior.synergist,
+        priorDirectSubgroups: prior.directSubgroups,
+        priorSynergistSubgroups: prior.synergistSubgroups,
         aiPrediction: prediction,
         now: session.startedAt,
       );
@@ -2506,6 +2596,8 @@ class GymStore extends ChangeNotifier {
         exerciseOrderIndex: exIdx,
         priorPrimaryMuscles: prior.primary,
         priorSynergistMuscles: prior.synergist,
+        priorDirectSubgroups: prior.directSubgroups,
+        priorSynergistSubgroups: prior.synergistSubgroups,
         now: session.startedAt,
       );
       _activeSessionSetTargets = {
@@ -2568,6 +2660,8 @@ class GymStore extends ChangeNotifier {
         exerciseOrderIndex: exIdx,
         priorPrimaryMuscles: prior.primary,
         priorSynergistMuscles: prior.synergist,
+        priorDirectSubgroups: prior.directSubgroups,
+        priorSynergistSubgroups: prior.synergistSubgroups,
         aiPrediction: prediction,
         now: session.startedAt,
       );
@@ -2654,6 +2748,7 @@ class GymStore extends ChangeNotifier {
       };
       final overlapCount = sourceMuscles.intersection(candidateMuscles).length;
       final isCompound = candidate.secondaryMuscles.isNotEmpty ||
+          kMultiJointLowerBodyCompoundIds.contains(candidate.id) ||
           candidate.primaryMuscle == MuscleGroup.fullBody;
       final differentEquipment = candidate.equipment != source.equipment;
 
@@ -2778,6 +2873,8 @@ class GymStore extends ChangeNotifier {
         exerciseOrderIndex: idx,
         priorPrimaryMuscles: prior.primary,
         priorSynergistMuscles: prior.synergist,
+        priorDirectSubgroups: prior.directSubgroups,
+        priorSynergistSubgroups: prior.synergistSubgroups,
         aiPrediction: prediction,
         now: now ?? session.startedAt,
       );

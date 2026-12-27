@@ -23,6 +23,592 @@ enum MuscleGroup {
   }
 }
 
+/// Anatomical muscle subgroup nested under a parent [MuscleGroup] for
+/// high-precision Pelland et al. (2026) / Rosa et al. (2023) / Brandão et al.
+/// fractional volume accounting, subgroup gap optimization, and intra-session
+/// fatigue overlap.
+enum MuscleSubgroup {
+  // Chest
+  upperChest('Upper Chest', MuscleGroup.chest, 4, 8),
+  midLowerChest('Mid / Lower Chest', MuscleGroup.chest, 6, 12),
+
+  // Back
+  lats('Lats', MuscleGroup.back, 6, 12),
+  upperBack('Upper Back / Traps', MuscleGroup.back, 6, 12),
+  spinalErectors('Spinal Erectors', MuscleGroup.back, 2, 6),
+
+  // Legs
+  quads('Quads', MuscleGroup.legs, 6, 12),
+  hamstrings('Hamstrings', MuscleGroup.legs, 4, 10),
+  glutes('Glutes', MuscleGroup.legs, 4, 10),
+  calves('Calves', MuscleGroup.legs, 4, 10),
+  adductorsAbductors('Adductors / Abductors', MuscleGroup.legs, 2, 6),
+
+  // Shoulders
+  frontDelts('Front Delts', MuscleGroup.shoulders, 4, 8),
+  sideDelts('Side Delts', MuscleGroup.shoulders, 6, 12),
+  rearDelts('Rear Delts', MuscleGroup.shoulders, 4, 10),
+
+  // Biceps
+  bicepsBrachii('Biceps Brachii', MuscleGroup.biceps, 6, 12),
+  brachialisForearms('Brachialis / Forearms', MuscleGroup.biceps, 2, 8),
+
+  // Triceps
+  tricepsLongHead('Long Head (Overhead)', MuscleGroup.triceps, 4, 8),
+  tricepsLateralMedial('Lateral / Medial Heads', MuscleGroup.triceps, 6, 10),
+
+  // Core
+  rectusAbdominis('Rectus Abdominis', MuscleGroup.core, 4, 10),
+  obliquesDeepCore('Obliques / Deep Core', MuscleGroup.core, 2, 6);
+
+  const MuscleSubgroup(
+    this.label,
+    this.parent,
+    this.optimalMinSets,
+    this.optimalMaxSets,
+  );
+
+  final String label;
+  final MuscleGroup parent;
+  final int optimalMinSets;
+  final int optimalMaxSets;
+
+  static List<MuscleSubgroup> forParent(MuscleGroup parent) =>
+      MuscleSubgroup.values
+          .where((s) => s.parent == parent)
+          .toList(growable: false);
+}
+
+/// Direct (`1.0×`) and synergist (`0.5×`) anatomical subgroup profile for an
+/// [Exercise].
+@immutable
+class ExerciseSubgroupProfile {
+  const ExerciseSubgroupProfile({
+    this.directSubgroups = const [],
+    this.synergistSubgroups = const [],
+  });
+
+  final List<MuscleSubgroup> directSubgroups;
+  final List<MuscleSubgroup> synergistSubgroups;
+}
+
+/// Explicit biomechanically verified anatomical subgroup mappings for all 77
+/// built-in catalog exercises (Pelland 2026; Rosa 2023; Brandão 2020; Maeo 2021).
+const Map<String, ExerciseSubgroupProfile> kBuiltInExerciseSubgroups = {
+  // Chest (10)
+  'ex_barbell_bench_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.midLowerChest],
+    synergistSubgroups: [
+      MuscleSubgroup.upperChest,
+      MuscleSubgroup.frontDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_incline_db_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.upperChest],
+    synergistSubgroups: [
+      MuscleSubgroup.midLowerChest,
+      MuscleSubgroup.frontDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_flat_db_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.midLowerChest],
+    synergistSubgroups: [
+      MuscleSubgroup.upperChest,
+      MuscleSubgroup.frontDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_cable_chest_fly': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.midLowerChest],
+    synergistSubgroups: [MuscleSubgroup.upperChest, MuscleSubgroup.frontDelts],
+  ),
+  'ex_machine_chest_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.midLowerChest],
+    synergistSubgroups: [
+      MuscleSubgroup.upperChest,
+      MuscleSubgroup.frontDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_pec_deck_fly': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.midLowerChest],
+    synergistSubgroups: [MuscleSubgroup.upperChest, MuscleSubgroup.frontDelts],
+  ),
+  'ex_weighted_dip': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.midLowerChest],
+    synergistSubgroups: [
+      MuscleSubgroup.frontDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_push_up': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.midLowerChest],
+    synergistSubgroups: [
+      MuscleSubgroup.upperChest,
+      MuscleSubgroup.frontDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_incline_machine_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.upperChest],
+    synergistSubgroups: [
+      MuscleSubgroup.midLowerChest,
+      MuscleSubgroup.frontDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_incline_barbell_bench': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.upperChest],
+    synergistSubgroups: [
+      MuscleSubgroup.midLowerChest,
+      MuscleSubgroup.frontDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+
+  // Back (10)
+  'ex_barbell_deadlift': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.spinalErectors, MuscleSubgroup.upperBack],
+    synergistSubgroups: [
+      MuscleSubgroup.hamstrings,
+      MuscleSubgroup.glutes,
+      MuscleSubgroup.lats,
+    ],
+  ),
+  'ex_barbell_row': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.upperBack, MuscleSubgroup.lats],
+    synergistSubgroups: [
+      MuscleSubgroup.rearDelts,
+      MuscleSubgroup.bicepsBrachii,
+      MuscleSubgroup.brachialisForearms,
+    ],
+  ),
+  'ex_pull_up': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.lats],
+    synergistSubgroups: [
+      MuscleSubgroup.upperBack,
+      MuscleSubgroup.bicepsBrachii,
+      MuscleSubgroup.brachialisForearms,
+    ],
+  ),
+  'ex_lat_pulldown': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.lats],
+    synergistSubgroups: [
+      MuscleSubgroup.upperBack,
+      MuscleSubgroup.bicepsBrachii,
+      MuscleSubgroup.brachialisForearms,
+    ],
+  ),
+  'ex_seated_cable_row': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.upperBack, MuscleSubgroup.lats],
+    synergistSubgroups: [
+      MuscleSubgroup.rearDelts,
+      MuscleSubgroup.bicepsBrachii,
+      MuscleSubgroup.brachialisForearms,
+    ],
+  ),
+  'ex_single_arm_db_row': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.lats],
+    synergistSubgroups: [
+      MuscleSubgroup.upperBack,
+      MuscleSubgroup.rearDelts,
+      MuscleSubgroup.bicepsBrachii,
+      MuscleSubgroup.brachialisForearms,
+    ],
+  ),
+  'ex_chest_supported_row': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.upperBack, MuscleSubgroup.lats],
+    synergistSubgroups: [
+      MuscleSubgroup.rearDelts,
+      MuscleSubgroup.bicepsBrachii,
+      MuscleSubgroup.brachialisForearms,
+    ],
+  ),
+  'ex_band_pull_apart': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.upperBack],
+    synergistSubgroups: [MuscleSubgroup.rearDelts],
+  ),
+  'ex_t_bar_row': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.upperBack, MuscleSubgroup.lats],
+    synergistSubgroups: [
+      MuscleSubgroup.rearDelts,
+      MuscleSubgroup.bicepsBrachii,
+      MuscleSubgroup.brachialisForearms,
+    ],
+  ),
+  'ex_iso_lateral_back_row': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.upperBack, MuscleSubgroup.lats],
+    synergistSubgroups: [
+      MuscleSubgroup.rearDelts,
+      MuscleSubgroup.bicepsBrachii,
+      MuscleSubgroup.brachialisForearms,
+    ],
+  ),
+
+  // Legs (21)
+  'ex_barbell_back_squat': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.quads],
+    synergistSubgroups: [MuscleSubgroup.glutes],
+  ),
+  'ex_romanian_deadlift': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.hamstrings, MuscleSubgroup.glutes],
+    synergistSubgroups: [MuscleSubgroup.spinalErectors],
+  ),
+  'ex_leg_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.quads],
+    synergistSubgroups: [MuscleSubgroup.glutes],
+  ),
+  'ex_bulgarian_split_squat': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.quads],
+    synergistSubgroups: [MuscleSubgroup.glutes],
+  ),
+  'ex_goblet_squat': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.quads],
+    synergistSubgroups: [MuscleSubgroup.glutes],
+  ),
+  'ex_leg_extension': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.quads],
+  ),
+  'ex_lying_leg_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.hamstrings],
+  ),
+  'ex_standing_calf_raise': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.calves],
+  ),
+  'ex_kettlebell_swing': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.glutes, MuscleSubgroup.hamstrings],
+    synergistSubgroups: [MuscleSubgroup.spinalErectors],
+  ),
+  'ex_hack_squat': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.quads],
+    synergistSubgroups: [MuscleSubgroup.glutes],
+  ),
+  'ex_single_leg_extension': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.quads],
+  ),
+  'ex_seated_calf_raise': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.calves],
+  ),
+  'ex_calf_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.calves],
+  ),
+  'ex_back_extension': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.glutes, MuscleSubgroup.hamstrings],
+    synergistSubgroups: [MuscleSubgroup.spinalErectors],
+  ),
+  'ex_hip_abductor_machine': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.adductorsAbductors],
+  ),
+  'ex_hip_adductor_machine': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.adductorsAbductors],
+  ),
+  'ex_seated_leg_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.hamstrings],
+  ),
+  'ex_pendulum_squat': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.quads],
+    synergistSubgroups: [MuscleSubgroup.glutes],
+  ),
+  'ex_barbell_hip_thrust': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.glutes],
+    synergistSubgroups: [MuscleSubgroup.hamstrings],
+  ),
+  'ex_nordic_hamstring_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.hamstrings],
+  ),
+  'ex_copenhagen_adduction': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.adductorsAbductors],
+  ),
+
+  // Shoulders (12)
+  'ex_overhead_barbell_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.frontDelts],
+    synergistSubgroups: [
+      MuscleSubgroup.sideDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_seated_db_shoulder_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.frontDelts],
+    synergistSubgroups: [
+      MuscleSubgroup.sideDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_db_lateral_raise': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.sideDelts],
+  ),
+  'ex_cable_lateral_raise': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.sideDelts],
+  ),
+  'ex_cable_face_pull': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.rearDelts],
+    synergistSubgroups: [MuscleSubgroup.upperBack],
+  ),
+  'ex_rear_delt_fly': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.rearDelts],
+    synergistSubgroups: [MuscleSubgroup.upperBack],
+  ),
+  'ex_cable_rear_delt_fly': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.rearDelts],
+    synergistSubgroups: [MuscleSubgroup.upperBack],
+  ),
+  'ex_arnold_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.frontDelts],
+    synergistSubgroups: [
+      MuscleSubgroup.sideDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_db_shrug': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.upperBack],
+  ),
+  'ex_machine_shoulder_press': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.frontDelts],
+    synergistSubgroups: [
+      MuscleSubgroup.sideDelts,
+      MuscleSubgroup.tricepsLateralMedial,
+    ],
+  ),
+  'ex_machine_lateral_raise': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.sideDelts],
+  ),
+  'ex_reverse_pec_deck': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.rearDelts],
+    synergistSubgroups: [MuscleSubgroup.upperBack],
+  ),
+
+  // Biceps (10)
+  'ex_barbell_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.bicepsBrachii],
+    synergistSubgroups: [MuscleSubgroup.brachialisForearms],
+  ),
+  'ex_incline_db_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.bicepsBrachii],
+    synergistSubgroups: [MuscleSubgroup.brachialisForearms],
+  ),
+  'ex_hammer_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.brachialisForearms],
+    synergistSubgroups: [MuscleSubgroup.bicepsBrachii],
+  ),
+  'ex_cable_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.bicepsBrachii],
+    synergistSubgroups: [MuscleSubgroup.brachialisForearms],
+  ),
+  'ex_preacher_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.bicepsBrachii],
+    synergistSubgroups: [MuscleSubgroup.brachialisForearms],
+  ),
+  'ex_incline_hammer_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.brachialisForearms],
+    synergistSubgroups: [MuscleSubgroup.bicepsBrachii],
+  ),
+  'ex_bayesian_cable_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.bicepsBrachii],
+    synergistSubgroups: [MuscleSubgroup.brachialisForearms],
+  ),
+  'ex_ez_bar_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.bicepsBrachii],
+    synergistSubgroups: [MuscleSubgroup.brachialisForearms],
+  ),
+  'ex_wrist_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.brachialisForearms],
+  ),
+  'ex_reverse_wrist_curl': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.brachialisForearms],
+  ),
+
+  // Triceps (5)
+  'ex_cable_tricep_pushdown': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.tricepsLateralMedial],
+  ),
+  'ex_overhead_cable_extension': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.tricepsLongHead],
+    synergistSubgroups: [MuscleSubgroup.tricepsLateralMedial],
+  ),
+  'ex_skull_crusher': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.tricepsLateralMedial],
+    synergistSubgroups: [MuscleSubgroup.tricepsLongHead],
+  ),
+  'ex_close_grip_bench': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.tricepsLateralMedial],
+    synergistSubgroups: [
+      MuscleSubgroup.midLowerChest,
+      MuscleSubgroup.frontDelts,
+    ],
+  ),
+  'ex_db_overhead_tricep_ext': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.tricepsLongHead],
+    synergistSubgroups: [MuscleSubgroup.tricepsLateralMedial],
+  ),
+
+  // Core (5)
+  'ex_hanging_leg_raise': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.rectusAbdominis],
+  ),
+  'ex_cable_crunch': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.rectusAbdominis],
+  ),
+  'ex_ab_wheel_rollout': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.rectusAbdominis],
+    synergistSubgroups: [MuscleSubgroup.obliquesDeepCore, MuscleSubgroup.lats],
+  ),
+  'ex_plank': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.obliquesDeepCore],
+    synergistSubgroups: [MuscleSubgroup.rectusAbdominis],
+  ),
+  'ex_russian_twist': ExerciseSubgroupProfile(
+    directSubgroups: [MuscleSubgroup.obliquesDeepCore],
+  ),
+
+  // Cardio (4) — excluded from hypertrophy accounting
+  'ex_incline_treadmill_walk': ExerciseSubgroupProfile(),
+  'ex_rowing_ergometer': ExerciseSubgroupProfile(),
+  'ex_stationary_bike': ExerciseSubgroupProfile(),
+  'ex_jump_rope': ExerciseSubgroupProfile(),
+};
+
+/// Returns the anatomical subgroup profile for [exercise], using the verified
+/// built-in table when available and a biomechanical keyword/muscle fallback
+/// for custom user exercises.
+ExerciseSubgroupProfile subgroupsForExercise(Exercise exercise) {
+  final builtIn = kBuiltInExerciseSubgroups[exercise.id];
+  if (builtIn != null) return builtIn;
+  if (exercise.primaryMuscle == MuscleGroup.cardio) {
+    return const ExerciseSubgroupProfile();
+  }
+
+  final lower = exercise.name.toLowerCase();
+  final direct = <MuscleSubgroup>{};
+  final syn = <MuscleSubgroup>{};
+
+  switch (exercise.primaryMuscle) {
+    case MuscleGroup.chest:
+      if (lower.contains('incline')) {
+        direct.add(MuscleSubgroup.upperChest);
+        syn.add(MuscleSubgroup.midLowerChest);
+      } else {
+        direct.add(MuscleSubgroup.midLowerChest);
+        syn.add(MuscleSubgroup.upperChest);
+      }
+      break;
+    case MuscleGroup.back:
+      if (lower.contains('pulldown') || lower.contains('pull-up') || lower.contains('pull up') || lower.contains('chin')) {
+        direct.add(MuscleSubgroup.lats);
+        syn.add(MuscleSubgroup.upperBack);
+      } else if (lower.contains('deadlift') || lower.contains('erector')) {
+        direct.add(MuscleSubgroup.spinalErectors);
+        direct.add(MuscleSubgroup.upperBack);
+      } else {
+        direct.add(MuscleSubgroup.upperBack);
+        direct.add(MuscleSubgroup.lats);
+      }
+      break;
+    case MuscleGroup.legs:
+      if (lower.contains('calf')) {
+        direct.add(MuscleSubgroup.calves);
+      } else if (lower.contains('curl') || lower.contains('rdl') || lower.contains('romanian') || lower.contains('hamstring')) {
+        direct.add(MuscleSubgroup.hamstrings);
+        if (lower.contains('rdl') || lower.contains('romanian')) {
+          direct.add(MuscleSubgroup.glutes);
+        }
+      } else if (lower.contains('hip thrust') || lower.contains('glute')) {
+        direct.add(MuscleSubgroup.glutes);
+      } else if (lower.contains('adduct') || lower.contains('abduct') || lower.contains('copenhagen')) {
+        direct.add(MuscleSubgroup.adductorsAbductors);
+      } else {
+        direct.add(MuscleSubgroup.quads);
+        if (lower.contains('squat') || lower.contains('press') || lower.contains('lunge')) {
+          syn.add(MuscleSubgroup.glutes);
+        }
+      }
+      break;
+    case MuscleGroup.shoulders:
+      if (lower.contains('lateral') || lower.contains('side')) {
+        direct.add(MuscleSubgroup.sideDelts);
+      } else if (lower.contains('rear') || lower.contains('reverse') || lower.contains('face pull')) {
+        direct.add(MuscleSubgroup.rearDelts);
+      } else if (lower.contains('shrug')) {
+        direct.add(MuscleSubgroup.upperBack);
+      } else {
+        direct.add(MuscleSubgroup.frontDelts);
+        syn.add(MuscleSubgroup.sideDelts);
+      }
+      break;
+    case MuscleGroup.biceps:
+      if (lower.contains('hammer') || lower.contains('wrist') || lower.contains('forearm') || lower.contains('reverse')) {
+        direct.add(MuscleSubgroup.brachialisForearms);
+      } else {
+        direct.add(MuscleSubgroup.bicepsBrachii);
+      }
+      break;
+    case MuscleGroup.triceps:
+      if (lower.contains('overhead') || lower.contains('french')) {
+        direct.add(MuscleSubgroup.tricepsLongHead);
+        syn.add(MuscleSubgroup.tricepsLateralMedial);
+      } else {
+        direct.add(MuscleSubgroup.tricepsLateralMedial);
+      }
+      break;
+    case MuscleGroup.core:
+      if (lower.contains('twist') || lower.contains('oblique') || lower.contains('plank') || lower.contains('pallof')) {
+        direct.add(MuscleSubgroup.obliquesDeepCore);
+      } else {
+        direct.add(MuscleSubgroup.rectusAbdominis);
+      }
+      break;
+    case MuscleGroup.fullBody:
+      direct.add(MuscleSubgroup.quads);
+      syn.add(MuscleSubgroup.glutes);
+      break;
+    case MuscleGroup.cardio:
+      break;
+  }
+
+  for (final sec in exercise.secondaryMuscles) {
+    switch (sec) {
+      case MuscleGroup.chest:
+        syn.add(MuscleSubgroup.midLowerChest);
+        break;
+      case MuscleGroup.back:
+        syn.add(
+          exercise.primaryMuscle == MuscleGroup.legs
+              ? MuscleSubgroup.spinalErectors
+              : MuscleSubgroup.upperBack,
+        );
+        break;
+      case MuscleGroup.legs:
+        syn.add(MuscleSubgroup.glutes);
+        break;
+      case MuscleGroup.shoulders:
+        syn.add(
+          exercise.primaryMuscle == MuscleGroup.back
+              ? MuscleSubgroup.rearDelts
+              : MuscleSubgroup.frontDelts,
+        );
+        break;
+      case MuscleGroup.biceps:
+        syn.add(MuscleSubgroup.bicepsBrachii);
+        break;
+      case MuscleGroup.triceps:
+        syn.add(MuscleSubgroup.tricepsLateralMedial);
+        break;
+      case MuscleGroup.core:
+      case MuscleGroup.cardio:
+      case MuscleGroup.fullBody:
+        break;
+    }
+  }
+
+  syn.removeAll(direct);
+  return ExerciseSubgroupProfile(
+    directSubgroups: direct.toList(growable: false),
+    synergistSubgroups: syn.toList(growable: false),
+  );
+}
+
 /// Equipment required for an exercise, including standard plate/load increment in kg.
 enum EquipmentType {
   barbell('Barbell', 2.5),
@@ -50,8 +636,24 @@ enum EquipmentType {
 const Set<String> kHeavyPlateLoadedMachineExerciseIds = {
   'ex_leg_press',
   'ex_hack_squat',
+  'ex_pendulum_squat',
   'ex_calf_press',
   'ex_t_bar_row',
+};
+
+/// Multi-joint lower-body compounds whose primary movers (quads/glutes/adductors)
+/// all live under [MuscleGroup.legs], so their [Exercise.secondaryMuscles] is
+/// intentionally empty (no bogus isometric core/upper-back synergist credit)
+/// while still being classified as multi-joint compounds for 1–2 RIR, fatigue
+/// decay, and warm-up planning.
+const Set<String> kMultiJointLowerBodyCompoundIds = {
+  'ex_barbell_back_squat',
+  'ex_leg_press',
+  'ex_hack_squat',
+  'ex_pendulum_squat',
+  'ex_bulgarian_split_squat',
+  'ex_goblet_squat',
+  'ex_barbell_hip_thrust',
 };
 
 /// Heavy compound cable stations that load in 2.5 kg steps (vs 1.25 kg

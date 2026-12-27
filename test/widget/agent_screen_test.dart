@@ -1427,5 +1427,167 @@ Here is your state check and updated body weight log:
     expect(volumeCard, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'Coach AI Weekly Fractional Volume expands anatomical subgroups, queues subgroup optimization to Inbox, and runs RPG Subgroup Bias sheet in Light & Dark at 360x800',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = await createSeededStore();
+    await store.setThemeMode(AppThemeMode.light);
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Coach AI'));
+    await tester.pumpAndSettle();
+
+    final volumeCard = find.byKey(const Key('coach-fractional-volume-card'));
+    await tester.scrollUntilVisible(
+      volumeCard,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Tap Shoulders & Legs macro rows to expand anatomical subgroups
+    final shouldersRow = find.byKey(const Key('fractional-macro-row-shoulders'));
+    await tester.ensureVisible(shouldersRow);
+    await tester.pumpAndSettle();
+    await tester.tap(shouldersRow);
+    await tester.pumpAndSettle();
+
+    final shouldersSub = find.byKey(const Key('fractional-subgroups-shoulders'));
+    expect(shouldersSub, findsOneWidget);
+    expect(
+      find.descendant(of: shouldersSub, matching: find.text('Front Delts')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: shouldersSub, matching: find.text('Side Delts')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: shouldersSub, matching: find.text('Rear Delts')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    final legsRow = find.byKey(const Key('fractional-macro-row-legs'));
+    await tester.ensureVisible(legsRow);
+    await tester.pumpAndSettle();
+    await tester.tap(legsRow);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('fractional-subgroups-legs')), findsOneWidget);
+    expect(find.text('Quads'), findsOneWidget);
+    expect(find.text('Hamstrings'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Switch Planned -> Last 7d while expanded (zero overflow)
+    final actualBtn = find.byKey(const Key('volume-mode-actual'));
+    await tester.ensureVisible(actualBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(actualBtn);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('fractional-subgroups-shoulders')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    // Switch back to Planned and collapse Shoulders
+    await tester.tap(find.byKey(const Key('volume-mode-planned')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(shouldersRow);
+    await tester.pumpAndSettle();
+    await tester.tap(shouldersRow);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('fractional-subgroups-shoulders')),
+      findsNothing,
+    );
+
+    // 2. Queue in Inbox from Subgroup Focus Opportunities callout (zero silent mutation)
+    final callout = find.byKey(const Key('subgroup-optimization-callout'));
+    if (callout.evaluate().isNotEmpty) {
+      await tester.ensureVisible(callout);
+      await tester.pumpAndSettle();
+      final queueBtn = find.text('Queue in Inbox').first;
+      final beforePending = store.agentAuditLog
+          .where((a) => a.status == AgentAuditStatus.proposed)
+          .length;
+      await tester.tap(queueBtn);
+      await tester.pumpAndSettle();
+      expect(
+        store.agentAuditLog
+            .where((a) => a.status == AgentAuditStatus.proposed)
+            .length,
+        equals(beforePending + 1),
+      );
+      expect(tester.takeException(), isNull);
+    }
+
+    // 3. Open RPG Subgroup Priority Bias sheet, tap + on Upper Chest, verify sibling rebalances live, Save, then Reset
+    final biasBtn = find.byKey(const Key('coach-subgroup-bias-btn'));
+    await tester.ensureVisible(biasBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(biasBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('subgroup-bias-sheet')), findsOneWidget);
+    expect(find.byKey(const Key('bias-mode-toggle')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('bias-inc-upperChest')));
+    await tester.pumpAndSettle();
+
+    // RPG Rebalance: upperChest -> 1.10x, sibling midLowerChest -> 0.90x
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('bias-value-upperChest')),
+        matching: find.text('1.10×'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('bias-value-midLowerChest')),
+        matching: find.text('0.90×'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    // Save biases and verify persisted + active Bias badge
+    await tester.tap(find.byKey(const Key('bias-save-btn')));
+    await tester.pumpAndSettle();
+
+    expect(store.subgroupBiases['upperChest'], closeTo(1.10, 0.01));
+    expect(store.subgroupBiases['midLowerChest'], closeTo(0.90, 0.01));
+    expect(find.text('Bias · 2'), findsOneWidget);
+
+    // Verify Dark theme at 360x800 with expanded subgroups + Bias sheet open -> zero overflow
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.ensureVisible(biasBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(biasBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('subgroup-bias-sheet')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Reset + Save clears biases back to neutral
+    await tester.tap(find.byKey(const Key('bias-reset-btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('bias-save-btn')));
+    await tester.pumpAndSettle();
+
+    expect(store.subgroupBiases, isEmpty);
+    expect(find.text('Bias'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
 
