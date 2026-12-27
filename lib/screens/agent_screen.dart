@@ -101,6 +101,16 @@ class _AgentScreenState extends State<AgentScreen> {
     };
   }
 
+  static const Set<String> _upperAcronyms = {
+    'ai',
+    'qr',
+    'pr',
+    'rir',
+    'ffm',
+    'id',
+    'rpg',
+  };
+
   String _titleCaseSlug(String raw, {required String fallback}) {
     final words = raw
         .trim()
@@ -109,11 +119,13 @@ class _AgentScreenState extends State<AgentScreen> {
         .where((w) => w.isNotEmpty)
         .toList();
     if (words.isEmpty) return fallback;
-    return words
-        .map((w) => w.length == 1
-            ? w.toUpperCase()
-            : '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}')
-        .join(' ');
+    return words.map((w) {
+      final lower = w.toLowerCase();
+      if (_upperAcronyms.contains(lower)) return lower.toUpperCase();
+      return w.length == 1
+          ? w.toUpperCase()
+          : '${w[0].toUpperCase()}${lower.substring(1)}';
+    }).join(' ');
   }
 
   String _proposalTitle(AgentAuditEntry entry) {
@@ -140,6 +152,8 @@ class _AgentScreenState extends State<AgentScreen> {
         .where((e) => e.status == AgentAuditStatus.proposed)
         .toList();
     final scienceReport = store.computeScienceInsights();
+    final subgroupProposals = store.activeSubgroupSuggestions(scienceReport);
+    final totalInboxCount = pendingProposals.length + subgroupProposals.length;
 
     return SafeArea(
       top: false,
@@ -243,7 +257,7 @@ class _AgentScreenState extends State<AgentScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // 1. Coach Inbox (pending proposals + Inbox Zero)
+                  // 1. Coach Inbox (pending proposals + live subgroup proposals + Inbox Zero)
                   Column(
                     key: const Key('coach-inbox-section'),
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -267,21 +281,21 @@ class _AgentScreenState extends State<AgentScreen> {
                                       vertical: 3,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: pendingProposals.isNotEmpty
+                                      color: totalInboxCount > 0
                                           ? palette.accentSignalTint
                                           : palette.semanticSuccessTint,
                                       borderRadius: BorderRadius.circular(8),
                                     ),
                                     child: Text(
-                                      pendingProposals.isNotEmpty
-                                          ? '${pendingProposals.length} unread'
+                                      totalInboxCount > 0
+                                          ? '$totalInboxCount unread'
                                           : 'All caught up',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         fontSize: 12,
                                         fontWeight: FontWeight.w600,
-                                        color: pendingProposals.isNotEmpty
+                                        color: totalInboxCount > 0
                                             ? palette.accentSignal
                                             : palette.semanticSuccess,
                                       ),
@@ -291,7 +305,7 @@ class _AgentScreenState extends State<AgentScreen> {
                               ],
                             ),
                           ),
-                          if (pendingProposals.length > 1) ...[
+                          if (totalInboxCount > 1) ...[
                             const SizedBox(width: 6),
                             TextButton(
                               key: const Key('inbox-mark-all-read-btn'),
@@ -331,7 +345,7 @@ class _AgentScreenState extends State<AgentScreen> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      if (pendingProposals.isEmpty)
+                      if (totalInboxCount == 0)
                         Container(
                           key: const Key('coach-inbox-empty'),
                           width: double.infinity,
@@ -372,7 +386,7 @@ class _AgentScreenState extends State<AgentScreen> {
                             ],
                           ),
                         )
-                      else
+                      else ...[
                         ...pendingProposals.map(
                           (entry) {
                             final rawBatchList = entry.payload['opSummaries'];
@@ -690,6 +704,271 @@ class _AgentScreenState extends State<AgentScreen> {
                             );
                           },
                         ),
+                        ...subgroupProposals.map(
+                          (s) {
+                            final isSwap = s.actionType == 'swap';
+                            final title = isSwap
+                                ? '${s.subgroup.label} — Swap to ${s.recommendedExerciseName}'
+                                : '${s.subgroup.label} — Add ${s.recommendedExerciseName}';
+                            final subtitle = isSwap
+                                ? '${_CoachFractionalVolumeCard._fmtSets(s.currentPlannedSets)}/${_CoachFractionalVolumeCard._fmtSets(s.targetMinSets)} sets/wk · Swap ${s.replaceExerciseName ?? 'exercise'} on ${s.targetDayName}'
+                                : '${_CoachFractionalVolumeCard._fmtSets(s.currentPlannedSets)}/${_CoachFractionalVolumeCard._fmtSets(s.targetMinSets)} sets/wk · +${s.recommendedSets}×${s.recommendedReps} on ${s.targetDayName}';
+                            return Container(
+                              key: Key('inbox-subgroup-${s.subgroup.name}'),
+                              width: double.infinity,
+                              margin: const EdgeInsets.only(bottom: 10),
+                              decoration: palette.cardDecoration(),
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 7),
+                                        child: Container(
+                                          width: 8,
+                                          height: 8,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: palette.accentSignal,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              title,
+                                              style: IronIQTheme.cardTitle
+                                                  .copyWith(
+                                                color: palette.inkPrimary,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              'Coach AI · Subgroup Focus',
+                                              style: IronIQTheme.bodySecondary
+                                                  .copyWith(
+                                                color: palette.inkSecondary,
+                                                fontSize: 12.5,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    subtitle,
+                                    style: IronIQTheme.tabularNumeric.copyWith(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: palette.inkPrimary,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    s.rationale,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w400,
+                                      color: palette.inkSecondary,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: FilledButton(
+                                          key: Key(
+                                            'inbox-subgroup-approve-${s.subgroup.name}',
+                                          ),
+                                          onPressed: () async {
+                                            final res = await _executeCommand(
+                                              store,
+                                              isSwap
+                                                  ? 'apply_routine_swap'
+                                                  : 'add_routine_exercise',
+                                              isSwap
+                                                  ? {
+                                                      'routineId':
+                                                          s.targetRoutineId,
+                                                      'dayId': s.targetDayId,
+                                                      'fromExerciseId':
+                                                          s.replaceExerciseId,
+                                                      'toExerciseId': s
+                                                          .recommendedExerciseId,
+                                                      'reason': s.rationale,
+                                                    }
+                                                  : {
+                                                      'routineId':
+                                                          s.targetRoutineId,
+                                                      'dayId': s.targetDayId,
+                                                      'exerciseId': s
+                                                          .recommendedExerciseId,
+                                                      'targetSets':
+                                                          s.recommendedSets,
+                                                      'targetReps':
+                                                          s.recommendedReps,
+                                                    },
+                                            );
+                                            if (!context.mounted) return;
+                                            ScaffoldMessenger.of(context)
+                                              ..hideCurrentSnackBar()
+                                              ..showSnackBar(
+                                                SnackBar(
+                                                  content: Text(
+                                                    res.ok
+                                                        ? (isSwap
+                                                            ? 'Swapped to ${s.recommendedExerciseName} on ${s.targetDayName} (1-tap reversible).'
+                                                            : 'Added ${s.recommendedExerciseName} to ${s.targetDayName} (1-tap reversible).')
+                                                        : (res.error ??
+                                                            'Could not apply subgroup proposal.'),
+                                                  ),
+                                                ),
+                                              );
+                                          },
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor:
+                                                palette.accentSignal,
+                                            foregroundColor: Colors.white,
+                                            minimumSize: const Size(0, 44),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                            ),
+                                            shape: const StadiumBorder(),
+                                          ),
+                                          child: Semantics(
+                                            label:
+                                                'Approve subgroup proposal ${s.subgroup.label}',
+                                            excludeSemantics: true,
+                                            child: const FittedBox(
+                                              fit: BoxFit.scaleDown,
+                                              child: Text(
+                                                'Approve',
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: OutlinedButton(
+                                          key: Key(
+                                            'inbox-subgroup-reject-${s.subgroup.name}',
+                                          ),
+                                          onPressed: () async {
+                                            await store
+                                                .rejectSubgroupSuggestion(s);
+                                          },
+                                          style: OutlinedButton.styleFrom(
+                                            backgroundColor:
+                                                palette.surfaceCard,
+                                            foregroundColor: palette.inkPrimary,
+                                            side: BorderSide(
+                                              color: palette.borderStrong,
+                                              width: 1.0,
+                                            ),
+                                            minimumSize: const Size(0, 44),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                            ),
+                                            shape: const StadiumBorder(),
+                                          ),
+                                          child: Semantics(
+                                            label:
+                                                'Reject subgroup proposal ${s.subgroup.label}',
+                                            excludeSemantics: true,
+                                            child: const FittedBox(
+                                              fit: BoxFit.scaleDown,
+                                              child: Text(
+                                                'Reject',
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: TextButton(
+                                          key: Key(
+                                            'inbox-subgroup-ignore-${s.subgroup.name}',
+                                          ),
+                                          onPressed: () async {
+                                            await store
+                                                .ignoreSubgroupSuggestion(s);
+                                          },
+                                          style: TextButton.styleFrom(
+                                            backgroundColor:
+                                                palette.surfaceSubtle,
+                                            foregroundColor:
+                                                palette.inkSecondary,
+                                            minimumSize: const Size(0, 44),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                            ),
+                                            shape: const StadiumBorder(),
+                                          ),
+                                          child: Semantics(
+                                            label:
+                                                'Ignore subgroup proposal ${s.subgroup.label}',
+                                            excludeSemantics: true,
+                                            child: const FittedBox(
+                                              fit: BoxFit.scaleDown,
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons
+                                                        .mark_email_read_outlined,
+                                                    size: 16,
+                                                  ),
+                                                  SizedBox(width: 4),
+                                                  Text(
+                                                    'Ignore',
+                                                    maxLines: 1,
+                                                    softWrap: false,
+                                                    style: TextStyle(
+                                                      fontSize: 13.5,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 16),
@@ -722,50 +1001,6 @@ class _AgentScreenState extends State<AgentScreen> {
                       if (updated != null && mounted) {
                         await store.setSubgroupBiases(updated);
                       }
-                    },
-                    onQueueSuggestion: (suggestion) async {
-                      final res = await store.agentController.executeCommand(
-                        'batch',
-                        {
-                          'ops': [
-                            {
-                              'command': suggestion.actionType == 'swap'
-                                  ? 'apply_routine_swap'
-                                  : 'add_routine_exercise',
-                              'args': suggestion.actionType == 'swap'
-                                  ? {
-                                      'routineId': suggestion.targetRoutineId,
-                                      'dayId': suggestion.targetDayId,
-                                      'fromExerciseId':
-                                          suggestion.replaceExerciseId,
-                                      'toExerciseId':
-                                          suggestion.recommendedExerciseId,
-                                      'reason': suggestion.rationale,
-                                    }
-                                  : {
-                                      'routineId': suggestion.targetRoutineId,
-                                      'dayId': suggestion.targetDayId,
-                                      'exerciseId':
-                                          suggestion.recommendedExerciseId,
-                                      'targetSets': suggestion.recommendedSets,
-                                      'targetReps': suggestion.recommendedReps,
-                                    },
-                            },
-                          ],
-                        },
-                        actor: 'coach_ai_subgroup_optimizer',
-                      );
-                      if (!context.mounted) return false;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            res.ok
-                                ? 'Queued "${suggestion.recommendedExerciseName}" in Coach AI Inbox for approval.'
-                                : (res.error ?? 'Could not queue suggestion.'),
-                          ),
-                        ),
-                      );
-                      return res.ok;
                     },
                   ),
                   const SizedBox(height: 16),
@@ -1893,23 +2128,20 @@ class _ScienceMetricCell extends StatelessWidget {
 
 /// Coach AI Personal Trainer — Weekly Fractional Volume Card.
 /// Visualizes Pelland et al. (2026) `1.0× direct / 0.5× synergist` weekly set
-/// bars per muscle group with tap-to-expand anatomical subgroups, RPG priority
-/// bias entry pill, and actionable subgroup gap suggestions.
+/// bars per muscle group with tap-to-expand anatomical subgroups and RPG
+/// priority bias entry pill.
 class _CoachFractionalVolumeCard extends StatefulWidget {
   const _CoachFractionalVolumeCard({
     required this.report,
     required this.showActual,
     required this.onToggleMode,
     this.onOpenBiasSheet,
-    this.onQueueSuggestion,
   });
 
   final HypertrophyScienceReport report;
   final bool showActual;
   final ValueChanged<bool> onToggleMode;
   final VoidCallback? onOpenBiasSheet;
-  final Future<bool> Function(SubgroupOptimizationSuggestion)?
-      onQueueSuggestion;
 
   static String _fmtSets(double v) {
     if (!v.isFinite || v <= 0) return '0';
@@ -1934,14 +2166,12 @@ class _CoachFractionalVolumeCard extends StatefulWidget {
 class _CoachFractionalVolumeCardState
     extends State<_CoachFractionalVolumeCard> {
   final Set<MuscleGroup> _expandedMuscles = {};
-  final Set<String> _queuedSuggestionKeys = {};
 
   @override
   Widget build(BuildContext context) {
     final palette = IronIQPalette.of(context);
     final report = widget.report;
     final showActual = widget.showActual;
-    const double maxScale = 22.0;
     final activeBiasCount = report.subgroupBiases.length;
 
     return Container(
@@ -2130,7 +2360,12 @@ class _CoachFractionalVolumeCardState
                   palette.semanticSuccessTint,
                   palette.semanticSuccess,
                 ),
-              VolumeZone.belowMed || VolumeZone.building => (
+              VolumeZone.building => (
+                  'Building',
+                  palette.surfaceSubtle,
+                  palette.inkSecondary,
+                ),
+              VolumeZone.belowMed => (
                   'Under-dosed',
                   palette.semanticWarningTint,
                   palette.semanticWarning,
@@ -2142,11 +2377,13 @@ class _CoachFractionalVolumeCardState
                 ),
             };
 
-            final fillFrac = (sets / maxScale).clamp(0.0, 1.0);
-            final optStartFrac = (m.optimalMinSets / maxScale).clamp(0.0, 1.0);
+            final rowMaxScale = math.max(22.0, m.optimalMaxSets + 8.0);
+            final fillFrac = (sets / rowMaxScale).clamp(0.0, 1.0);
+            final optStartFrac =
+                (m.optimalMinSets / rowMaxScale).clamp(0.0, 1.0);
             final optWidthFrac =
-                ((m.optimalMaxSets - m.optimalMinSets) / maxScale)
-                    .clamp(0.0, 1.0);
+                ((m.optimalMaxSets - m.optimalMinSets) / rowMaxScale)
+                    .clamp(0.0, 1.0 - optStartFrac);
 
             return Padding(
               key: Key('fractional-vol-row-${m.muscle.name}'),
@@ -2348,7 +2585,12 @@ class _CoachFractionalVolumeCardState
                                 palette.semanticSuccessTint,
                                 palette.semanticSuccess,
                               ),
-                            VolumeZone.belowMed || VolumeZone.building => (
+                            VolumeZone.building => (
+                                'Building',
+                                palette.surfaceCard,
+                                palette.inkSecondary,
+                              ),
+                            VolumeZone.belowMed => (
                                 'Under-dosed',
                                 palette.semanticWarningTint,
                                 palette.semanticWarning,
@@ -2565,7 +2807,7 @@ class _CoachFractionalVolumeCardState
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Shaded band = optimal window (10–16 major · 8–12 small) · Pelland et al. (2026)',
+                  'Shaded band = target window · Pelland et al. (2026)',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -2576,148 +2818,6 @@ class _CoachFractionalVolumeCardState
               ),
             ],
           ),
-
-          // Actionable Subgroup Optimization Callout (1-tap Queue in Inbox)
-          if (report.subgroupSuggestions.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Container(
-              key: const Key('subgroup-optimization-callout'),
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: palette.surfaceSubtle,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: palette.borderHairline, width: 1.0),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.auto_awesome_rounded,
-                        size: 15,
-                        color: palette.accentSignal,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'Subgroup Focus Opportunities',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: palette.inkPrimary,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  ...report.subgroupSuggestions.asMap().entries.map((e) {
-                    final sIdx = e.key;
-                    final s = e.value;
-                    final isSLast =
-                        sIdx == report.subgroupSuggestions.length - 1;
-                    final sKey =
-                        '${s.targetRoutineId}|${s.targetDayId}|${s.subgroup.name}|${s.recommendedExerciseId}';
-                    final queued = _queuedSuggestionKeys.contains(sKey);
-
-                    return Padding(
-                      padding: EdgeInsets.only(bottom: isSLast ? 0 : 8),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  s.subgroup.label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: palette.accentSignal,
-                                  ),
-                                ),
-                                const SizedBox(height: 1),
-                                Text(
-                                  s.recommendedExerciseName,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    height: 1.2,
-                                    color: palette.inkPrimary,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '${_CoachFractionalVolumeCard._fmtSets(s.currentPlannedSets)}/${_CoachFractionalVolumeCard._fmtSets(s.targetMinSets)} sets/wk · +${s.recommendedSets}×${s.recommendedReps} on ${s.targetDayName}',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: IronIQTheme.tabularNumeric.copyWith(
-                                    fontSize: 11,
-                                    color: palette.inkSecondary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (widget.onQueueSuggestion != null) ...[
-                            const SizedBox(width: 8),
-                            OutlinedButton(
-                              key: Key(
-                                'queue-subgroup-opt-${s.subgroup.name}',
-                              ),
-                              onPressed: queued
-                                  ? null
-                                  : () async {
-                                      final ok =
-                                          await widget.onQueueSuggestion!(s);
-                                      if (ok && mounted) {
-                                        setState(
-                                          () => _queuedSuggestionKeys.add(sKey),
-                                        );
-                                      }
-                                    },
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(0, 44),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
-                                ),
-                                side: BorderSide(
-                                  color: queued
-                                      ? palette.semanticSuccess
-                                      : palette.borderStrong,
-                                ),
-                                foregroundColor: queued
-                                    ? palette.semanticSuccess
-                                    : palette.inkPrimary,
-                                shape: const StadiumBorder(),
-                              ),
-                              child: Text(
-                                queued ? 'Queued' : 'Queue in Inbox',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-          ],
         ],
       ),
     );
@@ -2831,9 +2931,9 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                       Expanded(
                         child: _PhaseSegmentButton(
                           key: const Key('bias-mode-rpg'),
-                          label: 'RPG Rebalance',
+                          label: 'Auto Balance',
                           semanticLabel:
-                              'RPG Rebalance mode, conserves total macro volume across sibling subgroups',
+                              'Auto Balance mode, automatically redistributes volume across sibling subgroups',
                           selected: _rpgMode,
                           onTap: () => setState(() => _rpgMode = true),
                         ),
@@ -2842,9 +2942,9 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                       Expanded(
                         child: _PhaseSegmentButton(
                           key: const Key('bias-mode-free'),
-                          label: 'Free Override',
+                          label: 'Manual',
                           semanticLabel:
-                              'Free Override mode, adjust any subgroup independently',
+                              'Manual mode, override each subgroup independently',
                           selected: !_rpgMode,
                           onTap: () => setState(() => _rpgMode = false),
                         ),
@@ -2901,7 +3001,7 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                           Text(
                             _rpgMode
                                 ? '${poolSum.toStringAsFixed(2)}× pool'
-                                : 'Free',
+                                : 'Manual',
                             style: IronIQTheme.tabularNumeric.copyWith(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,

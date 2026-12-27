@@ -2,7 +2,6 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import 'models/models.dart';
 import 'screens/agent_screen.dart';
 import 'screens/exercises_screen.dart';
 import 'screens/progress_screen.dart';
@@ -113,8 +112,7 @@ class _IronIQShellState extends State<IronIQShell> {
     final screenWidth = MediaQuery.sizeOf(context).width;
     final usePhoneFrame = screenWidth > 540;
 
-    final hasPendingInbox = store.agentAuditLog
-        .any((e) => e.status == AgentAuditStatus.proposed);
+    final hasPendingInbox = store.hasPendingInbox;
 
     final scaffold = Scaffold(
       backgroundColor: p.bgCanvas,

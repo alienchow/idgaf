@@ -804,8 +804,12 @@ void main() {
     await tester.tap(find.byKey(const Key('settings-back-btn')));
     await tester.pumpAndSettle();
 
-    // 2. Coach tab (Personal Trainer ONLY): Inbox Zero -> real proposal arrives -> Approve -> Revert
+    // 2. Coach tab (Personal Trainer ONLY): dismiss live subgroup proposals -> Inbox Zero -> real proposal arrives -> Approve -> Revert
     expect(find.byKey(const Key('coach-inbox-section')), findsOneWidget);
+    if (store.hasPendingInbox) {
+      await store.ignoreAllPendingProposals();
+      await tester.pumpAndSettle();
+    }
     expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
     expect(find.byKey(const Key('import-fitnotes-btn')), findsNothing);
     expect(find.byKey(const Key('appearance-mode-selector')), findsNothing);

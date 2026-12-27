@@ -514,18 +514,21 @@ void main() {
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
     await tester.pumpAndSettle();
 
-    // Dashboard Coach AI tile shows All Caught Up (no fake Deload Ready)
-    expect(find.text('All Caught Up'), findsOneWidget);
+    // Dashboard Coach AI tile reflects live subgroup proposals (no fake Deload Ready)
     expect(find.text('Deload Ready'), findsNothing);
+    expect(store.activeSubgroupSuggestions(), isNotEmpty);
 
     await tester.tap(find.text('Coach AI').first);
     await tester.pumpAndSettle();
 
-    // Inbox Zero initially — no hardcoded Deload Proposal
+    // Live subgroup proposals appear directly at top of Inbox; 1-tap Mark all read reaches Inbox Zero
     expect(find.byKey(const Key('coach-inbox-section')), findsOneWidget);
-    expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
     expect(find.text('Deload Proposal'), findsNothing);
     expect(find.text('Apply Deload & Start'), findsNothing);
+    await store.ignoreAllPendingProposals();
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // Send 3 proposals into Inbox
@@ -725,7 +728,10 @@ void main() {
 
     expect(store.activeRoutineId, 'routine_full_body');
     expect(store.themeMode, AppThemeMode.dark);
-    expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
+    expect(
+      find.byKey(Key('coach-inbox-item-${batchRes.auditId}')),
+      findsNothing,
+    );
     expect(tester.takeException(), isNull);
 
     // Tap Revert Change on the batch Audit Log entry -> restores pre-batch state
@@ -1190,6 +1196,7 @@ Here is your state check and updated body weight log:
 
     final store = await createSeededStore();
     await store.setThemeMode(AppThemeMode.light);
+    await store.ignoreAllPendingProposals();
     final initialMetricCount = store.bodyMetrics.length;
 
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
@@ -1509,25 +1516,12 @@ Here is your state check and updated body weight log:
       findsNothing,
     );
 
-    // 2. Queue in Inbox from Subgroup Focus Opportunities callout (zero silent mutation)
-    final callout = find.byKey(const Key('subgroup-optimization-callout'));
-    if (callout.evaluate().isNotEmpty) {
-      await tester.ensureVisible(callout);
-      await tester.pumpAndSettle();
-      final queueBtn = find.text('Queue in Inbox').first;
-      final beforePending = store.agentAuditLog
-          .where((a) => a.status == AgentAuditStatus.proposed)
-          .length;
-      await tester.tap(queueBtn);
-      await tester.pumpAndSettle();
-      expect(
-        store.agentAuditLog
-            .where((a) => a.status == AgentAuditStatus.proposed)
-            .length,
-        equals(beforePending + 1),
-      );
-      expect(tester.takeException(), isNull);
-    }
+    // 2. Verify redundant Subgroup Focus Opportunities / Queue in Inbox sub-panel is REMOVED
+    expect(
+      find.byKey(const Key('subgroup-optimization-callout')),
+      findsNothing,
+    );
+    expect(find.text('Queue in Inbox'), findsNothing);
 
     // 3. Open RPG Subgroup Priority Bias sheet, tap + on Upper Chest, verify sibling rebalances live, Save, then Reset
     final biasBtn = find.byKey(const Key('coach-subgroup-bias-btn'));
@@ -1538,6 +1532,9 @@ Here is your state check and updated body weight log:
 
     expect(find.byKey(const Key('subgroup-bias-sheet')), findsOneWidget);
     expect(find.byKey(const Key('bias-mode-toggle')), findsOneWidget);
+    expect(find.text('Auto Balance'), findsOneWidget);
+    expect(find.text('Manual'), findsOneWidget);
+    expect(find.textContaining('RPG'), findsNothing);
 
     await tester.tap(find.byKey(const Key('bias-inc-upperChest')));
     await tester.pumpAndSettle();
@@ -1587,6 +1584,303 @@ Here is your state check and updated body weight log:
 
     expect(store.subgroupBiases, isEmpty);
     expect(find.text('Bias'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Coach AI Inbox surfaces live Subgroup Focus proposals at top with Approve (1-tap Revert), Reject, Ignore, Mark all read -> All caught up, and unread dot sync',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final storage = InMemoryStorage();
+    final store = GymStore(storage: storage, seedInitialData: true);
+    await store.init(now: DateTime.utc(2026, 6, 15));
+    await store.setThemeMode(AppThemeMode.light);
+
+    final initialSuggestions = store.activeSubgroupSuggestions();
+    expect(initialSuggestions.length, greaterThanOrEqualTo(2));
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    // Unread dot on Coach bottom-nav tab reflects live subgroup proposals
+    expect(find.byKey(const Key('nav-coach-unread-dot')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('nav-tab-coach')));
+    await tester.pumpAndSettle();
+
+    // Subgroup proposals appear directly at top of Inbox, NOT as Queue in Inbox in volume card
+    expect(find.byKey(const Key('coach-inbox-section')), findsOneWidget);
+    expect(find.text('Coach AI · Subgroup Focus'), findsAtLeastNWidgets(1));
+    expect(
+      find.byKey(const Key('subgroup-optimization-callout')),
+      findsNothing,
+    );
+    expect(find.text('Queue in Inbox'), findsNothing);
+    expect(
+      find.text('${initialSuggestions.length} unread'),
+      findsOneWidget,
+    );
+
+    // 1. Approve first subgroup proposal -> directly applies routine edit, logs audited entry, 1-tap Revert restores routine
+    final first = initialSuggestions.first;
+    final dayBefore = store.activeRoutine.days
+        .firstWhere((d) => d.id == first.targetDayId);
+    final exCountBefore = dayBefore.exercises.length;
+
+    final approveBtn =
+        find.byKey(Key('inbox-subgroup-approve-${first.subgroup.name}'));
+    await tester.ensureVisible(approveBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(approveBtn);
+    await tester.pumpAndSettle();
+
+    final dayAfter = store.activeRoutine.days
+        .firstWhere((d) => d.id == first.targetDayId);
+    expect(
+      dayAfter.exercises.any((e) => e.exerciseId == first.recommendedExerciseId),
+      isTrue,
+    );
+    if (first.actionType == 'add') {
+      expect(dayAfter.exercises.length, equals(exCountBefore + 1));
+    }
+    expect(store.agentAuditLog.first.status, equals(AgentAuditStatus.applied));
+    final appliedAuditId = store.agentAuditLog.first.id;
+    expect(tester.takeException(), isNull);
+
+    // Dismiss SnackBar before scrolling to Audit Log Revert button
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    // 1-tap Revert in Audit Log restores routine cleanly
+    final agentScroll = find.descendant(
+      of: find.byKey(const Key('agent-list-view')),
+      matching: find.byType(Scrollable),
+    );
+    final revertBtn = find.byKey(Key('revert-audit-$appliedAuditId'));
+    await tester.scrollUntilVisible(
+      revertBtn,
+      200,
+      scrollable: agentScroll.first,
+    );
+    await tester.ensureVisible(revertBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(revertBtn);
+    await tester.pumpAndSettle();
+
+    final dayReverted = store.activeRoutine.days
+        .firstWhere((d) => d.id == first.targetDayId);
+    expect(dayReverted.exercises.length, equals(exCountBefore));
+    expect(tester.takeException(), isNull);
+
+    // Scroll back to top of Coach AI Inbox
+    await tester.drag(
+      find.byKey(const Key('agent-list-view')),
+      const Offset(0, 2000),
+    );
+    await tester.pumpAndSettle();
+
+    // 2. Reject a subgroup proposal -> logs rejected audit entry + clears permanently
+    final afterRevertSuggestions = store.activeSubgroupSuggestions();
+    expect(afterRevertSuggestions, isNotEmpty);
+    final toReject = afterRevertSuggestions.first;
+    final rejectBtn =
+        find.byKey(Key('inbox-subgroup-reject-${toReject.subgroup.name}'));
+    await tester.ensureVisible(rejectBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(rejectBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(Key('inbox-subgroup-${toReject.subgroup.name}')),
+      findsNothing,
+    );
+    expect(store.agentAuditLog.first.status, equals(AgentAuditStatus.rejected));
+
+    // 3. Ignore next subgroup proposal -> clears without adding audit entry
+    final afterRejectSuggestions = store.activeSubgroupSuggestions();
+    if (afterRejectSuggestions.isNotEmpty) {
+      final toIgnore = afterRejectSuggestions.first;
+      final ignoreBtn =
+          find.byKey(Key('inbox-subgroup-ignore-${toIgnore.subgroup.name}'));
+      await tester.ensureVisible(ignoreBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(ignoreBtn);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(Key('inbox-subgroup-${toIgnore.subgroup.name}')),
+        findsNothing,
+      );
+    }
+
+    // 4. Add a pending audit proposal + verify Mark all read clears BOTH to All caught up + hides unread dot
+    await store.agentController.executeCommand(
+      'propose_adjustment',
+      {
+        'exerciseId': 'ex_barbell_bench_press',
+        'weightKg': 75.0,
+        'reps': 8,
+        'reason': 'Combined clear test',
+      },
+    );
+    await store.agentController.executeCommand(
+      'propose_adjustment',
+      {
+        'exerciseId': 'ex_barbell_row',
+        'weightKg': 60.0,
+        'reps': 10,
+        'reason': 'Combined clear test #2',
+      },
+    );
+    await tester.pumpAndSettle();
+
+    final markAllBtn = find.byKey(const Key('inbox-mark-all-read-btn'));
+    await tester.ensureVisible(markAllBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(markAllBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('coach-inbox-empty')), findsOneWidget);
+    expect(find.byKey(const Key('nav-coach-unread-dot')), findsNothing);
+    expect(store.pendingInboxCount, equals(0));
+    expect(tester.takeException(), isNull);
+
+    // 5. Verify persistence across full store reload -> still 0 unread (zero infinite loop)
+    final reloaded = GymStore(storage: storage, seedInitialData: true);
+    await reloaded.init(now: DateTime.utc(2026, 6, 15));
+    expect(reloaded.pendingInboxCount, equals(0));
+    expect(reloaded.hasPendingInbox, isFalse);
+    expect(reloaded.activeSubgroupSuggestions(), isEmpty);
+  });
+
+  testWidgets(
+      'Coach AI Inbox surfaces volume-neutral Swap subgroup proposal when parent macro is saturated, applies swap on Approve, and restores original lift on 1-tap Revert',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final storage = InMemoryStorage();
+    final store = GymStore(storage: storage, seedInitialData: false);
+    await store.init(now: DateTime.utc(2026, 6, 15));
+    await store.setThemeMode(AppThemeMode.light);
+
+    // Create a custom routine with saturated Legs (32 sets, excess quads, 0 calves)
+    final createRes = await store.agentController.executeCommand(
+      'create_routine',
+      {
+        'name': 'Quad Saturated Split',
+        'description': 'Triggers volume-neutral leg swap',
+        'environment': 'gym',
+        'days': [
+          {
+            'name': 'Lower A',
+            'focus': 'Legs',
+            'exercises': [
+              {'exerciseId': 'ex_barbell_back_squat', 'targetSets': 6, 'targetReps': 6},
+              {'exerciseId': 'ex_leg_press', 'targetSets': 6, 'targetReps': 10},
+              {'exerciseId': 'ex_leg_extension', 'targetSets': 6, 'targetReps': 12},
+              {'exerciseId': 'ex_hack_squat', 'targetSets': 6, 'targetReps': 8},
+              {'exerciseId': 'ex_romanian_deadlift', 'targetSets': 6, 'targetReps': 8},
+              {'exerciseId': 'ex_single_leg_extension', 'targetSets': 4, 'targetReps': 12},
+            ],
+          },
+        ],
+      },
+    );
+    expect(createRes.ok, isTrue);
+    final routineId = store.routines
+        .firstWhere((r) => r.name == 'Quad Saturated Split')
+        .id;
+    final switchRes = await store.agentController.executeCommand(
+      'switch_routine',
+      {'routineId': routineId},
+    );
+    expect(switchRes.ok, isTrue);
+    await store.setSubgroupBiases({'calves': 1.50});
+
+    final swapSuggestion = store.activeSubgroupSuggestions().firstWhere(
+          (s) => s.actionType == 'swap',
+        );
+    expect(swapSuggestion.replaceExerciseId, isNotNull);
+
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('nav-tab-coach')));
+    await tester.pumpAndSettle();
+
+    // Swap proposal card renders in Coach AI Inbox
+    expect(
+      find.byKey(Key('inbox-subgroup-${swapSuggestion.subgroup.name}')),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Swap to ${swapSuggestion.recommendedExerciseName}'),
+      findsOneWidget,
+    );
+
+    // Approve -> executes apply_routine_swap (volume-neutral: same exercise count)
+    final dayBefore = store.activeRoutine.days.first;
+    final countBefore = dayBefore.exercises.length;
+    final approveBtn = find.byKey(
+      Key('inbox-subgroup-approve-${swapSuggestion.subgroup.name}'),
+    );
+    await tester.ensureVisible(approveBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(approveBtn);
+    await tester.pumpAndSettle();
+
+    final dayAfter = store.activeRoutine.days.first;
+    expect(dayAfter.exercises.length, equals(countBefore));
+    expect(
+      dayAfter.exercises
+          .any((e) => e.exerciseId == swapSuggestion.recommendedExerciseId),
+      isTrue,
+    );
+    expect(
+      dayAfter.exercises
+          .any((e) => e.exerciseId == swapSuggestion.replaceExerciseId),
+      isFalse,
+    );
+    final swapAudit = store.agentAuditLog.first;
+    expect(swapAudit.action, equals('apply_routine_swap'));
+    expect(swapAudit.status, equals(AgentAuditStatus.applied));
+
+    // Dismiss SnackBar and tap 1-tap Revert Change in Audit Log
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    final agentScroll = find.descendant(
+      of: find.byKey(const Key('agent-list-view')),
+      matching: find.byType(Scrollable),
+    );
+    final revertBtn = find.byKey(Key('revert-audit-${swapAudit.id}'));
+    await tester.scrollUntilVisible(
+      revertBtn,
+      200,
+      scrollable: agentScroll.first,
+    );
+    await tester.ensureVisible(revertBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(revertBtn);
+    await tester.pumpAndSettle();
+
+    final dayReverted = store.activeRoutine.days.first;
+    expect(
+      dayReverted.exercises
+          .any((e) => e.exerciseId == swapSuggestion.replaceExerciseId),
+      isTrue,
+    );
+    expect(
+      dayReverted.exercises
+          .any((e) => e.exerciseId == swapSuggestion.recommendedExerciseId),
+      isFalse,
+    );
     expect(tester.takeException(), isNull);
   });
 }

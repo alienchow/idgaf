@@ -89,6 +89,7 @@ class GymStore extends ChangeNotifier {
   String _trainingPhase = 'Cut Phase';
   UserProfile _userProfile = const UserProfile();
   Map<String, double> _subgroupBiases = {};
+  Set<String> _dismissedSubgroupSuggestionKeys = <String>{};
 
   bool get isInitialized => _initialized;
   ProgressionEngine get engine => _engine;
@@ -99,7 +100,34 @@ class GymStore extends ChangeNotifier {
   String get trainingPhase => _trainingPhase;
   UserProfile get userProfile => _userProfile;
   Map<String, double> get subgroupBiases => Map.unmodifiable(_subgroupBiases);
+  Set<String> get dismissedSubgroupSuggestionKeys =>
+      Set.unmodifiable(_dismissedSubgroupSuggestionKeys);
   int get activeSubgroupBiasCount => _subgroupBiases.length;
+
+  /// Returns live, non-dismissed subgroup optimization suggestions from
+  /// [report] (or computes a fresh science report when omitted).
+  List<SubgroupOptimizationSuggestion> activeSubgroupSuggestions([
+    HypertrophyScienceReport? report,
+  ]) {
+    final effectiveReport = report ?? computeScienceInsights();
+    if (effectiveReport.subgroupSuggestions.isEmpty) return const [];
+    return effectiveReport.subgroupSuggestions
+        .where(
+          (s) => !_dismissedSubgroupSuggestionKeys.contains(s.suggestionKey),
+        )
+        .toList();
+  }
+
+  /// Total unread Coach AI Inbox count: pending `AgentAuditEntry` proposals
+  /// plus live, non-dismissed subgroup optimization proposals.
+  int get pendingInboxCount {
+    final pendingAudit = _agentAuditLog
+        .where((e) => e.status == AgentAuditStatus.proposed)
+        .length;
+    return pendingAudit + activeSubgroupSuggestions().length;
+  }
+
+  bool get hasPendingInbox => pendingInboxCount > 0;
   PhysiqueTargets get physiqueTargets => _goalCalculator.calculate(_userProfile);
   ProgressionAggressiveness get aggressiveness => _aggressiveness;
   WorkoutSession? get activeSession => _activeSession;
@@ -194,6 +222,8 @@ class GymStore extends ChangeNotifier {
     _trainingPhase = snapshot.trainingPhase;
     _userProfile = snapshot.userProfile;
     _subgroupBiases = Map<String, double>.of(snapshot.subgroupBiases);
+    _dismissedSubgroupSuggestionKeys =
+        Set<String>.of(snapshot.dismissedSubgroupSuggestionKeys);
   }
 
   AppStateSnapshot createSnapshot() => AppStateSnapshot(
@@ -212,6 +242,7 @@ class GymStore extends ChangeNotifier {
         userProfile: _userProfile,
         aiRecommendationsEnabled: _aiRecommendationsEnabled,
         subgroupBiases: _subgroupBiases,
+        dismissedSubgroupSuggestionKeys: _dismissedSubgroupSuggestionKeys,
       );
 
   Future<void> _persist() async {
@@ -1940,6 +1971,8 @@ class GymStore extends ChangeNotifier {
           stepIndex: stepIndex,
           warmedPrimaryMuscles: priorPrimarySnapshot,
           warmedSynergistMuscles: priorSynergistSnapshot,
+          warmedDirectSubgroups: priorDirectSubSnapshot,
+          warmedSynergistSubgroups: priorSynSubSnapshot,
           estimated1RmKg:
               aiPred.estimated1RmKg > 0 ? aiPred.estimated1RmKg : null,
           fatigueScore: aiPred.fatigueScore,
@@ -3317,8 +3350,68 @@ class GymStore extends ChangeNotifier {
     return true;
   }
 
-  /// Marks all pending proposals as read/ignored and persists. Returns the
-  /// number of proposals marked as ignored.
+  static Set<String> _boundedDismissedSubgroupKeys(Set<String> keys) {
+    if (keys.length <= AppStateSnapshot.maxDismissedSubgroupSuggestionKeys) {
+      return keys;
+    }
+    final list = keys.toList();
+    return list
+        .sublist(
+          list.length - AppStateSnapshot.maxDismissedSubgroupSuggestionKeys,
+        )
+        .toSet();
+  }
+
+  /// Marks a live subgroup optimization proposal as ignored/dismissed so it
+  /// clears from Coach AI Inbox immediately and never re-appears across reloads.
+  Future<bool> ignoreSubgroupSuggestion(
+    SubgroupOptimizationSuggestion suggestion,
+  ) async {
+    final key = suggestion.suggestionKey;
+    if (_dismissedSubgroupSuggestionKeys.contains(key)) return false;
+    _dismissedSubgroupSuggestionKeys = _boundedDismissedSubgroupKeys({
+      ..._dismissedSubgroupSuggestionKeys,
+      key,
+    });
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Rejects a live subgroup optimization proposal, persisting its dismissal
+  /// key so it never re-appears across reloads AND logging a `rejected` audit
+  /// entry in the Coaching Activity Log.
+  Future<bool> rejectSubgroupSuggestion(
+    SubgroupOptimizationSuggestion suggestion,
+  ) async {
+    final key = suggestion.suggestionKey;
+    if (_dismissedSubgroupSuggestionKeys.contains(key)) return false;
+    _dismissedSubgroupSuggestionKeys = _boundedDismissedSubgroupKeys({
+      ..._dismissedSubgroupSuggestionKeys,
+      key,
+    });
+    final isSwap = suggestion.actionType == 'swap';
+    final summary = isSwap
+        ? 'Rejected ${suggestion.subgroup.label} focus swap: ${suggestion.replaceExerciseName ?? 'exercise'} → ${suggestion.recommendedExerciseName} on ${suggestion.targetDayName}.'
+        : 'Rejected ${suggestion.subgroup.label} focus: ${suggestion.recommendedExerciseName} on ${suggestion.targetDayName}.';
+    final auditEntry = AgentAuditEntry(
+      id: 'audit_${DateTime.now().microsecondsSinceEpoch}_${_agentAuditLog.length}',
+      timestamp: DateTime.now(),
+      actor: 'coach-ai',
+      action: isSwap ? 'apply_routine_swap' : 'add_routine_exercise',
+      summary: summary,
+      payload: suggestion.toJson(),
+      status: AgentAuditStatus.rejected,
+    );
+    _agentAuditLog = _boundedAuditLog([auditEntry, ..._agentAuditLog]);
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Marks all pending audit proposals as read/ignored AND dismisses all
+  /// currently active subgroup optimization proposals so the Coach AI Inbox
+  /// cleanly reaches "All caught up" in 1 tap. Returns the total count cleared.
   Future<int> ignoreAllPendingProposals() async {
     var count = 0;
     final updated = _agentAuditLog.map((e) {
@@ -3328,8 +3421,19 @@ class GymStore extends ChangeNotifier {
       }
       return e;
     }).toList();
+
+    final activeSubgroups = activeSubgroupSuggestions();
+    final nextDismissed = Set<String>.of(_dismissedSubgroupSuggestionKeys);
+    for (final s in activeSubgroups) {
+      if (nextDismissed.add(s.suggestionKey)) {
+        count++;
+      }
+    }
+
     if (count == 0) return 0;
     _agentAuditLog = updated;
+    _dismissedSubgroupSuggestionKeys =
+        _boundedDismissedSubgroupKeys(nextDismissed);
     notifyListeners();
     await _persist();
     return count;

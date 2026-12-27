@@ -3787,6 +3787,11 @@ class AgentController {
         },
         'activeWorkout': activeWorkoutSummary,
         'pendingProposals': pendingProposals,
+        'pendingSubgroupProposals': _store
+            .activeSubgroupSuggestions()
+            .map((s) => s.toJson())
+            .toList(),
+        'pendingInboxCount': _store.pendingInboxCount,
         'activeOverrides':
             _store.agentOverrides.map((k, v) => MapEntry(k, v.toJson())),
         'customExerciseCount': _store.customExercises.length,

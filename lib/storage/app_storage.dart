@@ -58,6 +58,7 @@ class AppStateSnapshot {
     this.userProfile = const UserProfile(),
     this.aiRecommendationsEnabled = true,
     this.subgroupBiases = const {},
+    this.dismissedSubgroupSuggestionKeys = const {},
   });
 
   static const int currentSchemaVersion = 2;
@@ -79,6 +80,7 @@ class AppStateSnapshot {
   final UserProfile userProfile;
   final bool aiRecommendationsEnabled;
   final Map<String, double> subgroupBiases;
+  final Set<String> dismissedSubgroupSuggestionKeys;
 
   Map<String, dynamic> toJson() => {
         'schemaVersion': schemaVersion,
@@ -98,6 +100,8 @@ class AppStateSnapshot {
         'userProfile': userProfile.toJson(),
         'aiRecommendationsEnabled': aiRecommendationsEnabled,
         'subgroupBiases': subgroupBiases,
+        'dismissedSubgroupSuggestionKeys':
+            dismissedSubgroupSuggestionKeys.toList(),
       };
 
   static const int maxAuditLogEntries = 250;
@@ -106,6 +110,7 @@ class AppStateSnapshot {
   static const int maxImportedRoutines = 200;
   static const int maxImportedCustomExercises = 500;
   static const int maxImportedOverrides = 250;
+  static const int maxDismissedSubgroupSuggestionKeys = 500;
 
   static AppStateSnapshot? tryFromJson(Map<String, dynamic> json) {
     try {
@@ -222,6 +227,25 @@ class AppStateSnapshot {
         }
       }
 
+      final rawDismissedSubgroupKeys = json['dismissedSubgroupSuggestionKeys'];
+      final dismissedSubgroupSuggestionKeys = <String>{};
+      if (rawDismissedSubgroupKeys is List) {
+        for (final rawKey in rawDismissedSubgroupKeys) {
+          if (dismissedSubgroupSuggestionKeys.length >=
+              maxDismissedSubgroupSuggestionKeys) {
+            break;
+          }
+          if (rawKey is String) {
+            final clean = rawKey.trim();
+            if (clean.isNotEmpty &&
+                clean.length <= 320 &&
+                !clean.contains(RegExp(r'[\x00-\x1F\x7F]'))) {
+              dismissedSubgroupSuggestionKeys.add(clean);
+            }
+          }
+        }
+      }
+
       return AppStateSnapshot(
         schemaVersion: schemaVersion,
         customExercises: customExercises,
@@ -250,6 +274,7 @@ class AppStateSnapshot {
             : const UserProfile(),
         aiRecommendationsEnabled: json['aiRecommendationsEnabled'] != false,
         subgroupBiases: subgroupBiases,
+        dismissedSubgroupSuggestionKeys: dismissedSubgroupSuggestionKeys,
       );
     } catch (_) {
       return null;

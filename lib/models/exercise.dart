@@ -29,18 +29,18 @@ enum MuscleGroup {
 /// fatigue overlap.
 enum MuscleSubgroup {
   // Chest
-  upperChest('Upper Chest', MuscleGroup.chest, 4, 8),
-  midLowerChest('Mid / Lower Chest', MuscleGroup.chest, 6, 12),
+  upperChest('Upper Chest', MuscleGroup.chest, 4, 10),
+  midLowerChest('Mid / Lower Chest', MuscleGroup.chest, 6, 14),
 
   // Back
-  lats('Lats', MuscleGroup.back, 6, 12),
-  upperBack('Upper Back / Traps', MuscleGroup.back, 6, 12),
+  lats('Lats', MuscleGroup.back, 6, 16),
+  upperBack('Upper Back / Traps', MuscleGroup.back, 6, 16),
   spinalErectors('Spinal Erectors', MuscleGroup.back, 2, 6),
 
   // Legs
-  quads('Quads', MuscleGroup.legs, 6, 12),
-  hamstrings('Hamstrings', MuscleGroup.legs, 4, 10),
-  glutes('Glutes', MuscleGroup.legs, 4, 10),
+  quads('Quads', MuscleGroup.legs, 6, 16),
+  hamstrings('Hamstrings', MuscleGroup.legs, 6, 14),
+  glutes('Glutes', MuscleGroup.legs, 6, 14),
   calves('Calves', MuscleGroup.legs, 4, 10),
   adductorsAbductors('Adductors / Abductors', MuscleGroup.legs, 2, 6),
 
@@ -50,12 +50,12 @@ enum MuscleSubgroup {
   rearDelts('Rear Delts', MuscleGroup.shoulders, 4, 10),
 
   // Biceps
-  bicepsBrachii('Biceps Brachii', MuscleGroup.biceps, 6, 12),
+  bicepsBrachii('Biceps Brachii', MuscleGroup.biceps, 6, 14),
   brachialisForearms('Brachialis / Forearms', MuscleGroup.biceps, 2, 8),
 
   // Triceps
   tricepsLongHead('Long Head (Overhead)', MuscleGroup.triceps, 4, 8),
-  tricepsLateralMedial('Lateral / Medial Heads', MuscleGroup.triceps, 6, 10),
+  tricepsLateralMedial('Lateral / Medial Heads', MuscleGroup.triceps, 6, 14),
 
   // Core
   rectusAbdominis('Rectus Abdominis', MuscleGroup.core, 4, 10),
@@ -174,7 +174,8 @@ const Map<String, ExerciseSubgroupProfile> kBuiltInExerciseSubgroups = {
     synergistSubgroups: [
       MuscleSubgroup.hamstrings,
       MuscleSubgroup.glutes,
-      MuscleSubgroup.lats,
+      MuscleSubgroup.quads,
+      MuscleSubgroup.adductorsAbductors,
     ],
   ),
   'ex_barbell_row': ExerciseSubgroupProfile(
@@ -247,26 +248,42 @@ const Map<String, ExerciseSubgroupProfile> kBuiltInExerciseSubgroups = {
     ],
   ),
 
-  // Legs (21)
+  // Legs (21) — tandem subgroup crediting grounded in Rosa et al. (2023)
   'ex_barbell_back_squat': ExerciseSubgroupProfile(
     directSubgroups: [MuscleSubgroup.quads],
-    synergistSubgroups: [MuscleSubgroup.glutes],
+    synergistSubgroups: [
+      MuscleSubgroup.glutes,
+      MuscleSubgroup.adductorsAbductors,
+      MuscleSubgroup.spinalErectors,
+    ],
   ),
   'ex_romanian_deadlift': ExerciseSubgroupProfile(
     directSubgroups: [MuscleSubgroup.hamstrings, MuscleSubgroup.glutes],
-    synergistSubgroups: [MuscleSubgroup.spinalErectors],
+    synergistSubgroups: [
+      MuscleSubgroup.spinalErectors,
+      MuscleSubgroup.adductorsAbductors,
+    ],
   ),
   'ex_leg_press': ExerciseSubgroupProfile(
     directSubgroups: [MuscleSubgroup.quads],
-    synergistSubgroups: [MuscleSubgroup.glutes],
+    synergistSubgroups: [
+      MuscleSubgroup.glutes,
+      MuscleSubgroup.adductorsAbductors,
+    ],
   ),
   'ex_bulgarian_split_squat': ExerciseSubgroupProfile(
-    directSubgroups: [MuscleSubgroup.quads],
-    synergistSubgroups: [MuscleSubgroup.glutes],
+    directSubgroups: [MuscleSubgroup.quads, MuscleSubgroup.glutes],
+    synergistSubgroups: [
+      MuscleSubgroup.hamstrings,
+      MuscleSubgroup.adductorsAbductors,
+    ],
   ),
   'ex_goblet_squat': ExerciseSubgroupProfile(
     directSubgroups: [MuscleSubgroup.quads],
-    synergistSubgroups: [MuscleSubgroup.glutes],
+    synergistSubgroups: [
+      MuscleSubgroup.glutes,
+      MuscleSubgroup.adductorsAbductors,
+    ],
   ),
   'ex_leg_extension': ExerciseSubgroupProfile(
     directSubgroups: [MuscleSubgroup.quads],
@@ -283,7 +300,10 @@ const Map<String, ExerciseSubgroupProfile> kBuiltInExerciseSubgroups = {
   ),
   'ex_hack_squat': ExerciseSubgroupProfile(
     directSubgroups: [MuscleSubgroup.quads],
-    synergistSubgroups: [MuscleSubgroup.glutes],
+    synergistSubgroups: [
+      MuscleSubgroup.glutes,
+      MuscleSubgroup.adductorsAbductors,
+    ],
   ),
   'ex_single_leg_extension': ExerciseSubgroupProfile(
     directSubgroups: [MuscleSubgroup.quads],
@@ -309,11 +329,17 @@ const Map<String, ExerciseSubgroupProfile> kBuiltInExerciseSubgroups = {
   ),
   'ex_pendulum_squat': ExerciseSubgroupProfile(
     directSubgroups: [MuscleSubgroup.quads],
-    synergistSubgroups: [MuscleSubgroup.glutes],
+    synergistSubgroups: [
+      MuscleSubgroup.glutes,
+      MuscleSubgroup.adductorsAbductors,
+    ],
   ),
   'ex_barbell_hip_thrust': ExerciseSubgroupProfile(
     directSubgroups: [MuscleSubgroup.glutes],
-    synergistSubgroups: [MuscleSubgroup.hamstrings],
+    synergistSubgroups: [
+      MuscleSubgroup.hamstrings,
+      MuscleSubgroup.adductorsAbductors,
+    ],
   ),
   'ex_nordic_hamstring_curl': ExerciseSubgroupProfile(
     directSubgroups: [MuscleSubgroup.hamstrings],
@@ -655,6 +681,35 @@ const Set<String> kMultiJointLowerBodyCompoundIds = {
   'ex_goblet_squat',
   'ex_barbell_hip_thrust',
 };
+
+/// Single-joint isolation exercises that carry Pelland et al. (2026) synergist
+/// secondary muscle credit (e.g. Pec Deck -> Front Delts, Reverse Pec Deck ->
+/// Upper Back) while remaining biomechanically single-joint isolations
+/// (`0–1 RIR`, lower systemic fatigue, `5%/set` decay).
+const Set<String> kSingleJointIsolationWithSynergistIds = {
+  'ex_cable_chest_fly',
+  'ex_pec_deck_fly',
+  'ex_reverse_pec_deck',
+  'ex_rear_delt_fly',
+  'ex_cable_rear_delt_fly',
+  'ex_cable_face_pull',
+  'ex_db_shrug',
+  'ex_band_pull_apart',
+};
+
+/// Returns true when [exercise] is a single-joint isolation movement (0–1 RIR,
+/// lower systemic fatigue) rather than a multi-joint compound lift.
+bool isSingleJointIsolation(Exercise exercise) {
+  if (kMultiJointLowerBodyCompoundIds.contains(exercise.id)) return false;
+  if (kSingleJointIsolationWithSynergistIds.contains(exercise.id)) return true;
+  if (exercise.secondaryMuscles.isEmpty) return true;
+  // Multi-muscle barbell presses/pulls (e.g. Close-Grip Barbell Bench Press)
+  // are heavy compounds and should use 1–2 RIR rather than 0–1 RIR failure.
+  if (exercise.equipment == EquipmentType.barbell) return false;
+  return exercise.primaryMuscle == MuscleGroup.biceps ||
+      exercise.primaryMuscle == MuscleGroup.triceps ||
+      exercise.primaryMuscle == MuscleGroup.core;
+}
 
 /// Heavy compound cable stations that load in 2.5 kg steps (vs 1.25 kg
 /// isolation cables).

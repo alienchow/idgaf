@@ -1371,5 +1371,414 @@ void main() {
       // Both are at step index 1 with zero leg subgroup overlap -> identical fatigue drop!
       expect(squatAfterCardio, equals(squatAfterBench));
     });
+
+    test(
+        'composite macro bands classify Legs 25, Shoulders 18.5, Back 15, Core 6 as Optimal and Core 2 as Under-dosed',
+        () {
+      // Composite multi-muscle macros
+      expect(engine.classifyWeeklyVolume(25.0, MuscleGroup.legs),
+          equals(VolumeZone.optimal));
+      expect(engine.classifyWeeklyVolume(32.0, MuscleGroup.legs),
+          equals(VolumeZone.optimal));
+      expect(engine.classifyWeeklyVolume(34.0, MuscleGroup.legs),
+          equals(VolumeZone.highVolume));
+      expect(engine.classifyWeeklyVolume(40.0, MuscleGroup.legs),
+          equals(VolumeZone.diminishingReturns));
+      expect(engine.classifyWeeklyVolume(14.0, MuscleGroup.legs),
+          equals(VolumeZone.building));
+      expect(engine.classifyWeeklyVolume(3.0, MuscleGroup.legs),
+          equals(VolumeZone.belowMed));
+
+      expect(engine.classifyWeeklyVolume(18.5, MuscleGroup.shoulders),
+          equals(VolumeZone.optimal));
+      expect(engine.classifyWeeklyVolume(24.0, MuscleGroup.shoulders),
+          equals(VolumeZone.highVolume));
+      expect(engine.classifyWeeklyVolume(29.0, MuscleGroup.shoulders),
+          equals(VolumeZone.diminishingReturns));
+
+      expect(engine.classifyWeeklyVolume(15.0, MuscleGroup.back),
+          equals(VolumeZone.optimal));
+      expect(engine.classifyWeeklyVolume(22.0, MuscleGroup.back),
+          equals(VolumeZone.highVolume));
+      expect(engine.classifyWeeklyVolume(27.0, MuscleGroup.back),
+          equals(VolumeZone.diminishingReturns));
+
+      // Single-region Core: <4 Under-dosed, 4..<6 Building, 6..12 Optimal
+      expect(engine.classifyWeeklyVolume(2.0, MuscleGroup.core),
+          equals(VolumeZone.belowMed));
+      expect(engine.classifyWeeklyVolume(4.5, MuscleGroup.core),
+          equals(VolumeZone.building));
+      expect(engine.classifyWeeklyVolume(6.0, MuscleGroup.core),
+          equals(VolumeZone.optimal));
+      expect(engine.classifyWeeklyVolume(12.0, MuscleGroup.core),
+          equals(VolumeZone.optimal));
+    });
+
+    test(
+        'tandem leg subgroup crediting awards 0.5x adductorsAbductors from squats, leg press, split squats, RDLs, deadlifts, and hip thrusts (Rosa et al. 2023)',
+        () {
+      final catalog = ExerciseCatalog.builtInExercises;
+      Exercise ex(String id) => catalog.firstWhere((e) => e.id == id);
+
+      for (final id in [
+        'ex_leg_press',
+        'ex_hack_squat',
+        'ex_pendulum_squat',
+        'ex_goblet_squat',
+        'ex_barbell_back_squat',
+        'ex_bulgarian_split_squat',
+        'ex_romanian_deadlift',
+        'ex_barbell_deadlift',
+        'ex_barbell_hip_thrust',
+      ]) {
+        final profile = subgroupsForExercise(ex(id));
+        expect(
+          profile.synergistSubgroups,
+          contains(MuscleSubgroup.adductorsAbductors),
+          reason: '$id should credit adductorsAbductors as 0.5x synergist',
+        );
+      }
+
+      final bss = subgroupsForExercise(ex('ex_bulgarian_split_squat'));
+      expect(bss.directSubgroups,
+          containsAll([MuscleSubgroup.quads, MuscleSubgroup.glutes]));
+      expect(bss.synergistSubgroups,
+          containsAll([MuscleSubgroup.hamstrings, MuscleSubgroup.adductorsAbductors]));
+
+      final backSquat = subgroupsForExercise(ex('ex_barbell_back_squat'));
+      expect(
+        backSquat.synergistSubgroups,
+        containsAll([
+          MuscleSubgroup.glutes,
+          MuscleSubgroup.adductorsAbductors,
+          MuscleSubgroup.spinalErectors,
+        ]),
+      );
+
+      final deadlift = subgroupsForExercise(ex('ex_barbell_deadlift'));
+      expect(
+        deadlift.synergistSubgroups,
+        containsAll([
+          MuscleSubgroup.hamstrings,
+          MuscleSubgroup.glutes,
+          MuscleSubgroup.quads,
+          MuscleSubgroup.adductorsAbductors,
+        ]),
+      );
+    });
+
+    test(
+        'detectSubgroupGaps emits volume-neutral swap when parent macro is at/above maxOptimal and bounded add when headroom exists',
+        () {
+      final catalog = ExerciseCatalog.builtInExercises;
+
+      // 1. Saturated Legs macro (>= 32 sets from excess quad/glute lifts, 0 calves)
+      final quadHeavyRoutine = Routine(
+        id: 'r_quad_saturated',
+        name: 'Quad Heavy',
+        description: 'Saturated legs macro with zero calves',
+        environment: RoutineEnvironment.gym,
+        createdAt: now,
+        days: const [
+          TrainingDayTemplate(
+            id: 'd_leg_a',
+            name: 'Lower A',
+            focus: 'Legs',
+            exercises: [
+              TrainingDayExercise(
+                  exerciseId: 'ex_barbell_back_squat', targetSets: 6, targetReps: 6),
+              TrainingDayExercise(
+                  exerciseId: 'ex_leg_press', targetSets: 6, targetReps: 10),
+              TrainingDayExercise(
+                  exerciseId: 'ex_leg_extension', targetSets: 6, targetReps: 12),
+            ],
+          ),
+          TrainingDayTemplate(
+            id: 'd_leg_b',
+            name: 'Lower B',
+            focus: 'Legs',
+            exercises: [
+              TrainingDayExercise(
+                  exerciseId: 'ex_hack_squat', targetSets: 6, targetReps: 8),
+              TrainingDayExercise(
+                  exerciseId: 'ex_romanian_deadlift', targetSets: 6, targetReps: 8),
+              TrainingDayExercise(
+                  exerciseId: 'ex_single_leg_extension', targetSets: 4, targetReps: 12),
+            ],
+          ),
+        ],
+      );
+
+      final satVolumes = engine.computeFractionalWeeklyVolume(
+        activeRoutine: quadHeavyRoutine,
+        sessions: const [],
+        catalog: catalog,
+        now: now,
+      );
+      final legsMv =
+          satVolumes.firstWhere((m) => m.muscle == MuscleGroup.legs);
+      expect(legsMv.plannedFractionalSets, greaterThanOrEqualTo(32.0));
+
+      final satSuggestions = engine.detectSubgroupGaps(
+        activeRoutine: quadHeavyRoutine,
+        muscleVolumes: satVolumes,
+        catalog: catalog,
+        maxSuggestions: 10,
+      );
+      final legSuggestions = satSuggestions
+          .where((s) => s.subgroup.parent == MuscleGroup.legs)
+          .toList();
+      expect(legSuggestions, isNotEmpty);
+      for (final s in legSuggestions) {
+        // Must NEVER emit an `add` when Legs is already at/over 32-set ceiling!
+        expect(s.actionType, equals('swap'));
+        expect(s.replaceExerciseId, isNotNull);
+        expect(s.replaceExerciseName, isNotNull);
+      }
+
+      // 2. Macro with headroom (Chest at 12 sets, maxOptimal = 16 -> headroom 4)
+      final chestHeadroomRoutine = Routine(
+        id: 'r_chest_headroom',
+        name: 'Flat Chest Only',
+        description: 'Headroom for Upper Chest add',
+        environment: RoutineEnvironment.gym,
+        createdAt: now,
+        days: const [
+          TrainingDayTemplate(
+            id: 'd_push',
+            name: 'Push',
+            focus: 'Chest',
+            exercises: [
+              TrainingDayExercise(
+                  exerciseId: 'ex_barbell_bench_press', targetSets: 6, targetReps: 8),
+              TrainingDayExercise(
+                  exerciseId: 'ex_weighted_dip', targetSets: 6, targetReps: 10),
+            ],
+          ),
+        ],
+      );
+      final headroomVolumes = engine.computeFractionalWeeklyVolume(
+        activeRoutine: chestHeadroomRoutine,
+        sessions: const [],
+        catalog: catalog,
+        now: now,
+      );
+      final chestMv =
+          headroomVolumes.firstWhere((m) => m.muscle == MuscleGroup.chest);
+      expect(chestMv.plannedFractionalSets, equals(12.0));
+      final headroomSuggestions = engine.detectSubgroupGaps(
+        activeRoutine: chestHeadroomRoutine,
+        muscleVolumes: headroomVolumes,
+        catalog: catalog,
+        maxSuggestions: 19,
+      );
+      final upperChestAdd = headroomSuggestions.firstWhere(
+        (s) => s.subgroup == MuscleSubgroup.upperChest,
+      );
+      expect(upperChestAdd.actionType, equals('add'));
+      expect(
+        chestMv.plannedFractionalSets + upperChestAdd.recommendedSets,
+        lessThanOrEqualTo(chestMv.optimalMaxSets),
+      );
+    });
+
+    test(
+        'GymStore subgroup Inbox proposals persist Ignore, Reject (with audit entry), and Mark all read across reloads',
+        () async {
+      final storage = InMemoryStorage();
+      final store = GymStore(storage: storage, seedInitialData: true);
+      await store.init(now: now);
+
+      final initialActive = store.activeSubgroupSuggestions();
+      expect(initialActive, isNotEmpty);
+      expect(store.pendingInboxCount, equals(initialActive.length));
+      expect(store.hasPendingInbox, isTrue);
+
+      // 1. Reject first suggestion -> clears from active, logs rejected audit entry, persists
+      final first = initialActive.first;
+      final rejectedOk = await store.rejectSubgroupSuggestion(first);
+      expect(rejectedOk, isTrue);
+      expect(
+        store.activeSubgroupSuggestions().any((s) => s.suggestionKey == first.suggestionKey),
+        isFalse,
+      );
+      expect(
+        store.agentAuditLog.first.status,
+        equals(AgentAuditStatus.rejected),
+      );
+
+      // 2. Ignore second suggestion (if present) -> clears without audit entry
+      if (initialActive.length > 1) {
+        final second = initialActive[1];
+        final ignoredOk = await store.ignoreSubgroupSuggestion(second);
+        expect(ignoredOk, isTrue);
+        expect(
+          store.activeSubgroupSuggestions().any((s) => s.suggestionKey == second.suggestionKey),
+          isFalse,
+        );
+      }
+
+      // 3. Mark all read clears remaining subgroup proposals AND any pending audit proposals in 1 tap
+      await store.agentController.executeCommand(
+        'propose_adjustment',
+        {
+          'exerciseId': 'ex_barbell_bench_press',
+          'weightKg': 75.0,
+          'reps': 8,
+          'reason': 'Test pending audit proposal',
+        },
+      );
+      expect(store.pendingInboxCount, greaterThanOrEqualTo(1));
+      final cleared = await store.ignoreAllPendingProposals();
+      expect(cleared, greaterThanOrEqualTo(1));
+      expect(store.pendingInboxCount, equals(0));
+      expect(store.hasPendingInbox, isFalse);
+      expect(store.activeSubgroupSuggestions(), isEmpty);
+
+      // 4. Reload from storage -> dismissed keys persist, Inbox stays at 0 (zero infinite loop)
+      final reloaded = GymStore(storage: storage, seedInitialData: true);
+      await reloaded.init(now: now);
+      expect(reloaded.pendingInboxCount, equals(0));
+      expect(reloaded.hasPendingInbox, isFalse);
+      expect(reloaded.activeSubgroupSuggestions(), isEmpty);
+      expect(
+        reloaded.dismissedSubgroupSuggestionKeys,
+        contains(first.suggestionKey),
+      );
+    });
+
+    test(
+        'detectSubgroupGaps prevents ping-pong sibling cannibalization, enforces primaryMuscle == parent, and respects secondary-macro ceilings',
+        () {
+      final catalog = ExerciseCatalog.builtInExercises;
+
+      // 1. Sibling sitting RIGHT AT its floor (Quads 6/6, no surplus to spare)
+      //    plus saturated macro ceiling -> must NOT cannibalize Quads below 6!
+      final tightFloorRoutine = Routine(
+        id: 'r_tight_floor',
+        name: 'Tight Floor Legs',
+        description: 'Zero surplus on any leg sibling',
+        environment: RoutineEnvironment.gym,
+        createdAt: now,
+        days: const [
+          TrainingDayTemplate(
+            id: 'd_l1',
+            name: 'Lower',
+            focus: 'Legs',
+            exercises: [
+              // 6 sets leg extension (quads 6/6), 6 sets lying leg curl (hamstrings 6/6),
+              // 20 sets hip abductor (adductors 20/2 -> huge surplus!) -> total Legs = 32
+              TrainingDayExercise(
+                  exerciseId: 'ex_leg_extension', targetSets: 6, targetReps: 12),
+              TrainingDayExercise(
+                  exerciseId: 'ex_lying_leg_curl', targetSets: 6, targetReps: 12),
+              TrainingDayExercise(
+                  exerciseId: 'ex_hip_abductor_machine',
+                  targetSets: 10,
+                  targetReps: 15),
+              TrainingDayExercise(
+                  exerciseId: 'ex_hip_adductor_machine',
+                  targetSets: 10,
+                  targetReps: 15),
+            ],
+          ),
+        ],
+      );
+      final tightVols = engine.computeFractionalWeeklyVolume(
+        activeRoutine: tightFloorRoutine,
+        sessions: const [],
+        catalog: catalog,
+        now: now,
+      );
+      final tightSuggestions = engine.detectSubgroupGaps(
+        activeRoutine: tightFloorRoutine,
+        muscleVolumes: tightVols,
+        catalog: catalog,
+        maxSuggestions: 10,
+      );
+      final legSwaps = tightSuggestions
+          .where((s) => s.subgroup.parent == MuscleGroup.legs)
+          .toList();
+      expect(legSwaps, isNotEmpty);
+      for (final s in legSwaps) {
+        expect(s.actionType, equals('swap'));
+        // Must NEVER swap out Quads (6/6) or Hamstrings (6/6); only excess Adductors!
+        expect(
+          s.replaceExerciseId,
+          isNot(anyOf('ex_leg_extension', 'ex_lying_leg_curl')),
+        );
+        // Candidate must belong to parent macro (Legs)
+        final pickedEx =
+            catalog.firstWhere((e) => e.id == s.recommendedExerciseId);
+        expect(pickedEx.primaryMuscle, equals(MuscleGroup.legs));
+      }
+
+      // 2. ex_db_shrug is MuscleGroup.back (zero Shoulders ghost volume)
+      final shrug = catalog.firstWhere((e) => e.id == 'ex_db_shrug');
+      expect(shrug.primaryMuscle, equals(MuscleGroup.back));
+      expect(shrug.secondaryMuscles, isEmpty);
+      expect(isSingleJointIsolation(shrug), isTrue);
+
+      // 3. All 8 single-joint isolations with synergists classify as isolations
+      for (final id in kSingleJointIsolationWithSynergistIds) {
+        final ex = catalog.firstWhere((e) => e.id == id);
+        expect(isSingleJointIsolation(ex), isTrue, reason: '$id is isolation');
+      }
+
+      // 4. ex_back_extension is bodyweight
+      final backExt = catalog.firstWhere((e) => e.id == 'ex_back_extension');
+      expect(backExt.isBodyweight, isTrue);
+
+      // 5. High-BMI (>27) lifter without BF% uses adjusted reference mass (no 300g hyper-protein)
+      final highBmiNutrition = engine.computeNutritionTargets(
+        phase: TrainingPhaseType.cut,
+        profile: const UserProfile(
+          sex: BiologicalSex.male,
+          age: 35,
+          heightCm: 175.0,
+        ),
+        latestBodyMetric: BodyMetricEntry(
+          id: 'bm_high_bmi',
+          recordedAt: now,
+          weightKg: 130.0,
+        ),
+        weeklyTrainingDays: 4,
+      );
+      expect(highBmiNutrition.proteinTargetGrams, lessThan(220));
+      expect(
+        highBmiNutrition.proteinBasisLabel,
+        contains('Helms et al. 2014; Buechel et al. 2025'),
+      );
+    });
+
+    test(
+        'rejectSubgroupSuggestion is idempotent on double-tap and >160-char dismissed keys persist across reload',
+        () async {
+      final storage = InMemoryStorage();
+      final store = GymStore(storage: storage, seedInitialData: true);
+      await store.init(now: now);
+
+      final suggestions = store.activeSubgroupSuggestions();
+      expect(suggestions, isNotEmpty);
+      final first = suggestions.first;
+
+      final auditBefore = store.agentAuditLog.length;
+      final r1 = await store.rejectSubgroupSuggestion(first);
+      final r2 = await store.rejectSubgroupSuggestion(first);
+      expect(r1, isTrue);
+      expect(r2, isFalse);
+      expect(store.agentAuditLog.length, equals(auditBefore + 1));
+
+      // >160-char dismissed key round-trip in AppStateSnapshot
+      final longKey =
+          '${'r' * 70}:${'d' * 70}:adductorsAbductors:${'e' * 70}';
+      expect(longKey.length, greaterThan(200));
+      final snap = store.createSnapshot();
+      final json = snap.toJson();
+      json['dismissedSubgroupSuggestionKeys'] = [longKey];
+      final decoded = AppStateSnapshot.tryFromJson(json);
+      expect(decoded, isNotNull);
+      expect(decoded!.dismissedSubgroupSuggestionKeys, contains(longKey));
+    });
   });
 }

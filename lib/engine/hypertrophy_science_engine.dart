@@ -42,11 +42,11 @@ enum TrainingPhaseType {
 /// Weekly fractional-set volume classification per Pelland et al. (2026)
 /// *Sports Medicine* and Baz-Valle et al. (2022).
 enum VolumeZone {
-  belowMed('Below MED (<4)'),
+  belowMed('Under-dosed'),
   building('Building'),
   optimal('Optimal Hypertrophy'),
   highVolume('High Volume'),
-  diminishingReturns('Diminishing Returns (>20)');
+  diminishingReturns('Diminishing Returns');
 
   const VolumeZone(this.label);
   final String label;
@@ -104,7 +104,8 @@ class SubgroupFractionalVolume {
 }
 
 /// Actionable routine modifier suggestion to close an under-dosed anatomical
-/// subgroup gap (queued into Coach AI Inbox for 1-tap user approval).
+/// subgroup gap (surfaced directly as a Coach AI Inbox proposal for 1-tap
+/// Approve / Reject / Ignore).
 @immutable
 class SubgroupOptimizationSuggestion {
   const SubgroupOptimizationSuggestion({
@@ -142,6 +143,11 @@ class SubgroupOptimizationSuggestion {
   final int recommendedSets;
   final int recommendedReps;
   final String rationale;
+
+  /// Stable identity key for persisting dismissed/rejected/ignored subgroup
+  /// proposals across reloads.
+  String get suggestionKey =>
+      '$targetRoutineId:$targetDayId:${subgroup.name}:$recommendedExerciseId';
 
   Map<String, dynamic> toJson() => {
         'subgroup': subgroup.name,
@@ -497,7 +503,7 @@ class HypertrophyScienceEngine {
     'Singer et al. (2024) — Bayesian meta-analysis on rest-interval recovery & hypertrophy',
     'Spiering et al. (2021), JSCR — volume-halved (50% sets), load-maintained deload at 3–4 RIR',
     'Murphy & Koehler (2022) — energy-deficit strength retention & cut-phase volume management',
-    'Morton et al. (2018), Helms et al. (2014), Wycherley et al. (2012) — protein targets (g/kg BW & g/kg FFM)',
+    'Morton et al. (2018), Helms et al. (2014), Buechel et al. (2025) — protein targets (g/kg BW & g/kg FFM)',
     'Whittaker & Wu (2021) — dietary fat hormonal floor (>=20% kcal, >=0.6–0.7 g/kg)',
     'Burke et al. (2023) & Grgic et al. (2020) — creatine (3–5 g/day) & caffeine (2–3 mg/kg, <=400 mg)',
   ];
@@ -616,18 +622,38 @@ class HypertrophyScienceEngine {
     return VolumeZone.diminishingReturns;
   }
 
+  /// Returns the composite macro weekly fractional set target window for
+  /// [muscle]. Multi-muscle composite groups (`Legs`, `Shoulders`, `Back`) use
+  /// appropriately scaled windows while single-region groups follow Pelland et
+  /// al. (2026) directly.
+  static ({int minOptimal, int maxOptimal, int highMax}) macroVolumeBand(
+    MuscleGroup muscle,
+  ) {
+    return switch (muscle) {
+      MuscleGroup.legs => (minOptimal: 18, maxOptimal: 32, highMax: 38),
+      MuscleGroup.shoulders => (minOptimal: 12, maxOptimal: 22, highMax: 28),
+      MuscleGroup.back => (minOptimal: 12, maxOptimal: 20, highMax: 26),
+      MuscleGroup.chest => (minOptimal: 10, maxOptimal: 16, highMax: 20),
+      MuscleGroup.biceps => (minOptimal: 8, maxOptimal: 14, highMax: 20),
+      MuscleGroup.triceps => (minOptimal: 8, maxOptimal: 14, highMax: 20),
+      MuscleGroup.core => (minOptimal: 6, maxOptimal: 12, highMax: 18),
+      MuscleGroup.cardio ||
+      MuscleGroup.fullBody =>
+        (minOptimal: 8, maxOptimal: 12, highMax: 20),
+    };
+  }
+
   /// Classifies fractional weekly sets for [muscle] into its hypertrophy
   /// [VolumeZone].
   VolumeZone classifyWeeklyVolume(double fractionalSets, MuscleGroup muscle) {
-    final safeSets = fractionalSets.isFinite ? math.max(0.0, fractionalSets) : 0.0;
-    final isMajor = majorMuscles.contains(muscle);
-    final optMin = isMajor ? 10.0 : 8.0;
-    final optMax = isMajor ? 16.0 : 12.0;
+    final safeSets =
+        fractionalSets.isFinite ? math.max(0.0, fractionalSets) : 0.0;
+    final band = macroVolumeBand(muscle);
 
     if (safeSets < 4.0) return VolumeZone.belowMed;
-    if (safeSets < optMin) return VolumeZone.building;
-    if (safeSets <= optMax) return VolumeZone.optimal;
-    if (safeSets <= 20.0) return VolumeZone.highVolume;
+    if (safeSets < band.minOptimal) return VolumeZone.building;
+    if (safeSets <= band.maxOptimal) return VolumeZone.optimal;
+    if (safeSets <= band.highMax) return VolumeZone.highVolume;
     return VolumeZone.diminishingReturns;
   }
 
@@ -723,8 +749,9 @@ class HypertrophyScienceEngine {
 
     return trackedHypertrophyMuscles.map((muscle) {
       final isMajor = majorMuscles.contains(muscle);
-      final optMin = isMajor ? 10 : 8;
-      final optMax = isMajor ? 16 : 12;
+      final band = macroVolumeBand(muscle);
+      final optMin = band.minOptimal;
+      final optMax = band.maxOptimal;
 
       final pDir = plannedDirect[muscle]!;
       final pSyn = plannedSynergist[muscle]!;
@@ -790,7 +817,7 @@ class HypertrophyScienceEngine {
         VolumeZone.highVolume =>
           'High specialization volume ($pFrac sets/wk) — monitor recovery closely.',
         VolumeZone.diminishingReturns =>
-          'Above 20 fractional sets/wk — diminishing returns & excess fatigue risk (Baz-Valle 2022).',
+          'Above ${band.highMax} fractional sets/wk — diminishing returns & excess fatigue risk (Baz-Valle 2022).',
       };
 
       return MuscleVolumeStatus(
@@ -875,7 +902,12 @@ class HypertrophyScienceEngine {
     };
 
     // Collect all under-dosed subgroups.
-    final gaps = <({SubgroupFractionalVolume status, double score})>[];
+    final gaps = <({
+      SubgroupFractionalVolume status,
+      double effectiveBias,
+      double targetMin,
+      double score,
+    })>[];
     for (final mv in muscleVolumes) {
       for (final sg in mv.subgroups) {
         final rawBias = subgroupBiases[sg.subgroup.name];
@@ -900,7 +932,12 @@ class HypertrophyScienceEngine {
             : effectiveBias;
         final basePri = priorityRank[sg.subgroup] ?? 1.0;
         final score = deficit * biasBoost * basePri;
-        gaps.add((status: sg, score: score));
+        gaps.add((
+          status: sg,
+          effectiveBias: effectiveBias,
+          targetMin: targetMin,
+          score: score,
+        ));
       }
     }
 
@@ -909,97 +946,315 @@ class HypertrophyScienceEngine {
 
     final suggestions = <SubgroupOptimizationSuggestion>[];
     final usedExerciseIds = <String>{};
+    final usedSwapSlots = <String>{};
+    final catalogById = {for (final ex in catalog) ex.id: ex};
+    final macroByMuscle = {for (final mv in muscleVolumes) mv.muscle: mv};
+    final plannedMacroTotals = {
+      for (final mv in muscleVolumes) mv.muscle: mv.plannedFractionalSets,
+    };
+    final subgroupStatusByEnum = <MuscleSubgroup, SubgroupFractionalVolume>{
+      for (final mv in muscleVolumes)
+        for (final sg in mv.subgroups) sg.subgroup: sg,
+    };
+    final workingSubgroupSets = <MuscleSubgroup, double>{
+      for (final mv in muscleVolumes)
+        for (final sg in mv.subgroups) sg.subgroup: sg.plannedFractionalSets,
+    };
+    final effectiveSubgroupMin = <MuscleSubgroup, double>{
+      for (final mv in muscleVolumes)
+        for (final sg in mv.subgroups)
+          sg.subgroup: (() {
+            final rawBias = subgroupBiases[sg.subgroup.name];
+            if (rawBias != null && rawBias.isFinite) {
+              final eff = _round2(rawBias.clamp(0.50, 1.50));
+              return _round1((sg.subgroup.optimalMinSets * eff).clamp(2.0, 20.0));
+            }
+            return sg.optimalMinSets;
+          })(),
+    };
+
+    double macroMaxFor(MuscleGroup m) =>
+        (macroByMuscle[m]?.optimalMaxSets ?? macroVolumeBand(m).maxOptimal)
+            .toDouble();
+
+    bool wouldExceedSecondaryCeiling(
+      Exercise picked,
+      int sets, {
+      Exercise? replacing,
+    }) {
+      for (final sec in picked.secondaryMuscles.toSet()) {
+        if (sec == picked.primaryMuscle) continue;
+        if (!plannedMacroTotals.containsKey(sec)) continue;
+        final delta = 0.5 * sets -
+            (replacing != null &&
+                    replacing.secondaryMuscles.contains(sec) &&
+                    replacing.primaryMuscle != sec
+                ? 0.5 * sets
+                : 0.0);
+        if (delta > 0.0 &&
+            (plannedMacroTotals[sec]! + delta) > macroMaxFor(sec) + 1e-6) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    void applyProjectedDelta(Exercise ex, double setSign, int sets) {
+      final prof = subgroupsForExercise(ex);
+      final directSet = prof.directSubgroups.toSet();
+      for (final d in directSet) {
+        workingSubgroupSets[d] =
+            math.max(0.0, (workingSubgroupSets[d] ?? 0.0) + setSign * sets);
+      }
+      for (final syn in prof.synergistSubgroups.toSet()) {
+        if (directSet.contains(syn)) continue;
+        workingSubgroupSets[syn] = math.max(
+          0.0,
+          (workingSubgroupSets[syn] ?? 0.0) + setSign * 0.5 * sets,
+        );
+      }
+      if (plannedMacroTotals.containsKey(ex.primaryMuscle)) {
+        plannedMacroTotals[ex.primaryMuscle] = math.max(
+          0.0,
+          plannedMacroTotals[ex.primaryMuscle]! + setSign * sets,
+        );
+      }
+      for (final sec in ex.secondaryMuscles.toSet()) {
+        if (sec == ex.primaryMuscle) continue;
+        if (plannedMacroTotals.containsKey(sec)) {
+          plannedMacroTotals[sec] = math.max(
+            0.0,
+            plannedMacroTotals[sec]! + setSign * 0.5 * sets,
+          );
+        }
+      }
+    }
+
+    // Prefer high-stability cable/machine isolations for surgical gap filling.
+    int candScore(Exercise ex) {
+      var s = 0;
+      if (ex.equipment == EquipmentType.cable) s += 14;
+      if (ex.equipment == EquipmentType.machine) s += 12;
+      if (ex.equipment == EquipmentType.dumbbell) s += 8;
+      if (isSingleJointIsolation(ex)) s += 6; // low systemic fatigue
+      // Prefer science-backed staples for specific subgroups.
+      if (ex.id == 'ex_seated_leg_curl' ||
+          ex.id == 'ex_bayesian_cable_curl' ||
+          ex.id == 'ex_cable_lateral_raise' ||
+          ex.id == 'ex_overhead_cable_extension' ||
+          ex.id == 'ex_reverse_pec_deck' ||
+          ex.id == 'ex_incline_db_press' ||
+          ex.id == 'ex_cable_crunch') {
+        s += 10;
+      }
+      return s;
+    }
 
     for (final gap in gaps) {
       if (suggestions.length >= maxSuggestions) break;
       final sg = gap.status.subgroup;
+      final parent = sg.parent;
+      final currentSgSets =
+          workingSubgroupSets[sg] ?? gap.status.plannedFractionalSets;
+      final targetMin = gap.targetMin;
+      final effectiveBias = gap.effectiveBias;
+      // Skip if an earlier suggestion in this pass already closed this subgroup's gap.
+      if (targetMin - currentSgSets <= 0.49) continue;
 
-      // Pick the best target day: prefer a day that doesn't already have too
-      // many exercises and matches the parent muscle focus when possible.
-      TrainingDayTemplate? bestDay;
-      var bestDayScore = -999;
-      for (final day in activeRoutine.days) {
-        var dScore = 20 - day.exercises.length * 2;
-        final hasParentMuscle = day.exercises.any((slot) {
-          final ex = catalog.where((e) => e.id == slot.exerciseId).firstOrNull;
-          return ex != null && ex.primaryMuscle == sg.parent;
-        });
-        if (hasParentMuscle) dScore += 8;
-        if (dScore > bestDayScore) {
-          bestDayScore = dScore;
-          bestDay = day;
-        }
-      }
-      if (bestDay == null) continue;
+      final macroMax = macroMaxFor(parent);
+      final currentMacroTotal = plannedMacroTotals[parent] ?? 0.0;
+      final headroom = macroMax - currentMacroTotal;
 
-      final dayIds = bestDay.exercises.map((e) => e.exerciseId).toSet();
-
-      // Pick the highest-stimulus, environment-compatible catalog exercise
-      // whose directSubgroups covers `sg` and isn't already on `bestDay`.
-      final candidates = catalog.where((ex) {
-        if (ex.primaryMuscle == MuscleGroup.cardio) return false;
-        if (!allowedEquipment.contains(ex.equipment)) return false;
-        if (dayIds.contains(ex.id) || usedExerciseIds.contains(ex.id)) {
-          return false;
-        }
-        final prof = subgroupsForExercise(ex);
-        return prof.directSubgroups.contains(sg);
-      }).toList();
-
-      if (candidates.isEmpty) continue;
-
-      // Prefer high-stability cable/machine isolations for surgical gap filling.
-      int candScore(Exercise ex) {
-        var s = 0;
-        if (ex.equipment == EquipmentType.cable) s += 14;
-        if (ex.equipment == EquipmentType.machine) s += 12;
-        if (ex.equipment == EquipmentType.dumbbell) s += 8;
-        if (ex.secondaryMuscles.isEmpty) s += 6; // low systemic fatigue
-        // Prefer science-backed staples for specific subgroups.
-        if (ex.id == 'ex_seated_leg_curl' ||
-            ex.id == 'ex_bayesian_cable_curl' ||
-            ex.id == 'ex_cable_lateral_raise' ||
-            ex.id == 'ex_overhead_cable_extension' ||
-            ex.id == 'ex_reverse_pec_deck' ||
-            ex.id == 'ex_incline_db_press' ||
-            ex.id == 'ex_cable_crunch') {
-          s += 10;
-        }
-        return s;
-      }
-
-      candidates.sort((a, b) => candScore(b).compareTo(candScore(a)));
-      final picked = candidates.first;
-      usedExerciseIds.add(picked.id);
-
-      final deficitSets = (gap.status.optimalMinSets -
-              gap.status.plannedFractionalSets)
-          .ceil()
-          .clamp(2, 4);
-      final targetReps =
-          ((picked.defaultRepRangeMin + picked.defaultRepRangeMax) / 2).round();
-      final biasNote = gap.status.biasMultiplier > 1.01
-          ? ' (${gap.status.biasMultiplier.toStringAsFixed(2)}× priority bias)'
+      final rawDeficitSets = (targetMin - currentSgSets).ceil().clamp(2, 4);
+      final biasNote = effectiveBias > 1.01
+          ? ' (${effectiveBias.toStringAsFixed(2)}× priority bias)'
           : '';
 
-      suggestions.add(
-        SubgroupOptimizationSuggestion(
-          subgroup: sg,
-          biasMultiplier: gap.status.biasMultiplier,
-          currentPlannedSets: gap.status.plannedFractionalSets,
-          targetMinSets: gap.status.optimalMinSets,
-          actionType: 'add',
-          recommendedExerciseId: picked.id,
-          recommendedExerciseName: picked.name,
-          targetRoutineId: activeRoutine.id,
-          targetDayId: bestDay.id,
-          targetDayName: bestDay.name,
-          recommendedSets: deficitSets,
-          recommendedReps: targetReps,
-          rationale:
-              '${sg.label} at ${_round1(gap.status.plannedFractionalSets)}/${_round1(gap.status.optimalMinSets)} sets/wk$biasNote — add ${picked.name} ($deficitSets×$targetReps) to ${bestDay.name}.',
-        ),
-      );
+      if (headroom >= 2.0) {
+        // Parent macro has headroom: emit a bounded `add` that never exceeds
+        // the parent macro's `optimalMaxSets` ceiling.
+        final recommendedSets =
+            math.min(rawDeficitSets, headroom.floor()).clamp(2, 4);
+
+        TrainingDayTemplate? bestDay;
+        var bestDayScore = -999;
+        for (final day in activeRoutine.days) {
+          var dScore = 20 - day.exercises.length * 2;
+          final hasParentMuscle = day.exercises.any((slot) {
+            final ex = catalogById[slot.exerciseId];
+            return ex != null && ex.primaryMuscle == parent;
+          });
+          if (hasParentMuscle) dScore += 8;
+          if (dScore > bestDayScore) {
+            bestDayScore = dScore;
+            bestDay = day;
+          }
+        }
+        if (bestDay == null) continue;
+
+        final dayIds = bestDay.exercises.map((e) => e.exerciseId).toSet();
+        final allCandidates = catalog.where((ex) {
+          if (ex.primaryMuscle != parent) return false;
+          if (!allowedEquipment.contains(ex.equipment)) return false;
+          if (dayIds.contains(ex.id) || usedExerciseIds.contains(ex.id)) {
+            return false;
+          }
+          final prof = subgroupsForExercise(ex);
+          return prof.directSubgroups.contains(sg);
+        }).toList();
+        if (allCandidates.isEmpty) continue;
+
+        // Filter out candidates whose 0.5x synergist pushes a secondary macro
+        // past its optimalMaxSets ceiling.
+        final safeCandidates = allCandidates
+            .where((ex) => !wouldExceedSecondaryCeiling(ex, recommendedSets))
+            .toList();
+        if (safeCandidates.isEmpty) continue;
+
+        safeCandidates.sort((a, b) => candScore(b).compareTo(candScore(a)));
+        final picked = safeCandidates.first;
+        usedExerciseIds.add(picked.id);
+        applyProjectedDelta(picked, 1.0, recommendedSets);
+
+        final targetReps =
+            ((picked.defaultRepRangeMin + picked.defaultRepRangeMax) / 2)
+                .round();
+
+        suggestions.add(
+          SubgroupOptimizationSuggestion(
+            subgroup: sg,
+            biasMultiplier: effectiveBias,
+            currentPlannedSets: currentSgSets,
+            targetMinSets: targetMin,
+            actionType: 'add',
+            recommendedExerciseId: picked.id,
+            recommendedExerciseName: picked.name,
+            targetRoutineId: activeRoutine.id,
+            targetDayId: bestDay.id,
+            targetDayName: bestDay.name,
+            recommendedSets: recommendedSets,
+            recommendedReps: targetReps,
+            rationale:
+                '${sg.label} at ${_round1(currentSgSets)}/${_round1(targetMin)} sets/wk$biasNote — add ${picked.name} ($recommendedSets×$targetReps) to ${bestDay.name}.',
+          ),
+        );
+      } else {
+        // Parent macro is already at/above `optimalMaxSets` (or lacks 2-set
+        // headroom): emit a volume-neutral `swap` replacing a redundant lift
+        // from an already-saturated sibling subgroup WITHOUT dropping any
+        // sibling below its optimalMinSets floor (zero ping-pong loops).
+        ({
+          TrainingDayTemplate day,
+          TrainingDayExercise slot,
+          Exercise fromEx,
+          double score,
+        })? bestSwapSource;
+
+        for (final day in activeRoutine.days) {
+          for (final slot in day.exercises) {
+            final slotKey = '${day.id}:${slot.exerciseId}';
+            if (usedSwapSlots.contains(slotKey)) continue;
+            final ex = catalogById[slot.exerciseId];
+            if (ex == null || ex.primaryMuscle != parent) continue;
+            final prof = subgroupsForExercise(ex);
+            if (prof.directSubgroups.contains(sg)) continue;
+
+            final siblingDirect = prof.directSubgroups
+                .where((s) => s.parent == parent && s != sg)
+                .toList();
+            if (siblingDirect.isEmpty) continue;
+
+            var allSiblingsSafe = true;
+            var maxSiblingSurplus = -double.infinity;
+            var minPostSwapMargin = double.infinity;
+            for (final sib in siblingDirect) {
+              final st = subgroupStatusByEnum[sib];
+              if (st == null) continue;
+              final sibSets = workingSubgroupSets[sib] ?? st.plannedFractionalSets;
+              final sibMin = effectiveSubgroupMin[sib] ?? st.optimalMinSets;
+              final surplus = sibSets - sibMin;
+              final remainingAfter = sibSets - slot.targetSets;
+              final postMargin = remainingAfter - sibMin;
+              if (surplus <= 0.01 || remainingAfter < sibMin - 0.49) {
+                allSiblingsSafe = false;
+                break;
+              }
+              if (surplus > maxSiblingSurplus) maxSiblingSurplus = surplus;
+              if (postMargin < minPostSwapMargin) minPostSwapMargin = postMargin;
+            }
+            if (!allSiblingsSafe || !maxSiblingSurplus.isFinite) continue;
+
+            final swapScore = maxSiblingSurplus * 2.0 + minPostSwapMargin;
+            if (bestSwapSource == null || swapScore > bestSwapSource.score) {
+              bestSwapSource = (
+                day: day,
+                slot: slot,
+                fromEx: ex,
+                score: swapScore,
+              );
+            }
+          }
+        }
+
+        if (bestSwapSource == null) continue;
+
+        final swapDay = bestSwapSource.day;
+        final swapSlot = bestSwapSource.slot;
+        final fromEx = bestSwapSource.fromEx;
+        final dayIds = swapDay.exercises.map((e) => e.exerciseId).toSet();
+
+        final allCandidates = catalog.where((ex) {
+          if (ex.primaryMuscle != parent) return false;
+          if (!allowedEquipment.contains(ex.equipment)) return false;
+          if (ex.id == fromEx.id ||
+              dayIds.contains(ex.id) ||
+              usedExerciseIds.contains(ex.id)) {
+            return false;
+          }
+          final prof = subgroupsForExercise(ex);
+          return prof.directSubgroups.contains(sg);
+        }).toList();
+        if (allCandidates.isEmpty) continue;
+
+        final safeCandidates = allCandidates
+            .where(
+              (ex) => !wouldExceedSecondaryCeiling(
+                ex,
+                swapSlot.targetSets,
+                replacing: fromEx,
+              ),
+            )
+            .toList();
+        if (safeCandidates.isEmpty) continue;
+
+        safeCandidates.sort((a, b) => candScore(b).compareTo(candScore(a)));
+        final picked = safeCandidates.first;
+        usedExerciseIds.add(picked.id);
+        usedSwapSlots.add('${swapDay.id}:${swapSlot.exerciseId}');
+        applyProjectedDelta(fromEx, -1.0, swapSlot.targetSets);
+        applyProjectedDelta(picked, 1.0, swapSlot.targetSets);
+
+        suggestions.add(
+          SubgroupOptimizationSuggestion(
+            subgroup: sg,
+            biasMultiplier: effectiveBias,
+            currentPlannedSets: currentSgSets,
+            targetMinSets: targetMin,
+            actionType: 'swap',
+            recommendedExerciseId: picked.id,
+            recommendedExerciseName: picked.name,
+            replaceExerciseId: fromEx.id,
+            replaceExerciseName: fromEx.name,
+            targetRoutineId: activeRoutine.id,
+            targetDayId: swapDay.id,
+            targetDayName: swapDay.name,
+            recommendedSets: swapSlot.targetSets,
+            recommendedReps: swapSlot.targetReps,
+            rationale:
+                '${sg.label} at ${_round1(currentSgSets)}/${_round1(targetMin)} sets/wk$biasNote while ${parent.label} is at its ${macroMax.round()}-set cap — swap ${fromEx.name} → ${picked.name} (${swapSlot.targetSets}×${swapSlot.targetReps}) on ${swapDay.name} (volume-neutral).',
+          ),
+        );
+      }
     }
 
     return suggestions;
@@ -1288,14 +1543,23 @@ class HypertrophyScienceEngine {
     final String scaleRateLabel;
     final String rationale;
 
+    // When BF% is unknown on high-BMI lifters (BMI > 27), scale g/kg BW
+    // protein off an adjusted reference mass to prevent adipose-inflated
+    // hyper-protein targets (>=35% kcal drops testosterone, Whittaker 2022).
+    final heightM = safeHeightCm / 100.0;
+    final bmi = weightKg / (heightM * heightM);
+    final w25 = 25.0 * heightM * heightM;
+    final proteinMassKg =
+        (ffmKg == null && bmi > 27.0) ? w25 + 0.25 * (weightKg - w25) : weightKg;
+
     switch (phase) {
       case TrainingPhaseType.bulk:
         calorieDelta = (maintenanceKcal * 0.075).round().clamp(150, 300);
         targetKcal = maintenanceKcal + calorieDelta;
         usedFfm = false;
-        proteinMinG = (weightKg * 1.6).round();
-        proteinMaxG = (weightKg * 2.0).round();
-        proteinTargetG = (weightKg * 1.8).round();
+        proteinMinG = (proteinMassKg * 1.6).round();
+        proteinMaxG = (proteinMassKg * 2.0).round();
+        proteinTargetG = (proteinMassKg * 1.8).round();
         proteinBasis = '1.6–2.0 g/kg BW (Morton et al. 2018)';
         fatFloorG = (weightKg * 0.7).round();
         fatMinG = math.max(fatFloorG, (targetKcal * 0.25 / 9.0).round());
@@ -1318,10 +1582,10 @@ class HypertrophyScienceEngine {
           proteinBasis = '2.3–3.1 g/kg FFM (Helms et al. 2014)';
         } else {
           usedFfm = false;
-          proteinMinG = (weightKg * 2.0).round();
-          proteinMaxG = (weightKg * 2.4).round();
-          proteinTargetG = (weightKg * 2.2).round();
-          proteinBasis = '2.0–2.4 g/kg BW (Wycherley et al. 2012)';
+          proteinMinG = (proteinMassKg * 2.0).round();
+          proteinMaxG = (proteinMassKg * 2.4).round();
+          proteinTargetG = (proteinMassKg * 2.2).round();
+          proteinBasis = '2.0–2.4 g/kg BW (Helms et al. 2014; Buechel et al. 2025)';
         }
         fatFloorG = (weightKg * 0.6).round();
         fatMinG = math.max(fatFloorG, (targetKcal * 0.20 / 9.0).round());
@@ -1334,10 +1598,11 @@ class HypertrophyScienceEngine {
         calorieDelta = 0;
         targetKcal = maintenanceKcal;
         usedFfm = false;
-        proteinMinG = (weightKg * 1.8).round();
-        proteinMaxG = (weightKg * 2.2).round();
-        proteinTargetG = (weightKg * 2.0).round();
-        proteinBasis = '1.8–2.2 g/kg BW (Morton et al. 2018)';
+        proteinMinG = (proteinMassKg * 1.8).round();
+        proteinMaxG = (proteinMassKg * 2.2).round();
+        proteinTargetG = (proteinMassKg * 2.0).round();
+        proteinBasis =
+            '1.8–2.2 g/kg BW (Morton et al. 2018; Murphy & Koehler 2022)';
         fatFloorG = (weightKg * 0.7).round();
         fatMinG = math.max(fatFloorG, (targetKcal * 0.23 / 9.0).round());
         fatTargetG = math.max(fatFloorG, (targetKcal * 0.25 / 9.0).round());

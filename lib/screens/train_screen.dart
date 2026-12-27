@@ -438,9 +438,7 @@ class _TrainScreenState extends State<TrainScreen> {
     );
     final weeklyGoal = routine.days.isNotEmpty ? routine.days.length : 4;
     final sessionProgress = (weekSessions.length / weeklyGoal).clamp(0.08, 1.0);
-    final pendingProposals = store.agentAuditLog
-        .where((e) => e.status == AgentAuditStatus.proposed)
-        .length;
+    final pendingProposals = store.pendingInboxCount;
 
     String formatVolume(double kg) {
       final v = unit.fromKg(kg);

@@ -579,6 +579,20 @@ class RoutineEvolutionEngine {
           .where((m) => current.secondaryMuscles.contains(m))
           .length;
       s += overlap * 5;
+      // Composite multi-muscle subgroup affinity: keep stalled Quads -> Quads,
+      // Hamstrings -> Hamstrings, Calves -> Calves, Side Delts -> Side Delts.
+      const compositeMacros = {
+        MuscleGroup.legs,
+        MuscleGroup.shoulders,
+        MuscleGroup.back,
+      };
+      if (compositeMacros.contains(current.primaryMuscle)) {
+        final curProf = subgroupsForExercise(current);
+        final candProf = subgroupsForExercise(c);
+        if (candProf.directSubgroups.any(curProf.directSubgroups.contains)) {
+          s += 35.0;
+        }
+      }
       // Subgroup-coverage bonus: prioritize candidates whose directSubgroups
       // close under-dosed (and especially high-bias) anatomical subgroups.
       if (underDosedSubgroups.isNotEmpty) {
@@ -1097,9 +1111,18 @@ class RoutineEvolutionEngine {
           referenceWeightKg: baseWeight,
         );
         final relJump = baseWeight > 0 ? inc / baseWeight : 0.0;
-        // If a single plate/dumbbell jump is > 8% and we have room inside the
-        // hypertrophy rep range, progress +1 rep first (double progression).
-        if (relJump > 0.08 && baseReps < exercise.defaultRepRangeMax) {
+        final isCompoundLoad = !isSingleJointIsolation(exercise) &&
+            (exercise.equipment == EquipmentType.barbell ||
+                kMultiJointLowerBodyCompoundIds.contains(exercise.id));
+        final smallStepExceeds5Pct = isCompoundLoad && relJump > 0.05;
+        final doubleProgRepCap = smallStepExceeds5Pct
+            ? (exercise.defaultRepRangeMax + 2).clamp(1, 50)
+            : exercise.defaultRepRangeMax;
+        // If a single plate/dumbbell jump is > 8% (or > 5% on a light compound)
+        // and we have room inside the hypertrophy rep range, progress +1 rep
+        // first (double progression).
+        if ((relJump > 0.08 || smallStepExceeds5Pct) &&
+            baseReps < doubleProgRepCap) {
           final nextReps = (baseReps + 1).clamp(1, 50);
           if (nextReps > baseReps) {
             final proposedConf = progressionEngine.completionProbabilityFor(
@@ -1171,25 +1194,50 @@ class RoutineEvolutionEngine {
           exercise,
         );
         if (nextWeight.isFinite && nextWeight > baseWeight) {
-          final proposedConf = progressionEngine.completionProbabilityFor(
-            proposedWeightKg: nextWeight,
-            desiredReps: baseReps,
-            estimated1RmKg: mlBaseline.estimated1RmKg,
-            slope: mlBaseline.personalizedSlope,
-            fatigueScore: mlBaseline.fatigueScore,
-          );
-
-          // Guardrail 1: Strict 90% confidence gate.
-          if (proposedConf < minProgressionConfidence) {
-            return holdForConfidence(proposedConf);
-          }
-
-          // Guardrail 2: Max 5% single-step cap on barbell/leg compounds.
-          final isCompoundLoad = exercise.equipment == EquipmentType.barbell ||
-              exercise.primaryMuscle == MuscleGroup.legs;
+          // Guardrail 2: Max 5% single-step cap on multi-joint barbell/lower-body
+          // compounds. When the smallest available plate jump exceeds 5% AND the
+          // lifter has already built rep headroom (>= defaultRepRangeMax + 2),
+          // step up +1 increment and reset target reps to defaultRepRangeMin at
+          // >= 90% confidence (double progression).
           if (isCompoundLoad &&
               baseWeight > 0 &&
               (nextWeight - baseWeight) / baseWeight > 0.05) {
+            if (baseReps >= doubleProgRepCap) {
+              final resetReps = exercise.defaultRepRangeMin.clamp(1, 50);
+              final resetConf = progressionEngine.completionProbabilityFor(
+                proposedWeightKg: nextWeight,
+                desiredReps: resetReps,
+                estimated1RmKg: mlBaseline.estimated1RmKg,
+                slope: mlBaseline.personalizedSlope,
+                fatigueScore: mlBaseline.fatigueScore,
+              );
+              if (resetConf < minProgressionConfidence) {
+                return holdForConfidence(resetConf);
+              }
+              return ExerciseDayAdjustment(
+                exerciseId: exercise.id,
+                exerciseName: exercise.name,
+                action: DayAdjustmentAction.readyToProgress,
+                currentSets: baseSets,
+                recommendedSets: baseSets,
+                currentReps: baseReps,
+                recommendedReps: resetReps,
+                currentWeightKg: baseWeight,
+                recommendedWeightKg: nextWeight,
+                recentSessionsUsed: recentPeaks.length,
+                recentWindowDays: recentWindowDays,
+                confidence: resetConf,
+                rationale:
+                    'Built rep headroom ($baseReps reps at ${baseWeight.toStringAsFixed(1)} kg, ${(resetConf * 100).round()}% confidence) — stepping up to ${nextWeight.toStringAsFixed(1)} kg × $resetReps.',
+              );
+            }
+            final holdConf = progressionEngine.completionProbabilityFor(
+              proposedWeightKg: nextWeight,
+              desiredReps: baseReps,
+              estimated1RmKg: mlBaseline.estimated1RmKg,
+              slope: mlBaseline.personalizedSlope,
+              fatigueScore: mlBaseline.fatigueScore,
+            );
             return ExerciseDayAdjustment(
               exerciseId: exercise.id,
               exerciseName: exercise.name,
@@ -1202,10 +1250,23 @@ class RoutineEvolutionEngine {
               recommendedWeightKg: baseWeight,
               recentSessionsUsed: recentPeaks.length,
               recentWindowDays: recentWindowDays,
-              confidence: proposedConf,
+              confidence: holdConf,
               rationale:
                   'Holding steady at ${baseWeight.toStringAsFixed(1)} kg — next plate jump exceeds the 5% safe compound progression limit; build rep headroom first.',
             );
+          }
+
+          final proposedConf = progressionEngine.completionProbabilityFor(
+            proposedWeightKg: nextWeight,
+            desiredReps: baseReps,
+            estimated1RmKg: mlBaseline.estimated1RmKg,
+            slope: mlBaseline.personalizedSlope,
+            fatigueScore: mlBaseline.fatigueScore,
+          );
+
+          // Guardrail 1: Strict 90% confidence gate.
+          if (proposedConf < minProgressionConfidence) {
+            return holdForConfidence(proposedConf);
           }
 
           // Guardrail 3: Bodyweight realism ceiling (no exceeding natural

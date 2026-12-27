@@ -700,8 +700,9 @@ class ProgressionEngine {
         if (candidateWeight > oneIncCap) {
           candidateWeight = oneIncCap;
         }
-        final isCompoundLoad = exercise.equipment == EquipmentType.barbell ||
-            exercise.primaryMuscle == MuscleGroup.legs;
+        final isCompoundLoad = !_isIsolationExercise(exercise) &&
+            (exercise.equipment == EquipmentType.barbell ||
+                kMultiJointLowerBodyCompoundIds.contains(exercise.id));
         if (isCompoundLoad) {
           final fivePctCap =
               snapDownWeightKg(baselineWorkingWeight * 1.05, exercise);
@@ -1302,16 +1303,8 @@ class ProgressionEngine {
     return lagSessions >= 1;
   }
 
-  bool _isIsolationExercise(Exercise exercise) {
-    if (kMultiJointLowerBodyCompoundIds.contains(exercise.id)) return false;
-    if (exercise.secondaryMuscles.isEmpty) return true;
-    // Multi-muscle barbell presses/pulls (e.g. Close-Grip Barbell Bench Press)
-    // are heavy compounds and should use 1–2 RIR rather than 0–1 RIR failure.
-    if (exercise.equipment == EquipmentType.barbell) return false;
-    return exercise.primaryMuscle == MuscleGroup.biceps ||
-        exercise.primaryMuscle == MuscleGroup.triceps ||
-        exercise.primaryMuscle == MuscleGroup.core;
-  }
+  bool _isIsolationExercise(Exercise exercise) =>
+      isSingleJointIsolation(exercise);
 
   /// Science- and AI-driven warm-up planner grounded in peer-reviewed
   /// exercise science (Ribeiro et al. 2020/2021; Re-Warm-Up Sports 2025;
@@ -1327,6 +1320,8 @@ class ProgressionEngine {
     bool muscleAlreadyWarmed = false,
     Set<MuscleGroup> warmedPrimaryMuscles = const {},
     Set<MuscleGroup> warmedSynergistMuscles = const {},
+    Set<MuscleSubgroup> warmedDirectSubgroups = const {},
+    Set<MuscleSubgroup> warmedSynergistSubgroups = const {},
     double? estimated1RmKg,
     double fatigueScore = 0.0,
     bool firstSetLagDetected = false,
@@ -1337,10 +1332,16 @@ class ProgressionEngine {
         : 0.0;
     final safeFatigue =
         fatigueScore.isFinite ? fatigueScore.clamp(0.0, 1.0) : 0.0;
-    final primaryWarmed =
-        muscleAlreadyWarmed || warmedPrimaryMuscles.contains(exercise.primaryMuscle);
-    final synergistWarmed =
-        warmedSynergistMuscles.contains(exercise.primaryMuscle);
+    final hasSubgroupContext =
+        warmedDirectSubgroups.isNotEmpty || warmedSynergistSubgroups.isNotEmpty;
+    final exSubgroups = subgroupsForExercise(exercise);
+    final primaryWarmed = muscleAlreadyWarmed ||
+        (hasSubgroupContext
+            ? exSubgroups.directSubgroups.any(warmedDirectSubgroups.contains)
+            : warmedPrimaryMuscles.contains(exercise.primaryMuscle));
+    final synergistWarmed = hasSubgroupContext
+        ? exSubgroups.directSubgroups.any(warmedSynergistSubgroups.contains)
+        : warmedSynergistMuscles.contains(exercise.primaryMuscle);
     final isIsolation = _isIsolationExercise(exercise);
     final muscleLabel = exercise.primaryMuscle.label.toLowerCase();
 
@@ -1850,22 +1851,25 @@ class ProgressionEngine {
     final slope = (personalizedSlope != null && personalizedSlope.isFinite)
         ? personalizedSlope.clamp(0.014, 0.048)
         : priorSlopePerRep;
-    final baseIntensity = personalizedIntensityForReps(safeTargetReps, slope);
+    final effectiveTargetReps =
+        isDeload ? math.max(1, safeTargetReps - 2) : safeTargetReps;
+    final baseIntensity =
+        personalizedIntensityForReps(effectiveTargetReps, slope);
 
     int estimateRepGainForBackoff(double backoffWeightKg) {
       if (snappedSet1Weight <= 0 || backoffWeightKg >= snappedSet1Weight) {
         return 0;
       }
       final targetInt = baseIntensity * (backoffWeightKg / snappedSet1Weight);
-      var recoveredReps = safeTargetReps;
-      for (var r = safeTargetReps + 1; r <= safeTargetReps + 8; r++) {
+      var recoveredReps = effectiveTargetReps;
+      for (var r = effectiveTargetReps + 1; r <= effectiveTargetReps + 8; r++) {
         if (personalizedIntensityForReps(r, slope) >= targetInt) {
           recoveredReps = r;
         } else {
           break;
         }
       }
-      return math.max(1, recoveredReps - safeTargetReps);
+      return math.max(1, recoveredReps - effectiveTargetReps);
     }
 
     final targets = <SequentialSetTarget>[];
@@ -1878,12 +1882,12 @@ class ProgressionEngine {
           SequentialSetTarget(
             setIndex: 0,
             weightKg: snappedSet1Weight,
-            targetReps: safeTargetReps,
+            targetReps: effectiveTargetReps,
             targetRirLabel: rirLabel,
             predictedFatigueDropPct: 0.0,
             isBackoffForRepRange: false,
             rationale:
-                'Set 1 anchor at $loadText × $safeTargetReps ($rirLabel, ${safeRest}s rest).',
+                'Set 1 anchor at $loadText × $effectiveTargetReps ($rirLabel, ${safeRest}s rest).',
           ),
         );
         continue;
@@ -1894,7 +1898,7 @@ class ProgressionEngine {
       final dropPct =
           double.parse(((1.0 - retention) * 100.0).toStringAsFixed(1));
       final predictedRepsAtSet1 =
-          (safeTargetReps * retention).round().clamp(1, safeTargetReps);
+          (effectiveTargetReps * retention).round().clamp(1, effectiveTargetReps);
 
       if (!isWeighted ||
           snappedSet1Weight <= 0 ||
