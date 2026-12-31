@@ -46,6 +46,8 @@ class ActiveExerciseCard extends StatefulWidget {
     this.dragIndex,
     this.isReorderMode = false,
     this.isBeingDragged = false,
+    this.supersetGroupId,
+    this.finalSetDrop = false,
   });
 
   final GymStore store;
@@ -61,6 +63,8 @@ class ActiveExerciseCard extends StatefulWidget {
   final int? dragIndex;
   final bool isReorderMode;
   final bool isBeingDragged;
+  final String? supersetGroupId;
+  final bool finalSetDrop;
 
   @override
   State<ActiveExerciseCard> createState() => _ActiveExerciseCardState();
@@ -514,6 +518,141 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
             ],
           ),
 
+          // Superset & Final-Set Drop badges
+          if ((widget.supersetGroupId != null &&
+                  widget.supersetGroupId!.trim().isNotEmpty) ||
+              widget.finalSetDrop) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                if (widget.supersetGroupId != null &&
+                    widget.supersetGroupId!.trim().isNotEmpty)
+                  Container(
+                    key: Key('active-ex-superset-${widget.log.exerciseId}'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.semanticInfoTint,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'Superset ${widget.supersetGroupId!.trim()}',
+                      style: IronIQTheme.tabularNumeric.copyWith(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: palette.semanticInfo,
+                      ),
+                    ),
+                  ),
+                if (widget.finalSetDrop)
+                  Container(
+                    key: Key('active-ex-drop-${widget.log.exerciseId}'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.accentSignalTint,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'Drop Set (+1)',
+                      style: IronIQTheme.tabularNumeric.copyWith(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: palette.accentSignal,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+
+          // Inline Injury Guard chip (1-tap access to joint-safe Busy Gym Backups)
+          Builder(
+            builder: (ctx) {
+              final injuryAdj =
+                  store.injuryAdjustmentForExercise(widget.log.exerciseId);
+              if (!injuryAdj.isAffected) return const SizedBox.shrink();
+              final (Color chipBg, Color chipFg) =
+                  injuryAdj.loadMultiplier <= 0.55
+                      ? (palette.semanticDangerTint, palette.semanticDanger)
+                      : injuryAdj.avoidRecommended
+                          ? (
+                              palette.semanticWarningTint,
+                              palette.semanticWarning,
+                            )
+                          : (palette.semanticInfoTint, palette.semanticInfo);
+              final actionLabel =
+                  injuryAdj.avoidRecommended ? 'Swap' : 'Alternatives';
+              return Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Material(
+                  key: Key('active-ex-injury-guard-${widget.log.exerciseId}'),
+                  color: chipBg,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: BorderSide(color: chipFg.withValues(alpha: 0.35)),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => setState(() => _showBackups = !_showBackups),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.healing_rounded,
+                              size: 16,
+                              color: chipFg,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                injuryAdj.headline,
+                                softWrap: true,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  height: 1.3,
+                                  fontWeight: FontWeight.w600,
+                                  color: chipFg,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              actionLabel,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: chipFg,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.swap_horiz_rounded,
+                              size: 15,
+                              color: chipFg,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+
           // Quiet "Swapped for today · Restore" pill + AI Coach rationale
           if (widget.log.isSwappedForToday) ...[
             const SizedBox(height: 10),
@@ -655,12 +794,65 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                         ),
                         const SizedBox(height: 10),
                         if (backups.isEmpty)
-                          Padding(
-                            padding: EdgeInsets.symmetric(vertical: 8),
-                            child: Text(
-                              'No unused backups available for this muscle group.',
-                              style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
-                            ),
+                          Builder(
+                            builder: (ctx) {
+                              final p = IronIQPalette.of(ctx);
+                              final injAdj = store.injuryAdjustmentForExercise(
+                                widget.log.exerciseId,
+                              );
+                              if (injAdj.isAffected) {
+                                final injLabel =
+                                    injAdj.triggeringInjury?.displayLabel ??
+                                        'joint';
+                                return Container(
+                                  key: Key(
+                                    'busy-gym-backups-injury-empty-${widget.log.exerciseId}',
+                                  ),
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: p.semanticWarningTint,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: p.semanticWarning
+                                          .withValues(alpha: 0.35),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Icon(
+                                        Icons.healing_rounded,
+                                        size: 16,
+                                        color: p.semanticWarning,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          'All same-muscle backups stress your injured $injLabel — lighten load, rest, or skip today.',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            height: 1.35,
+                                            fontWeight: FontWeight.w500,
+                                            color: p.inkPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }
+                              return Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 8),
+                                child: Text(
+                                  'No unused backups available for this muscle group.',
+                                  style: IronIQTheme.bodySecondary
+                                      .copyWith(color: p.inkSecondary),
+                                ),
+                              );
+                            },
                           )
                         else
                           ...backups.asMap().entries.map((entry) {

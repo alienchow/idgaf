@@ -58,6 +58,9 @@ class AppStateSnapshot {
     this.userProfile = const UserProfile(),
     this.aiRecommendationsEnabled = true,
     this.subgroupBiases = const {},
+    this.ignoredSubgroups = const {},
+    this.maxSetsPerDay,
+    this.maxSessionMinutes,
     this.dismissedSubgroupSuggestionKeys = const {},
   });
 
@@ -80,6 +83,9 @@ class AppStateSnapshot {
   final UserProfile userProfile;
   final bool aiRecommendationsEnabled;
   final Map<String, double> subgroupBiases;
+  final Set<String> ignoredSubgroups;
+  final int? maxSetsPerDay;
+  final int? maxSessionMinutes;
   final Set<String> dismissedSubgroupSuggestionKeys;
 
   Map<String, dynamic> toJson() => {
@@ -100,6 +106,9 @@ class AppStateSnapshot {
         'userProfile': userProfile.toJson(),
         'aiRecommendationsEnabled': aiRecommendationsEnabled,
         'subgroupBiases': subgroupBiases,
+        'ignoredSubgroups': ignoredSubgroups.toList()..sort(),
+        if (maxSetsPerDay != null) 'maxSetsPerDay': maxSetsPerDay,
+        if (maxSessionMinutes != null) 'maxSessionMinutes': maxSessionMinutes,
         'dismissedSubgroupSuggestionKeys':
             dismissedSubgroupSuggestionKeys.toList(),
       };
@@ -227,6 +236,28 @@ class AppStateSnapshot {
         }
       }
 
+      final rawIgnoredSubgroups = json['ignoredSubgroups'];
+      final ignoredSubgroups = <String>{};
+      if (rawIgnoredSubgroups is List) {
+        for (final rawName in rawIgnoredSubgroups) {
+          if (rawName is String && validSubgroupNames.contains(rawName)) {
+            ignoredSubgroups.add(rawName);
+          }
+        }
+      }
+
+      final rawMaxSets = json['maxSetsPerDay'];
+      final int? maxSetsPerDay =
+          rawMaxSets is num && rawMaxSets.isFinite
+              ? rawMaxSets.toInt().clamp(6, 40)
+              : null;
+
+      final rawMaxMinutes = json['maxSessionMinutes'];
+      final int? maxSessionMinutes =
+          rawMaxMinutes is num && rawMaxMinutes.isFinite
+              ? rawMaxMinutes.toInt().clamp(20, 180)
+              : null;
+
       final rawDismissedSubgroupKeys = json['dismissedSubgroupSuggestionKeys'];
       final dismissedSubgroupSuggestionKeys = <String>{};
       if (rawDismissedSubgroupKeys is List) {
@@ -274,6 +305,9 @@ class AppStateSnapshot {
             : const UserProfile(),
         aiRecommendationsEnabled: json['aiRecommendationsEnabled'] != false,
         subgroupBiases: subgroupBiases,
+        ignoredSubgroups: ignoredSubgroups,
+        maxSetsPerDay: maxSetsPerDay,
+        maxSessionMinutes: maxSessionMinutes,
         dismissedSubgroupSuggestionKeys: dismissedSubgroupSuggestionKeys,
       );
     } catch (_) {

@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../engine/injury_load_engine.dart';
+
 enum ProgressionAggressiveness {
   conservative('Conservative', 0.0125),
   balanced('Balanced', 0.025),
@@ -43,6 +45,7 @@ class SetPrediction {
     required this.rationale,
     required this.source,
     this.personalizedSlope,
+    this.injuryAdjustment,
   });
 
   final String exerciseId;
@@ -58,6 +61,9 @@ class SetPrediction {
   final String rationale;
   final PredictionSource source;
   final double? personalizedSlope;
+  final InjuryAdjustment? injuryAdjustment;
+
+  String? get injuryBanner => injuryAdjustment?.bannerText;
 
   Map<String, dynamic> toJson() => {
         'exerciseId': exerciseId,
@@ -73,6 +79,8 @@ class SetPrediction {
         'rationale': rationale,
         'source': source.name,
         'personalizedSlope': personalizedSlope,
+        if (injuryAdjustment != null && injuryAdjustment!.isAffected)
+          'injuryAdjustment': injuryAdjustment!.toJson(),
       };
 }
 

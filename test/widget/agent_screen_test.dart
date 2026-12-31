@@ -1883,5 +1883,116 @@ Here is your state check and updated body weight log:
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'Bulk update proposals with >5 actions expand and collapse cleanly in both Inbox and Audit Log with readable day names',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = await createSeededStore();
+    final routine = store.activeRoutine;
+    final day = routine.days.first;
+    final reorderedIds =
+        day.exercises.map((e) => e.exerciseId).toList().reversed.toList();
+
+    final batchRes = await store.agentController.executeCommand(
+      'batch',
+      {
+        'ops': [
+          {'command': 'update_settings', 'args': {'themeMode': 'dark'}},
+          {'command': 'update_settings', 'args': {'themeMode': 'light'}},
+          {'command': 'update_settings', 'args': {'themeMode': 'dark'}},
+          {'command': 'update_settings', 'args': {'themeMode': 'light'}},
+          {'command': 'update_settings', 'args': {'themeMode': 'dark'}},
+          {
+            'command': 'reorder_routine_exercises',
+            'args': {
+              'routineId': routine.id,
+              'dayId': day.id,
+              'exerciseIds': reorderedIds,
+            },
+          },
+          {'command': 'update_settings', 'args': {'unit': 'lb'}},
+        ],
+      },
+      actor: 'agent-bridge',
+    );
+    expect(batchRes.ok, isTrue);
+    final auditId = batchRes.auditId!;
+
+    await store.setThemeMode(AppThemeMode.dark);
+    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('nav-tab-coach')));
+    await tester.pumpAndSettle();
+
+    // Collapsed by default: shows first 5 + expandable toggle
+    expect(find.text('Bulk Update Proposal (7 actions)'), findsOneWidget);
+    expect(find.text('Show all 7 actions (+2 more)'), findsOneWidget);
+    expect(
+      find.text('• Reorder exercises in "${day.name}"'),
+      findsNothing,
+    );
+
+    // Tap toggle -> expands to show actions #6 and #7 (including human-readable day name)
+    final inboxToggle = find.byKey(Key('inbox-batch-toggle-$auditId'));
+    await tester.ensureVisible(inboxToggle);
+    await tester.tap(inboxToggle);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Show fewer actions'), findsOneWidget);
+    expect(
+      find.text('• Reorder exercises in "${day.name}"'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('unit: lb'), findsOneWidget);
+
+    // Tap toggle again -> collapses back
+    await tester.tap(inboxToggle);
+    await tester.pumpAndSettle();
+    expect(find.text('Show all 7 actions (+2 more)'), findsOneWidget);
+    expect(
+      find.text('• Reorder exercises in "${day.name}"'),
+      findsNothing,
+    );
+
+    // Approve -> moves to Audit Log where full action list is also expandable
+    final approveBtn = find.byKey(Key('inbox-approve-$auditId'));
+    await tester.ensureVisible(approveBtn);
+    await tester.tap(approveBtn);
+    await tester.pumpAndSettle();
+
+    final agentScroll = find.descendant(
+      of: find.byKey(const Key('agent-list-view')),
+      matching: find.byType(Scrollable),
+    );
+    final auditToggle = find.byKey(Key('audit-batch-toggle-$auditId'));
+    await tester.scrollUntilVisible(
+      auditToggle,
+      200,
+      scrollable: agentScroll.first,
+    );
+    await tester.ensureVisible(auditToggle);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Show all 7 actions'), findsOneWidget);
+    await tester.tap(auditToggle);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hide 7 actions'), findsOneWidget);
+    expect(
+      find.byKey(Key('audit-batch-list-$auditId')),
+      findsOneWidget,
+    );
+    expect(
+      find.text('• Reorder exercises in "${day.name}"'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }
 

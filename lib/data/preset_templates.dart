@@ -32,13 +32,6 @@ class PresetTemplates {
               id: 'day_ppl_push',
               name: 'Push Day',
               focus: 'Chest, Shoulders & Triceps',
-              warmupCardio: CardioBlock(
-                id: 'cardio_ppl_push_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.inclineWalk,
-                targetMinutes: 6,
-                notes: 'Easy incline walk to elevate heart rate and warm joints',
-              ),
               postCardio: CardioBlock(
                 id: 'cardio_ppl_push_post',
                 phase: CardioPhase.cooldown,
@@ -83,13 +76,6 @@ class PresetTemplates {
               id: 'day_ppl_pull',
               name: 'Pull Day',
               focus: 'Back, Rear Delts & Biceps',
-              warmupCardio: CardioBlock(
-                id: 'cardio_ppl_pull_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.rowing,
-                targetMinutes: 5,
-                notes: 'Light rowing warm-up for upper back & lats',
-              ),
               postCardio: CardioBlock(
                 id: 'cardio_ppl_pull_post',
                 phase: CardioPhase.cooldown,
@@ -134,13 +120,6 @@ class PresetTemplates {
               id: 'day_ppl_legs',
               name: 'Legs & Core',
               focus: 'Quads, Hamstrings, Calves & Abs',
-              warmupCardio: CardioBlock(
-                id: 'cardio_ppl_legs_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.cycling,
-                targetMinutes: 7,
-                notes: 'Moderate cadence bike spin to lubricate knees & hips',
-              ),
               postCardio: CardioBlock(
                 id: 'cardio_ppl_legs_post',
                 phase: CardioPhase.cooldown,
@@ -600,12 +579,6 @@ class PresetTemplates {
               id: 'day_5x5_a',
               name: '5x5 Workout A',
               focus: 'Squat, Bench & Barbell Row',
-              warmupCardio: CardioBlock(
-                id: 'cardio_5x5_a_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.rowing,
-                targetMinutes: 5,
-              ),
               exercises: [
                 TrainingDayExercise(
                   exerciseId: 'ex_barbell_back_squat',
@@ -631,12 +604,6 @@ class PresetTemplates {
               id: 'day_5x5_b',
               name: '5x5 Workout B',
               focus: 'Squat, Overhead Press & Deadlift',
-              warmupCardio: CardioBlock(
-                id: 'cardio_5x5_b_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.cycling,
-                targetMinutes: 5,
-              ),
               exercises: [
                 TrainingDayExercise(
                   exerciseId: 'ex_barbell_back_squat',
@@ -662,12 +629,6 @@ class PresetTemplates {
               id: 'day_5x5_c',
               name: '5x5 Workout C',
               focus: 'Squat, Bench & Pull-Up Strength',
-              warmupCardio: CardioBlock(
-                id: 'cardio_5x5_c_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.rowing,
-                targetMinutes: 5,
-              ),
               exercises: [
                 TrainingDayExercise(
                   exerciseId: 'ex_barbell_back_squat',
@@ -706,12 +667,6 @@ class PresetTemplates {
               name: 'Full Body A',
               focus:
                   '45° Leg Press → Incline Bench (DB Press + Incline Curl) → Cable Stack (Row + Lat Raise + Pushdown + Crunch) → Lying Leg Curl',
-              warmupCardio: CardioBlock(
-                id: 'cardio_fb_1_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.inclineWalk,
-                targetMinutes: 5,
-              ),
               postCardio: CardioBlock(
                 id: 'cardio_fb_1_post',
                 phase: CardioPhase.cooldown,
@@ -778,12 +733,6 @@ class PresetTemplates {
               name: 'Full Body B',
               focus:
                   'Hinge (RDL) → Chest Press & T-Bar Row → Cable Tower (Pulldown, Overhead Tri, Rear Delt Fly) → Single-Leg Ext & 45° Calf Press',
-              warmupCardio: CardioBlock(
-                id: 'cardio_fb_2_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.rowing,
-                targetMinutes: 5,
-              ),
               postCardio: CardioBlock(
                 id: 'cardio_fb_2_post',
                 phase: CardioPhase.cooldown,
@@ -850,12 +799,6 @@ class PresetTemplates {
               name: 'Full Body C',
               focus:
                   'Squat Rack → Flat DB Press & T-Bar Row → Cable Stack 4-in-1 (Lat Raise, Cable Curl, Pushdown, Crunch)',
-              warmupCardio: CardioBlock(
-                id: 'cardio_fb_3_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.cycling,
-                targetMinutes: 5,
-              ),
               postCardio: CardioBlock(
                 id: 'cardio_fb_3_post',
                 phase: CardioPhase.cooldown,
@@ -926,12 +869,6 @@ class PresetTemplates {
               id: 'day_phul_upper_power',
               name: 'Upper Power',
               focus: 'Heavy Bench, Row, OHP & Arms',
-              warmupCardio: CardioBlock(
-                id: 'cardio_phul_up_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.rowing,
-                targetMinutes: 5,
-              ),
               exercises: [
                 TrainingDayExercise(
                   exerciseId: 'ex_barbell_bench_press',
@@ -981,12 +918,6 @@ class PresetTemplates {
               id: 'day_phul_lower_power',
               name: 'Lower Power',
               focus: 'Heavy Squat, Deadlift & Leg Press',
-              warmupCardio: CardioBlock(
-                id: 'cardio_phul_lp_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.cycling,
-                targetMinutes: 6,
-              ),
               exercises: [
                 TrainingDayExercise(
                   exerciseId: 'ex_barbell_back_squat',
@@ -1134,12 +1065,6 @@ class PresetTemplates {
               id: 'day_pplul_push',
               name: 'Push',
               focus: 'Chest, Shoulders & Triceps',
-              warmupCardio: CardioBlock(
-                id: 'cardio_pplul_push_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.inclineWalk,
-                targetMinutes: 5,
-              ),
               exercises: [
                 TrainingDayExercise(
                   exerciseId: 'ex_barbell_bench_press',
@@ -1171,12 +1096,6 @@ class PresetTemplates {
               id: 'day_pplul_pull',
               name: 'Pull',
               focus: 'Back, Rear Delts & Biceps',
-              warmupCardio: CardioBlock(
-                id: 'cardio_pplul_pull_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.rowing,
-                targetMinutes: 5,
-              ),
               exercises: [
                 TrainingDayExercise(
                   exerciseId: 'ex_pull_up',
@@ -1208,12 +1127,6 @@ class PresetTemplates {
               id: 'day_pplul_legs',
               name: 'Legs',
               focus: 'Quads, Hamstrings, Calves & Abs',
-              warmupCardio: CardioBlock(
-                id: 'cardio_pplul_legs_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.cycling,
-                targetMinutes: 6,
-              ),
               exercises: [
                 TrainingDayExercise(
                   exerciseId: 'ex_barbell_back_squat',
@@ -1355,12 +1268,6 @@ class PresetTemplates {
               id: 'day_arnold_cb_a',
               name: 'Chest & Back A',
               focus: 'Barbell Pressing & Vertical/Horizontal Pulls',
-              warmupCardio: CardioBlock(
-                id: 'cardio_arnold_cba_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.rowing,
-                targetMinutes: 5,
-              ),
               exercises: [
                 TrainingDayExercise(
                   exerciseId: 'ex_barbell_bench_press',
@@ -1441,12 +1348,6 @@ class PresetTemplates {
               id: 'day_arnold_legs_a',
               name: 'Legs & Core A',
               focus: 'Squats, RDLs, Quads, Calves & Abs',
-              warmupCardio: CardioBlock(
-                id: 'cardio_arnold_la_warm',
-                phase: CardioPhase.warmup,
-                type: CardioType.cycling,
-                targetMinutes: 6,
-              ),
               exercises: [
                 TrainingDayExercise(
                   exerciseId: 'ex_barbell_back_squat',

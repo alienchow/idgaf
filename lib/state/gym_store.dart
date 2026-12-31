@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
@@ -12,6 +13,7 @@ import '../data/seed_data.dart';
 import '../engine/body_metrics_analyzer.dart';
 import '../engine/fuzzy_search.dart';
 import '../engine/hypertrophy_science_engine.dart';
+import '../engine/injury_load_engine.dart';
 import '../engine/physique_goal_engine.dart';
 import '../engine/progression_engine.dart';
 import '../engine/qr_equipment_parser.dart';
@@ -89,6 +91,9 @@ class GymStore extends ChangeNotifier {
   String _trainingPhase = 'Cut Phase';
   UserProfile _userProfile = const UserProfile();
   Map<String, double> _subgroupBiases = {};
+  Set<String> _ignoredSubgroups = <String>{};
+  int? _maxSetsPerDay;
+  int? _maxSessionMinutes;
   Set<String> _dismissedSubgroupSuggestionKeys = <String>{};
 
   bool get isInitialized => _initialized;
@@ -100,6 +105,9 @@ class GymStore extends ChangeNotifier {
   String get trainingPhase => _trainingPhase;
   UserProfile get userProfile => _userProfile;
   Map<String, double> get subgroupBiases => Map.unmodifiable(_subgroupBiases);
+  Set<String> get ignoredSubgroups => Set.unmodifiable(_ignoredSubgroups);
+  int? get maxSetsPerDay => _maxSetsPerDay;
+  int? get maxSessionMinutes => _maxSessionMinutes;
   Set<String> get dismissedSubgroupSuggestionKeys =>
       Set.unmodifiable(_dismissedSubgroupSuggestionKeys);
   int get activeSubgroupBiasCount => _subgroupBiases.length;
@@ -222,6 +230,9 @@ class GymStore extends ChangeNotifier {
     _trainingPhase = snapshot.trainingPhase;
     _userProfile = snapshot.userProfile;
     _subgroupBiases = Map<String, double>.of(snapshot.subgroupBiases);
+    _ignoredSubgroups = Set<String>.of(snapshot.ignoredSubgroups);
+    _maxSetsPerDay = snapshot.maxSetsPerDay;
+    _maxSessionMinutes = snapshot.maxSessionMinutes;
     _dismissedSubgroupSuggestionKeys =
         Set<String>.of(snapshot.dismissedSubgroupSuggestionKeys);
   }
@@ -242,6 +253,9 @@ class GymStore extends ChangeNotifier {
         userProfile: _userProfile,
         aiRecommendationsEnabled: _aiRecommendationsEnabled,
         subgroupBiases: _subgroupBiases,
+        ignoredSubgroups: _ignoredSubgroups,
+        maxSetsPerDay: _maxSetsPerDay,
+        maxSessionMinutes: _maxSessionMinutes,
         dismissedSubgroupSuggestionKeys: _dismissedSubgroupSuggestionKeys,
       );
 
@@ -275,6 +289,9 @@ class GymStore extends ChangeNotifier {
         'agentOverrides':
             _agentOverrides.map((k, v) => MapEntry(k, v.toJson())),
         'subgroupBiases': Map<String, double>.of(_subgroupBiases),
+        'ignoredSubgroups': _ignoredSubgroups.toList()..sort(),
+        'maxSetsPerDay': _maxSetsPerDay,
+        'maxSessionMinutes': _maxSessionMinutes,
       };
 
   /// Restores batch-mutable domain state while preserving unrelated `_sessions`,
@@ -294,6 +311,9 @@ class GymStore extends ChangeNotifier {
     required UserProfile userProfile,
     required Map<String, AgentRecommendationOverride> validatedOverrides,
     Map<String, double> subgroupBiases = const {},
+    Set<String> ignoredSubgroups = const {},
+    int? maxSetsPerDay,
+    int? maxSessionMinutes,
     List<String> addedBodyMetricIds = const [],
     List<BodyMetricEntry> deletedBodyMetrics = const [],
     List<String> addedCustomExerciseIds = const [],
@@ -331,6 +351,12 @@ class GymStore extends ChangeNotifier {
       }
     }
     _subgroupBiases = sanitizedBiases;
+    _ignoredSubgroups = {
+      for (final name in ignoredSubgroups)
+        if (validSubgroupNames.contains(name)) name,
+    };
+    _maxSetsPerDay = maxSetsPerDay?.clamp(6, 40);
+    _maxSessionMinutes = maxSessionMinutes?.clamp(20, 180);
 
     if (addedBodyMetricIds.isNotEmpty) {
       final toRemove = addedBodyMetricIds.toSet();
@@ -522,10 +548,149 @@ class GymStore extends ChangeNotifier {
 
   /// Resets all anatomical subgroup priority biases back to `1.00×`.
   Future<void> resetSubgroupBiases() async {
-    if (_subgroupBiases.isEmpty) return;
+    if (_subgroupBiases.isEmpty && _ignoredSubgroups.isEmpty) return;
     _subgroupBiases = {};
+    _ignoredSubgroups = <String>{};
     notifyListeners();
     await _persist();
+  }
+
+  /// Replaces the persisted set of ignored anatomical subgroups (validated
+  /// against [MuscleSubgroup.values]). Ignored subgroups are suppressed from
+  /// Coach AI gap proposals and displayed as `Ignored`.
+  Future<void> setIgnoredSubgroups(Set<String> subgroups) async {
+    final validNames = MuscleSubgroup.values.map((s) => s.name).toSet();
+    final next = {
+      for (final name in subgroups)
+        if (validNames.contains(name)) name,
+    };
+    if (setEquals(_ignoredSubgroups, next)) return;
+    _ignoredSubgroups = next;
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Toggles whether [subgroup] is ignored by Coach AI gap analysis.
+  Future<void> setSubgroupIgnored(
+    MuscleSubgroup subgroup,
+    bool ignored,
+  ) async {
+    final next = Set<String>.of(_ignoredSubgroups);
+    final changed =
+        ignored ? next.add(subgroup.name) : next.remove(subgroup.name);
+    if (!changed) return;
+    _ignoredSubgroups = next;
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Sets the high-level priority mode (`Priority`, `Balanced`, `Maintenance`,
+  /// or `Ignore`) for [subgroup].
+  Future<void> setSubgroupPriorityMode(
+    MuscleSubgroup subgroup,
+    SubgroupPriorityMode mode,
+  ) async {
+    final nextIgnored = Set<String>.of(_ignoredSubgroups);
+    final nextBiases = Map<String, double>.of(_subgroupBiases);
+    switch (mode) {
+      case SubgroupPriorityMode.ignore:
+        nextIgnored.add(subgroup.name);
+        break;
+      case SubgroupPriorityMode.maintenance:
+        nextIgnored.remove(subgroup.name);
+        nextBiases[subgroup.name] = 0.70;
+        break;
+      case SubgroupPriorityMode.balanced:
+        nextIgnored.remove(subgroup.name);
+        nextBiases.remove(subgroup.name);
+        break;
+      case SubgroupPriorityMode.priority:
+        nextIgnored.remove(subgroup.name);
+        nextBiases[subgroup.name] = 1.25;
+        break;
+    }
+    _ignoredSubgroups = nextIgnored;
+    _subgroupBiases = nextBiases;
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Sets or clears the per-day working-set cap (`6..40`, or `null` for no cap).
+  Future<void> setMaxSetsPerDay(int? maxSets) async {
+    final next = maxSets?.clamp(6, 40);
+    if (_maxSetsPerDay == next) return;
+    _maxSetsPerDay = next;
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Sets or clears the per-session lifting-minutes cap (`20..180`, or `null`).
+  Future<void> setMaxSessionMinutes(int? maxMinutes) async {
+    final next = maxMinutes?.clamp(20, 180);
+    if (_maxSessionMinutes == next) return;
+    _maxSessionMinutes = next;
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Toggles an injury/contraindication pattern on [userProfile] (normalized
+  /// via [ContraindicationPattern.fromId]).
+  Future<void> toggleExcludedPattern(String pattern) async {
+    final canonical = ContraindicationPattern.fromId(pattern)?.id;
+    if (canonical == null) return;
+    final next = List<String>.of(_userProfile.excludedPatterns);
+    if (next.contains(canonical)) {
+      next.remove(canonical);
+    } else {
+      next.add(canonical);
+    }
+    await updateUserProfile(_userProfile.copyWith(excludedPatterns: next));
+  }
+
+  /// Toggles an explicitly excluded exercise ID on [userProfile].
+  Future<void> toggleExcludedExerciseId(String exerciseId) async {
+    final clean = exerciseId.trim();
+    if (clean.isEmpty) return;
+    final next = List<String>.of(_userProfile.excludedExerciseIds);
+    if (next.contains(clean)) {
+      next.remove(clean);
+    } else {
+      next.add(clean);
+    }
+    await updateUserProfile(_userProfile.copyWith(excludedExerciseIds: next));
+  }
+
+  /// Adds or updates a temporary [ActiveInjury] on [userProfile] and persists.
+  Future<void> upsertActiveInjury(ActiveInjury injury) async {
+    final next = List<ActiveInjury>.of(_userProfile.activeInjuries);
+    final idx = next.indexWhere((i) => i.id == injury.id);
+    if (idx >= 0) {
+      next[idx] = injury;
+    } else {
+      next.add(injury);
+    }
+    await updateUserProfile(_userProfile.copyWith(activeInjuries: next));
+  }
+
+  /// Removes a temporary [ActiveInjury] by [injuryId] (instant recovery reset).
+  Future<bool> removeActiveInjury(String injuryId) async {
+    final next = _userProfile.activeInjuries
+        .where((i) => i.id != injuryId)
+        .toList();
+    if (next.length == _userProfile.activeInjuries.length) return false;
+    await updateUserProfile(_userProfile.copyWith(activeInjuries: next));
+    return true;
+  }
+
+  /// Evaluates active temporary injuries for [exerciseId].
+  InjuryAdjustment injuryAdjustmentForExercise(String exerciseId) {
+    if (_userProfile.activeInjuries.isEmpty) return InjuryAdjustment.none;
+    final ex = exerciseById(exerciseId);
+    if (ex == null) return InjuryAdjustment.none;
+    return InjuryLoadEngine.evaluateExerciseForInjuries(
+      ex,
+      _userProfile.activeInjuries,
+    );
   }
 
   // ==================== EXERCISES ====================
@@ -853,8 +1018,10 @@ class GymStore extends ChangeNotifier {
     return true;
   }
 
-  /// Swaps [fromExerciseId] with [toExerciseId] in a saved routine day template
-  /// at the exact same slot index, preserving target sets, reps, rest, and notes.
+  /// Swaps [fromExerciseId] with [toExerciseId] in a saved routine day template.
+  /// Enforces evidence-based compound rest floors (`>=120s` / `>=150s`) and
+  /// relocates a swapped-in compound ahead of isolation work when replacing a
+  /// late-session isolation.
   Future<bool> applyRoutineExerciseSwap({
     required String routineId,
     required String dayId,
@@ -862,7 +1029,9 @@ class GymStore extends ChangeNotifier {
     required String toExerciseId,
   }) async {
     if (fromExerciseId == toExerciseId) return false;
-    if (exerciseById(toExerciseId) == null) return false;
+    final toEx = exerciseById(toExerciseId);
+    if (toEx == null) return false;
+    final fromEx = exerciseById(fromExerciseId);
 
     final rIdx = _routines.indexWhere((r) => r.id == routineId);
     if (rIdx < 0) return false;
@@ -874,8 +1043,31 @@ class GymStore extends ChangeNotifier {
     if (eIdx < 0) return false;
     if (day.exercises.any((e) => e.exerciseId == toExerciseId)) return false;
 
+    final origSlot = day.exercises[eIdx];
+    final safeRest = isCompoundExercise(toEx)
+        ? math.max(origSlot.restSeconds, recommendedRestSecondsFor(toEx))
+        : origSlot.restSeconds;
+    final swappedSlot = origSlot.copyWith(
+      exerciseId: toExerciseId,
+      restSeconds: safeRest,
+    );
+
     final nextExercises = [...day.exercises];
-    nextExercises[eIdx] = day.exercises[eIdx].copyWith(exerciseId: toExerciseId);
+    if (fromEx != null &&
+        isCompoundExercise(toEx) &&
+        isSingleJointIsolation(fromEx)) {
+      nextExercises.removeAt(eIdx);
+      final catalogById = {for (final ex in allExercises) ex.id: ex};
+      final safeIdx = HypertrophyScienceEngine.computeSafeInsertIndex(
+        dayExercises: nextExercises,
+        toInsert: toEx,
+        catalogById: catalogById,
+      );
+      nextExercises.insert(safeIdx, swappedSlot);
+    } else {
+      nextExercises[eIdx] = swappedSlot;
+    }
+
     final nextDays = [...routine.days];
     nextDays[dIdx] = day.copyWith(exercises: nextExercises);
 
@@ -1075,6 +1267,7 @@ class GymStore extends ChangeNotifier {
       aggressiveness: _aggressiveness,
       activeOverride: _agentOverrides[exerciseId],
       userBodyWeightKg: _currentUserBodyWeightKg,
+      activeInjuries: _userProfile.activeInjuries,
       now: now,
     );
     if (basePrediction.dataPointsUsed == 0 &&
@@ -1121,6 +1314,7 @@ class GymStore extends ChangeNotifier {
       aggressiveness: _aggressiveness,
       activeOverride: _agentOverrides[toExerciseId],
       userBodyWeightKg: bwKg,
+      activeInjuries: _userProfile.activeInjuries,
       now: now,
     );
     if (direct.dataPointsUsed > 0 ||
@@ -1132,6 +1326,8 @@ class GymStore extends ChangeNotifier {
     if (source == null ||
         source.isBodyweight ||
         target.isBodyweight ||
+        target.primaryMuscle != source.primaryMuscle ||
+        (isCompoundExercise(source) && !isCompoundExercise(target)) ||
         target.equipment == EquipmentType.band ||
         target.equipment == EquipmentType.cardioMachine ||
         source.equipment == EquipmentType.band ||
@@ -1158,8 +1354,21 @@ class GymStore extends ChangeNotifier {
         (sourcePred.estimated1RmKg * ratio).clamp(0.0, 600.0);
     final reps = (desiredReps ?? target.defaultRepRangeMin).clamp(1, 50);
     final rawWeight = transferred1Rm / (1.0 + reps / 30.0);
-    final snappedWeight =
+    var snappedWeight =
         rawWeight <= 0 ? 0.0 : _engine.snapWeightKg(rawWeight, target);
+
+    final injuryAdj = _userProfile.activeInjuries.isEmpty
+        ? InjuryAdjustment.none
+        : InjuryLoadEngine.evaluateExerciseForInjuries(
+            target,
+            _userProfile.activeInjuries,
+          );
+    if (injuryAdj.isAffected && snappedWeight > 0) {
+      snappedWeight = _engine.snapWeightKg(
+        snappedWeight * injuryAdj.loadMultiplier,
+        target,
+      );
+    }
 
     return SetPrediction(
       exerciseId: target.id,
@@ -1169,11 +1378,15 @@ class GymStore extends ChangeNotifier {
       estimated1RmKg: double.parse(transferred1Rm.toStringAsFixed(1)),
       completionProbability: 0.84,
       fatigueScore: sourcePred.fatigueScore,
-      deloadRecommended: sourcePred.deloadRecommended,
+      deloadRecommended:
+          sourcePred.deloadRecommended || injuryAdj.avoidRecommended,
       modelConfidence: (sourcePred.modelConfidence * 0.65).clamp(0.35, 0.72),
       dataPointsUsed: 0,
-      rationale: 'AI Coach: estimated from ${source.name} history',
+      rationale: injuryAdj.isAffected
+          ? '${injuryAdj.headline} — AI Coach: estimated from ${source.name} history'
+          : 'AI Coach: estimated from ${source.name} history',
       source: PredictionSource.priorBlend,
+      injuryAdjustment: injuryAdj.isAffected ? injuryAdj : null,
     );
   }
 
@@ -1202,6 +1415,9 @@ class GymStore extends ChangeNotifier {
       rawTrainingPhase: _trainingPhase,
       latestBodyMetric: latestMetric,
       subgroupBiases: _subgroupBiases,
+      ignoredSubgroups: _ignoredSubgroups,
+      maxSetsPerDay: _maxSetsPerDay,
+      maxSessionMinutes: _maxSessionMinutes,
       now: now,
     );
   }
@@ -1330,6 +1546,11 @@ class GymStore extends ChangeNotifier {
       sessions: _sessions,
       catalog: allExercises,
       subgroupBiases: _subgroupBiases,
+      ignoredSubgroups: _ignoredSubgroups,
+      excludedPatterns: _userProfile.excludedPatterns.toSet(),
+      excludedExerciseIds: _userProfile.excludedExerciseIds.toSet(),
+      activeInjuries: _userProfile.activeInjuries,
+      phase: TrainingPhaseType.parse(_trainingPhase),
       minTenureDays: minTenureDays,
       now: now,
     );
@@ -1360,6 +1581,7 @@ class GymStore extends ChangeNotifier {
       recentWindowDays: recentWindowDays,
       userBodyWeightKg: _currentUserBodyWeightKg,
       trainingPhase: TrainingPhaseType.parse(_trainingPhase),
+      activeInjuries: _userProfile.activeInjuries,
       now: now,
     );
   }
@@ -1659,6 +1881,7 @@ class GymStore extends ChangeNotifier {
       personalizedSlope: pred.personalizedSlope,
       fatigueScore: pred.fatigueScore,
       isDeload: isDeload,
+      activeInjuries: _userProfile.activeInjuries,
       now: now,
     );
   }
@@ -1934,7 +2157,9 @@ class GymStore extends ChangeNotifier {
         );
         seedWeight = aiPred.recommendedWeightKg;
         seedReps = aiPred.recommendedReps;
-        seedSets = item.targetSets;
+        seedSets =
+            (item.targetSets + (aiPred.injuryAdjustment?.setDelta ?? 0))
+                .clamp(1, 10);
       } else {
         seedWeight = adj.currentWeightKg.isFinite
             ? adj.currentWeightKg.clamp(0.0, 500.0)
@@ -2769,6 +2994,18 @@ class GymStore extends ChangeNotifier {
       if (candidate.id == exerciseId || activeIds.contains(candidate.id)) {
         continue;
       }
+      // P0.1: Hard contraindication & temporary injury filter before scoring busy-gym backups.
+      if (isExerciseContraindicated(
+            candidate,
+            excludedPatterns: _userProfile.excludedPatterns,
+            excludedExerciseIds: _userProfile.excludedExerciseIds,
+          ) ||
+          InjuryLoadEngine.isExerciseBlockedByInjuries(
+            candidate,
+            _userProfile.activeInjuries,
+          )) {
+        continue;
+      }
 
       final samePrimary = candidate.primaryMuscle == source.primaryMuscle;
       final candidateHitsSourcePrimary =
@@ -2792,6 +3029,10 @@ class GymStore extends ChangeNotifier {
       if (!samePrimary && candidateHitsSourcePrimary) score += 55.0;
       if (!samePrimary && sourceHitsCandidatePrimary) score += 30.0;
       score += overlapCount * 8.0;
+      score += InjuryLoadEngine.jointSafetyBonus(
+        candidate,
+        _userProfile.activeInjuries,
+      );
 
       final String tag;
       if (samePrimary && isCompound) {
@@ -2821,7 +3062,12 @@ class GymStore extends ChangeNotifier {
         score: score,
       );
 
-      if (samePrimary ||
+      final hasActiveInjuries = _userProfile.activeInjuries.isNotEmpty;
+      if (hasActiveInjuries) {
+        if (samePrimary || candidateHitsSourcePrimary) {
+          ranked.add(alt);
+        }
+      } else if (samePrimary ||
           candidateHitsSourcePrimary ||
           sourceHitsCandidatePrimary ||
           overlapCount > 0) {
@@ -2838,7 +3084,9 @@ class GymStore extends ChangeNotifier {
     }
 
     ranked.sort(compareAlt);
-    if (ranked.length < limit && fallbackPool.isNotEmpty) {
+    if (_userProfile.activeInjuries.isEmpty &&
+        ranked.length < limit &&
+        fallbackPool.isNotEmpty) {
       fallbackPool.sort(compareAlt);
       ranked.addAll(fallbackPool.take(limit - ranked.length));
     }

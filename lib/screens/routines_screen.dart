@@ -6,6 +6,7 @@ import '../models/models.dart';
 import '../state/gym_store.dart';
 import '../theme/ironiq_theme.dart';
 import '../engine/fuzzy_search.dart';
+import '../engine/hypertrophy_science_engine.dart';
 import '../widgets/store_scope.dart';
 import '../widgets/workout_drag_reorder.dart';
 
@@ -389,6 +390,24 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
                                 itemBuilder: (ctx, idx) {
                                   final day = routine.days[idx];
                                   final palette = IronIQPalette.of(ctx);
+                                  final dur = const HypertrophyScienceEngine()
+                                      .estimateDayDuration(day);
+                                  final supersetGroups = day.exercises
+                                      .map((e) => e.supersetGroupId?.trim())
+                                      .whereType<String>()
+                                      .where((g) => g.isNotEmpty)
+                                      .toSet()
+                                      .toList()
+                                    ..sort();
+                                  final dropCount = day.exercises
+                                      .where((e) => e.finalSetDrop)
+                                      .length;
+                                  final cardioParts = <String>[
+                                    if (dur.warmupCardioMinutes > 0)
+                                      '+ ${dur.warmupCardioMinutes}m warm-up',
+                                    if (dur.postCardioMinutes > 0)
+                                      '+ ${dur.postCardioMinutes}m post-cardio',
+                                  ];
                                   return ReorderableDelayedDragStartListener(
                                     key: ValueKey(
                                       'routine-day-reorder-${routine.id}-${day.id}',
@@ -435,13 +454,50 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
                                                 ),
                                                 const SizedBox(height: 2),
                                                 Text(
-                                                  '${day.exercises.length} exercises'
-                                                  '${day.warmupCardio != null ? ' · Warm-up ${day.warmupCardio!.targetMinutes}m' : ''}'
-                                                  '${day.postCardio != null ? ' · Post ${day.postCardio!.targetMinutes}m' : ''}',
+                                                  key: Key(
+                                                    'routine-day-duration-${day.id}',
+                                                  ),
+                                                  '${day.exercises.length} exercises · ~${dur.liftingMinutes}m lifting'
+                                                  '${cardioParts.isNotEmpty ? ' ${cardioParts.join(' ')}' : ''}',
                                                   style: IronIQTheme
                                                       .bodySecondary
                                                       .copyWith(fontSize: 12.5),
                                                 ),
+                                                if (supersetGroups.isNotEmpty ||
+                                                    dropCount > 0) ...[
+                                                  const SizedBox(height: 5),
+                                                  Wrap(
+                                                    spacing: 5,
+                                                    runSpacing: 4,
+                                                    children: [
+                                                      ...supersetGroups.map(
+                                                        (g) => _RoutineBadgeChip(
+                                                          key: Key(
+                                                            'routine-day-superset-${day.id}-$g',
+                                                          ),
+                                                          label: 'Superset $g',
+                                                          bg: palette
+                                                              .semanticInfoTint,
+                                                          fg: palette
+                                                              .semanticInfo,
+                                                        ),
+                                                      ),
+                                                      if (dropCount > 0)
+                                                        _RoutineBadgeChip(
+                                                          key: Key(
+                                                            'routine-day-drop-${day.id}',
+                                                          ),
+                                                          label: dropCount == 1
+                                                              ? 'Drop Set (+1)'
+                                                              : 'Drop Sets ($dropCount)',
+                                                          bg: palette
+                                                              .accentSignalTint,
+                                                          fg: palette
+                                                              .accentSignal,
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ],
                                               ],
                                             ),
                                           ),
@@ -1082,7 +1138,68 @@ class _TrainingDayEditorSheetState extends State<_TrainingDayEditorSheet> {
                               color: IronIQPalette.of(context).inkPrimary,
                             ),
                           ),
-                          const SizedBox(height: 14),
+                          const SizedBox(height: 6),
+                          Builder(
+                            builder: (ctx) {
+                              final p = IronIQPalette.of(ctx);
+                              final draftDay = TrainingDayTemplate(
+                                id: widget.existingDay?.id ?? 'draft',
+                                name: _nameCtrl.text,
+                                focus: _focusCtrl.text,
+                                exercises: _exercises,
+                                warmupCardio: _hasWarmup
+                                    ? CardioBlock(
+                                        id: 'w',
+                                        phase: CardioPhase.warmup,
+                                        type: _warmupType,
+                                        targetMinutes: _warmupMins,
+                                      )
+                                    : null,
+                                postCardio: _hasPost
+                                    ? CardioBlock(
+                                        id: 'p',
+                                        phase: CardioPhase.cooldown,
+                                        type: _postType,
+                                        targetMinutes: _postMins,
+                                      )
+                                    : null,
+                              );
+                              final dur = const HypertrophyScienceEngine()
+                                  .estimateDayDuration(draftDay);
+                              final cardioParts = <String>[
+                                if (dur.warmupCardioMinutes > 0)
+                                  '+ ${dur.warmupCardioMinutes}m warm-up',
+                                if (dur.postCardioMinutes > 0)
+                                  '+ ${dur.postCardioMinutes}m post-cardio',
+                              ];
+                              return Wrap(
+                                key: const Key('day-editor-duration-preview'),
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  _RoutineBadgeChip(
+                                    label: '~${dur.liftingMinutes}m lifting',
+                                    bg: p.surfaceSubtle,
+                                    fg: p.inkPrimary,
+                                  ),
+                                  if (cardioParts.isNotEmpty)
+                                    _RoutineBadgeChip(
+                                      label: cardioParts.join(' · '),
+                                      bg: p.semanticInfoTint,
+                                      fg: p.semanticInfo,
+                                    ),
+                                  if (dur.supersetPairCount > 0)
+                                    _RoutineBadgeChip(
+                                      label:
+                                          '${dur.supersetPairCount} superset ${dur.supersetPairCount == 1 ? 'pair' : 'pairs'}',
+                                      bg: p.accentSignalTint,
+                                      fg: p.accentSignal,
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 12),
                           TextField(
                             key: const Key('day-name-input'),
                             controller: _nameCtrl,
@@ -1153,8 +1270,9 @@ class _TrainingDayEditorSheetState extends State<_TrainingDayEditorSheet> {
                                     },
                                   ),
                                 ),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 6),
                                 IconButton(
+                                  visualDensity: VisualDensity.compact,
                                   onPressed: _warmupMins > 1
                                       ? () => setState(() => _warmupMins--)
                                       : null,
@@ -1168,6 +1286,7 @@ class _TrainingDayEditorSheetState extends State<_TrainingDayEditorSheet> {
                                   ),
                                 ),
                                 IconButton(
+                                  visualDensity: VisualDensity.compact,
                                   onPressed: _warmupMins < 120
                                       ? () => setState(() => _warmupMins++)
                                       : null,
@@ -1222,8 +1341,9 @@ class _TrainingDayEditorSheetState extends State<_TrainingDayEditorSheet> {
                                     },
                                   ),
                                 ),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 6),
                                 IconButton(
+                                  visualDensity: VisualDensity.compact,
                                   onPressed: _postMins > 1
                                       ? () => setState(() => _postMins--)
                                       : null,
@@ -1237,6 +1357,7 @@ class _TrainingDayEditorSheetState extends State<_TrainingDayEditorSheet> {
                                   ),
                                 ),
                                 IconButton(
+                                  visualDensity: VisualDensity.compact,
                                   onPressed: _postMins < 120
                                       ? () => setState(() => _postMins++)
                                       : null,
@@ -1474,6 +1595,75 @@ class _TrainingDayEditorSheetState extends State<_TrainingDayEditorSheet> {
                                           ),
                                         ),
                                       ],
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      'Superset:',
+                                      style: IronIQTheme.bodySecondary.copyWith(
+                                        fontSize: 12,
+                                        color: palette.inkSecondary,
+                                      ),
+                                    ),
+                                    for (final group in <String?>[
+                                      null,
+                                      'A',
+                                      'B',
+                                      'C',
+                                      'D',
+                                      if (item.supersetGroupId != null &&
+                                          item.supersetGroupId!
+                                              .trim()
+                                              .isNotEmpty &&
+                                          !const ['A', 'B', 'C', 'D'].contains(
+                                            item.supersetGroupId!.trim(),
+                                          ))
+                                        item.supersetGroupId!.trim(),
+                                    ])
+                                      ChoiceChip(
+                                        key: Key(
+                                          group == null
+                                              ? 'day-ex-ss-${item.exerciseId}-off'
+                                              : 'day-ex-ss-${item.exerciseId}-$group',
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                        label: Text(
+                                          group ?? 'Off',
+                                          style: const TextStyle(fontSize: 11.5),
+                                        ),
+                                        selected:
+                                            item.supersetGroupId?.trim() ==
+                                                group,
+                                        onSelected: (_) => setState(() {
+                                          _exercises[i] = group == null
+                                              ? item.copyWith(
+                                                  clearSupersetGroupId: true,
+                                                )
+                                              : item.copyWith(
+                                                  supersetGroupId: group,
+                                                );
+                                        }),
+                                      ),
+                                    FilterChip(
+                                      key: Key(
+                                        'day-ex-drop-${item.exerciseId}',
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      label: const Text(
+                                        'Drop Set (+1)',
+                                        style: TextStyle(fontSize: 11.5),
+                                      ),
+                                      selected: item.finalSetDrop,
+                                      onSelected: (v) => setState(() {
+                                        _exercises[i] =
+                                            item.copyWith(finalSetDrop: v);
+                                      }),
                                     ),
                                   ],
                                 ),
@@ -1742,3 +1932,36 @@ class _RoutineExercisePickerSheetState
     );
   }
 }
+
+class _RoutineBadgeChip extends StatelessWidget {
+  const _RoutineBadgeChip({
+    super.key,
+    required this.label,
+    required this.bg,
+    required this.fg,
+  });
+
+  final String label;
+  final Color bg;
+  final Color fg;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label,
+        style: IronIQTheme.tabularNumeric.copyWith(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: fg,
+        ),
+      ),
+    );
+  }
+}
+

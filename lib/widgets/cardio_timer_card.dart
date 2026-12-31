@@ -239,8 +239,10 @@ class _CardioTimerCardState extends State<CardioTimerCard> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '$phaseTitle: $targetMins min ${cardioType.label}',
-                      maxLines: 1,
+                      block == null
+                          ? 'Optional $phaseTitle · ${cardioType.label}'
+                          : '$phaseTitle: $targetMins min ${cardioType.label}',
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 15,

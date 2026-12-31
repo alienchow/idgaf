@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:collection/collection.dart';
 import 'package:uuid/uuid.dart';
 
+import '../engine/hypertrophy_science_engine.dart';
 import '../models/models.dart';
 import '../state/gym_store.dart';
 import '../storage/app_storage.dart';
@@ -161,11 +162,13 @@ class AgentController {
         AgentToolSchema(
           name: 'update_subgroup_bias',
           description:
-              'Update anatomical muscle subgroup priority biases (0.5..1.5) to scale weekly optimal set targets and Coach AI recommendations.',
+              'Update anatomical muscle subgroup priority biases (0.5..1.5) and/or ignoredSubgroups to scale weekly optimal set targets and Coach AI recommendations.',
           parameters: {
             'biases':
-                'Map<MuscleSubgroup name, double 0.5..1.5> (optional if reset=true)',
-            'reset': 'bool (optional, resets all biases to 1.0)',
+                'Map<MuscleSubgroup name, double 0.5..1.5> (optional if reset=true or ignoredSubgroups provided)',
+            'ignoredSubgroups':
+                'List<MuscleSubgroup name> (optional, suppresses Coach AI gap proposals for listed subgroups)',
+            'reset': 'bool (optional, resets all biases to 1.0 and clears ignoredSubgroups)',
           },
           mutatesState: true,
         ),
@@ -177,14 +180,15 @@ class AgentController {
         ),
         AgentToolSchema(
           name: 'get_profile',
-          description: 'Read user demographic profile (age, sex, ethnicity, heightCm, goalPreset).',
+          description:
+              'Read user demographic profile (age, sex, ethnicity, heightCm, goalPreset, excludedPatterns, excludedExerciseIds, activeInjuries).',
           parameters: {},
           mutatesState: false,
         ),
         AgentToolSchema(
           name: 'update_profile',
           description:
-              'Update user age, sex, ethnicity, heightCm, or goalPreset (healthy | athletic | jacked | strength | custom) and recalculate physique targets.',
+              'Update user age, sex, ethnicity, heightCm, goalPreset, injury contraindications (excludedPatterns, excludedExerciseIds), or temporary activeInjuries and recalculate physique targets.',
           parameters: {
             'age': 'int 16..95 (optional)',
             'sex': 'male | female (optional)',
@@ -195,6 +199,11 @@ class AgentController {
             'customTargetWeightKg': 'double 30..250 (optional)',
             'customTargetBodyFatPercent': 'double 4..50 (optional)',
             'customTargetSmmKg': 'double 10..100 (optional)',
+            'excludedPatterns':
+                'List<string> (optional, e.g. no_deep_squat, no_heavy_hinge, no_overhead_press, no_axial_load, no_knee_shear, no_dip_shoulder_extension)',
+            'excludedExerciseIds': 'List<string> (optional)',
+            'activeInjuries':
+                'List<{id?, region, side?, severity 1..10, notes?, startedAt?}> (optional, temporary injuries)',
           },
           mutatesState: true,
         ),
@@ -262,21 +271,24 @@ class AgentController {
         AgentToolSchema(
           name: 'update_settings',
           description:
-              'Update app settings (weight unit, theme mode, AI recommendations toggle, training phase) with full audit log and revert support.',
+              'Update app settings (weight unit, theme mode, AI recommendations toggle, training phase, session budgets, ignoredSubgroups) with full audit log and revert support.',
           parameters: {
             'weightUnit': 'kg | lb (optional)',
             'themeMode': 'light | dark | system (optional)',
             'aiRecommendationsEnabled': 'bool (optional)',
             'trainingPhase': 'string (optional)',
+            'maxSetsPerDay': 'int 6..40 | null (optional)',
+            'maxSessionMinutes': 'int 20..180 | null (optional)',
+            'ignoredSubgroups': 'List<MuscleSubgroup name> (optional)',
           },
           mutatesState: true,
           safetyBounds:
-              'Strict enum validation for weightUnit and themeMode; sanitized trainingPhase',
+              'Strict enum validation for weightUnit and themeMode; maxSetsPerDay 6..40; maxSessionMinutes 20..180',
         ),
         AgentToolSchema(
           name: 'update_routine_exercise',
           description:
-              'Modify sets, reps, or rest interval of an exercise in a saved routine day template with full audit log and revert support.',
+              'Modify sets, reps, rest interval, supersetGroupId, or finalSetDrop of an exercise in a saved routine day template with full audit log and revert support.',
           parameters: {
             'routineId': 'string (optional, defaults to active routine)',
             'dayId': 'string (required)',
@@ -284,6 +296,8 @@ class AgentController {
             'targetSets': 'int 1..10 (optional)',
             'targetReps': 'int 1..50 (optional)',
             'restSeconds': 'int 15..300 (optional)',
+            'supersetGroupId': 'string | null (optional)',
+            'finalSetDrop': 'bool (optional)',
           },
           mutatesState: true,
           safetyBounds:
@@ -292,15 +306,18 @@ class AgentController {
         AgentToolSchema(
           name: 'add_routine_exercise',
           description:
-              'Add an exercise to a saved routine day template with full audit log and revert support.',
+              'Add an exercise to a saved routine day template with safe compound-first insert indexing, rest defaults, supersetGroupId, and finalSetDrop (audited + revertible).',
           parameters: {
             'routineId': 'string (optional, defaults to active routine)',
             'dayId': 'string (required)',
             'exerciseId': 'string (required)',
             'targetSets': 'int 1..10 (optional, default 3)',
             'targetReps': 'int 1..50 (optional, default 10)',
-            'restSeconds': 'int 15..300 (optional, default 90)',
+            'restSeconds': 'int 15..300 (optional, defaults by compound/isolation)',
             'position': 'int (optional 0-based insert index)',
+            'insertIndex': 'int (optional 0-based insert index, alias for position)',
+            'supersetGroupId': 'string (optional)',
+            'finalSetDrop': 'bool (optional, default false)',
           },
           mutatesState: true,
           safetyBounds:
@@ -319,9 +336,25 @@ class AgentController {
           safetyBounds: 'Day must retain at least 1 exercise',
         ),
         AgentToolSchema(
+          name: 'update_routine_cardio',
+          description:
+              'Edit or remove warmupCardio and/or postCardio blocks on a routine training day (audited + revertible).',
+          parameters: {
+            'routineId': 'string (optional, defaults to active routine)',
+            'dayId': 'string (required)',
+            'warmupCardio':
+                'object {type, targetMinutes, notes?} | null (optional; pass null to remove)',
+            'postCardio':
+                'object {type, targetMinutes, notes?} | null (optional; pass null to remove)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              'type must be a valid CardioType name; targetMinutes 1..240; at least one of warmupCardio or postCardio must be provided',
+        ),
+        AgentToolSchema(
           name: 'get_full_snapshot',
           description:
-              'Return a compact full app snapshot (active routine, all routines with days/exercises, recent workout history, body metrics, profile, physique targets, settings, active workout summary, pending inbox proposals).',
+              'Return a compact full app snapshot (active routine, all routines with days/exercises, customExercises metadata dictionary, recent workout history, body metrics, profile, physique targets, settings, active workout summary, pending inbox proposals).',
           parameters: {
             'historyLimit': 'int 1..100 (optional, default 30)',
             'metricsLimit': 'int 1..100 (optional, default 30)',
@@ -349,13 +382,13 @@ class AgentController {
         AgentToolSchema(
           name: 'create_routine',
           description:
-              'Create a new custom training routine with days and exercises (audited + revertible).',
+              'Create a new custom training routine with days, exercises (including supersetGroupId/finalSetDrop), and optional warmupCardio/postCardio blocks (audited + revertible).',
           parameters: {
             'name': 'string (required)',
             'description': 'string (optional)',
             'environment': 'gym | home | hotel | custom (optional, default custom)',
             'days':
-                'List<{name, focus?, exercises: [{exerciseId, targetSets?, targetReps?, restSeconds?}]}> (required, 1..14 days)',
+                'List<{name, focus?, warmupCardio?, postCardio?, exercises: [{exerciseId, targetSets?, targetReps?, restSeconds?, supersetGroupId?, finalSetDrop?}]}> (required, 1..14 days)',
           },
           mutatesState: true,
           safetyBounds:
@@ -383,13 +416,15 @@ class AgentController {
         AgentToolSchema(
           name: 'add_routine_day',
           description:
-              'Add a new training day to a routine with optional exercises (audited + revertible).',
+              'Add a new training day to a routine with optional exercises and optional warmupCardio/postCardio blocks (audited + revertible).',
           parameters: {
             'routineId': 'string (optional, defaults to active routine)',
             'name': 'string (required)',
             'focus': 'string (optional)',
+            'warmupCardio': 'object {type, targetMinutes, notes?} | null (optional)',
+            'postCardio': 'object {type, targetMinutes, notes?} | null (optional)',
             'exercises':
-                'List<{exerciseId, targetSets?, targetReps?, restSeconds?}> (optional)',
+                'List<{exerciseId, targetSets?, targetReps?, restSeconds?, supersetGroupId?, finalSetDrop?}> (optional)',
           },
           mutatesState: true,
           safetyBounds:
@@ -588,6 +623,9 @@ class AgentController {
             'activeOverrides': _store.agentOverrides
                 .map((k, v) => MapEntry(k, v.toJson())),
             'subgroupBiases': _store.subgroupBiases,
+            'ignoredSubgroups': _store.ignoredSubgroups.toList()..sort(),
+            'maxSetsPerDay': _store.maxSetsPerDay,
+            'maxSessionMinutes': _store.maxSessionMinutes,
             'bodyMetricTrend': _store.bodyMetricTrend.toJson(),
           },
         );
@@ -887,6 +925,9 @@ class AgentController {
 
       case 'remove_routine_exercise':
         return _handleRemoveRoutineExercise(args, actor: cleanActor);
+
+      case 'update_routine_cardio':
+        return _handleUpdateRoutineCardio(args, actor: cleanActor);
 
       case 'get_full_snapshot':
         return _handleGetFullSnapshot(args);
@@ -1435,6 +1476,12 @@ class AgentController {
         }
       }
       await _store.setSubgroupBiases(restored);
+      final rawPrevIgnored = prev?['ignoredSubgroups'];
+      if (rawPrevIgnored is List) {
+        await _store.setIgnoredSubgroups(
+          rawPrevIgnored.whereType<String>().toSet(),
+        );
+      }
     } else if (entry.action == 'update_profile') {
       final prevProfile = prev?['userProfile'];
       if (prevProfile is Map<String, dynamic>) {
@@ -1447,37 +1494,55 @@ class AgentController {
       }
     } else if (entry.action == 'apply_routine_swap') {
       final routineId = prev?['routineId'] ?? entry.payload['routineId'];
-      final dayId = prev?['dayId'] ?? entry.payload['dayId'];
-      final origFrom =
-          prev?['fromExerciseId'] ?? entry.payload['fromExerciseId'];
-      final swappedTo = prev?['toExerciseId'] ?? entry.payload['toExerciseId'];
-      if (routineId is! String ||
-          dayId is! String ||
-          origFrom is! String ||
-          swappedTo is! String ||
-          !AgentSafety.isValidId(routineId) ||
-          !AgentSafety.isValidId(dayId) ||
-          !AgentSafety.isValidId(origFrom) ||
-          !AgentSafety.isValidId(swappedTo)) {
-        return AgentCommandResult(
-          ok: false,
-          command: 'revert_audit_entry',
-          error: 'Audit entry "$auditId" has malformed routine swap metadata.',
+      final prevDayRaw = prev?['day'];
+      if (routineId is String &&
+          AgentSafety.isValidId(routineId) &&
+          prevDayRaw is Map<String, dynamic>) {
+        final restored = await _store.updateTrainingDayInRoutine(
+          routineId,
+          TrainingDayTemplate.fromJson(prevDayRaw),
         );
-      }
-      final revertedSwap = await _store.applyRoutineExerciseSwap(
-        routineId: routineId,
-        dayId: dayId,
-        fromExerciseId: swappedTo,
-        toExerciseId: origFrom,
-      );
-      if (!revertedSwap) {
-        return AgentCommandResult(
-          ok: false,
-          command: 'revert_audit_entry',
-          error:
-              'Could not revert routine swap "$auditId" (routine day or exercise changed).',
+        if (!restored) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'revert_audit_entry',
+            error:
+                'Could not revert routine swap "$auditId" (routine or day no longer exists).',
+          );
+        }
+      } else {
+        final dayId = prev?['dayId'] ?? entry.payload['dayId'];
+        final origFrom =
+            prev?['fromExerciseId'] ?? entry.payload['fromExerciseId'];
+        final swappedTo = prev?['toExerciseId'] ?? entry.payload['toExerciseId'];
+        if (routineId is! String ||
+            dayId is! String ||
+            origFrom is! String ||
+            swappedTo is! String ||
+            !AgentSafety.isValidId(routineId) ||
+            !AgentSafety.isValidId(dayId) ||
+            !AgentSafety.isValidId(origFrom) ||
+            !AgentSafety.isValidId(swappedTo)) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'revert_audit_entry',
+            error: 'Audit entry "$auditId" has malformed routine swap metadata.',
+          );
+        }
+        final revertedSwap = await _store.applyRoutineExerciseSwap(
+          routineId: routineId,
+          dayId: dayId,
+          fromExerciseId: swappedTo,
+          toExerciseId: origFrom,
         );
+        if (!revertedSwap) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'revert_audit_entry',
+            error:
+                'Could not revert routine swap "$auditId" (routine day or exercise changed).',
+          );
+        }
       }
     } else if (entry.action == 'update_settings') {
       final prevUnit = prev?['weightUnit'];
@@ -1496,9 +1561,32 @@ class AgentController {
       if (prevPhase is String && prevPhase.isNotEmpty) {
         await _store.setTrainingPhase(prevPhase);
       }
+      if (prev != null && prev.containsKey('maxSetsPerDay')) {
+        final rawPrevMaxSets = prev['maxSetsPerDay'];
+        await _store.setMaxSetsPerDay(
+          rawPrevMaxSets is num && rawPrevMaxSets.isFinite
+              ? rawPrevMaxSets.toInt()
+              : null,
+        );
+      }
+      if (prev != null && prev.containsKey('maxSessionMinutes')) {
+        final rawPrevMaxMins = prev['maxSessionMinutes'];
+        await _store.setMaxSessionMinutes(
+          rawPrevMaxMins is num && rawPrevMaxMins.isFinite
+              ? rawPrevMaxMins.toInt()
+              : null,
+        );
+      }
+      final rawPrevIgnored = prev?['ignoredSubgroups'];
+      if (rawPrevIgnored is List) {
+        await _store.setIgnoredSubgroups(
+          rawPrevIgnored.whereType<String>().toSet(),
+        );
+      }
     } else if (entry.action == 'update_routine_exercise' ||
         entry.action == 'add_routine_exercise' ||
-        entry.action == 'remove_routine_exercise') {
+        entry.action == 'remove_routine_exercise' ||
+        entry.action == 'update_routine_cardio') {
       final routineId = prev?['routineId'];
       final prevDayRaw = prev?['day'];
       if (routineId is! String ||
@@ -1862,6 +1950,21 @@ class AgentController {
         }
       }
 
+      final rawIgnoredSubgroups = rawDomain['ignoredSubgroups'];
+      final restoredIgnoredSubgroups = rawIgnoredSubgroups is List
+          ? rawIgnoredSubgroups.whereType<String>().toSet()
+          : const <String>{};
+      final rawMaxSetsPerDay = rawDomain['maxSetsPerDay'];
+      final restoredMaxSetsPerDay =
+          rawMaxSetsPerDay is num && rawMaxSetsPerDay.isFinite
+              ? rawMaxSetsPerDay.toInt()
+              : null;
+      final rawMaxSessionMinutes = rawDomain['maxSessionMinutes'];
+      final restoredMaxSessionMinutes =
+          rawMaxSessionMinutes is num && rawMaxSessionMinutes.isFinite
+              ? rawMaxSessionMinutes.toInt()
+              : null;
+
       await _store.restorePreBatchDomainState(
         routines: routines,
         activeRoutineId: activeRoutineId,
@@ -1873,6 +1976,9 @@ class AgentController {
         userProfile: UserProfile.fromJson(rawProfile),
         validatedOverrides: validatedOverrides,
         subgroupBiases: restoredSubBiases,
+        ignoredSubgroups: restoredIgnoredSubgroups,
+        maxSetsPerDay: restoredMaxSetsPerDay,
+        maxSessionMinutes: restoredMaxSessionMinutes,
         addedBodyMetricIds: addedBodyMetricIds,
         deletedBodyMetrics: deletedBodyMetrics,
         addedCustomExerciseIds: addedCustomExerciseIds,
@@ -2010,12 +2116,29 @@ class AgentController {
     }
     final isReset = rawReset == true;
     final rawBiases = args['biases'];
-    if (!isReset && rawBiases is! Map) {
+    final hasIgnoredArg = args.containsKey('ignoredSubgroups');
+    final rawIgnored = args['ignoredSubgroups'];
+    if (!isReset && rawBiases == null && !hasIgnoredArg) {
       return const AgentCommandResult(
         ok: false,
         command: 'update_subgroup_bias',
         error:
-            'Parameter "biases" must be a map of {subgroupName: multiplier (0.5..1.5)}, or pass "reset": true.',
+            'Provide "biases" (map of {subgroupName: multiplier 0.5..1.5}), "ignoredSubgroups" (list of subgroup names), or "reset": true.',
+      );
+    }
+    if (rawBiases != null && rawBiases is! Map) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_subgroup_bias',
+        error:
+            'Parameter "biases" must be a map of {subgroupName: multiplier (0.5..1.5)}.',
+      );
+    }
+    if (hasIgnoredArg && rawIgnored != null && rawIgnored is! List) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_subgroup_bias',
+        error: 'Parameter "ignoredSubgroups" must be a list of subgroup names.',
       );
     }
 
@@ -2023,9 +2146,12 @@ class AgentController {
     final nextBiases = isReset
         ? <String, double>{}
         : Map<String, double>.of(_store.subgroupBiases);
+    final nextIgnored = isReset
+        ? <String>{}
+        : Set<String>.of(_store.ignoredSubgroups);
 
     if (!isReset && rawBiases is Map) {
-      if (rawBiases.isEmpty) {
+      if (rawBiases.isEmpty && !hasIgnoredArg) {
         return const AgentCommandResult(
           ok: false,
           command: 'update_subgroup_bias',
@@ -2060,21 +2186,49 @@ class AgentController {
       }
     }
 
+    if (!isReset && hasIgnoredArg) {
+      nextIgnored.clear();
+      if (rawIgnored is List) {
+        for (final item in rawIgnored) {
+          if (item is! String || !validNames.contains(item)) {
+            return AgentCommandResult(
+              ok: false,
+              command: 'update_subgroup_bias',
+              error:
+                  'Unknown subgroup "$item" in ignoredSubgroups. Valid subgroups: ${validNames.join(', ')}.',
+            );
+          }
+          nextIgnored.add(item);
+        }
+      }
+    }
+
     final previous = Map<String, double>.of(_store.subgroupBiases);
+    final previousIgnored = _store.ignoredSubgroups.toList()..sort();
     await _store.setSubgroupBiases(nextBiases);
+    await _store.setIgnoredSubgroups(nextIgnored);
 
     final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
     final summary = isReset
         ? 'Reset all subgroup priority biases to 1.0×'
-        : 'Updated ${rawBiases is Map ? rawBiases.length : nextBiases.length} subgroup priority bias(es)';
+        : hasIgnoredArg && rawBiases == null
+            ? 'Updated ignored subgroups (${_store.ignoredSubgroups.length})'
+            : 'Updated ${rawBiases is Map ? rawBiases.length : nextBiases.length} subgroup priority bias(es)';
     final entry = AgentAuditEntry(
       id: auditId,
       timestamp: DateTime.now(),
       actor: actor,
       action: 'update_subgroup_bias',
       summary: summary,
-      payload: {'subgroupBiases': _store.subgroupBiases, 'reset': isReset},
-      previousState: {'subgroupBiases': previous},
+      payload: {
+        'subgroupBiases': _store.subgroupBiases,
+        'ignoredSubgroups': _store.ignoredSubgroups.toList()..sort(),
+        'reset': isReset,
+      },
+      previousState: {
+        'subgroupBiases': previous,
+        'ignoredSubgroups': previousIgnored,
+      },
       status: AgentAuditStatus.applied,
     );
     await _store.appendAuditEntry(entry);
@@ -2083,7 +2237,10 @@ class AgentController {
       ok: true,
       command: 'update_subgroup_bias',
       auditId: auditId,
-      data: {'subgroupBiases': _store.subgroupBiases},
+      data: {
+        'subgroupBiases': _store.subgroupBiases,
+        'ignoredSubgroups': _store.ignoredSubgroups.toList()..sort(),
+      },
     );
   }
 
@@ -2153,6 +2310,181 @@ class AgentController {
       }
     }
 
+    List<String>? excludedPatterns;
+    if (args.containsKey('excludedPatterns')) {
+      final raw = args['excludedPatterns'];
+      if (raw is! List) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_profile',
+          error: 'Parameter "excludedPatterns" must be a list of strings.',
+        );
+      }
+      if (raw.length > 100) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_profile',
+          error: 'Parameter "excludedPatterns" cannot exceed 100 items.',
+        );
+      }
+      final parsed = <String>[];
+      for (final item in raw) {
+        if (item is! String || item.trim().isEmpty) {
+          return const AgentCommandResult(
+            ok: false,
+            command: 'update_profile',
+            error: 'Each entry in "excludedPatterns" must be a non-empty string.',
+          );
+        }
+        final canonical = ContraindicationPattern.fromId(item);
+        if (canonical == null) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'update_profile',
+            error:
+                'Unknown contraindication pattern "$item". Valid patterns: ${ContraindicationPattern.allIds.join(', ')}.',
+          );
+        }
+        if (!parsed.contains(canonical.id)) {
+          parsed.add(canonical.id);
+        }
+      }
+      excludedPatterns = parsed;
+    }
+
+    List<String>? excludedExerciseIds;
+    if (args.containsKey('excludedExerciseIds')) {
+      final raw = args['excludedExerciseIds'];
+      if (raw is! List) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_profile',
+          error: 'Parameter "excludedExerciseIds" must be a list of exercise IDs.',
+        );
+      }
+      if (raw.length > 100) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_profile',
+          error: 'Parameter "excludedExerciseIds" cannot exceed 100 items.',
+        );
+      }
+      final parsed = <String>[];
+      for (final item in raw) {
+        if (item is! String || !AgentSafety.isValidId(item)) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'update_profile',
+            error: 'Invalid exercise ID "$item" in "excludedExerciseIds".',
+          );
+        }
+        if (!parsed.contains(item)) {
+          parsed.add(item);
+        }
+      }
+      excludedExerciseIds = parsed;
+    }
+
+    List<ActiveInjury>? activeInjuries;
+    if (args.containsKey('activeInjuries')) {
+      final raw = args['activeInjuries'];
+      if (raw is! List) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_profile',
+          error: 'Parameter "activeInjuries" must be a list of injury objects.',
+        );
+      }
+      if (raw.length > 30) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_profile',
+          error: 'Parameter "activeInjuries" cannot exceed 30 entries.',
+        );
+      }
+      final parsed = <ActiveInjury>[];
+      for (var i = 0; i < raw.length; i++) {
+        final item = raw[i];
+        if (item is! Map) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'update_profile',
+            error: 'activeInjuries[$i] must be an object with region and severity (1..10).',
+          );
+        }
+        final map = Map<String, dynamic>.from(item);
+        final regionStr = _optString(map, 'region');
+        final sideStr = _optString(map, 'side');
+        final sevRes = _optInt(map, 'severity');
+        final idStr = _optString(map, 'id');
+        final notesStr = _optString(map, 'notes');
+        final startedStr = _optString(map, 'startedAt');
+        final itemErr = regionStr.error ??
+            sideStr.error ??
+            sevRes.error ??
+            idStr.error ??
+            notesStr.error ??
+            startedStr.error;
+        if (itemErr != null) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'update_profile',
+            error: 'activeInjuries[$i]: $itemErr',
+          );
+        }
+        final region = BodyRegion.fromNameOrNull(regionStr.value);
+        if (region == null) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'update_profile',
+            error:
+                'activeInjuries[$i]: invalid region "${regionStr.value}". Valid regions: ${BodyRegion.values.map((r) => r.name).join(', ')}.',
+          );
+        }
+        final sev = sevRes.value;
+        if (sev == null || sev < 1 || sev > 10) {
+          return AgentCommandResult(
+            ok: false,
+            command: 'update_profile',
+            error: 'activeInjuries[$i]: severity must be an integer between 1 and 10.',
+          );
+        }
+        InjurySide side = InjurySide.bilateral;
+        if (sideStr.value != null && sideStr.value!.trim().isNotEmpty) {
+          final parsedSide = InjurySide.fromNameOrNull(sideStr.value);
+          if (parsedSide == null) {
+            return AgentCommandResult(
+              ok: false,
+              command: 'update_profile',
+              error:
+                  'activeInjuries[$i]: invalid side "${sideStr.value}". Use left, right, or bilateral.',
+            );
+          }
+          side = parsedSide;
+        }
+        final cleanId = (idStr.value != null && AgentSafety.isValidId(idStr.value))
+            ? idStr.value!
+            : 'inj_${_uuid.v4().substring(0, 8)}';
+        final cleanNotes = notesStr.value != null
+            ? AgentSafety.sanitizeText(notesStr.value, maxLength: 160)
+            : null;
+        final startedAt = startedStr.value != null
+            ? (DateTime.tryParse(startedStr.value!) ?? DateTime.now())
+            : DateTime.now();
+        parsed.add(
+          ActiveInjury(
+            id: cleanId,
+            region: region,
+            side: side,
+            severity: sev,
+            notes: cleanNotes != null && cleanNotes.isNotEmpty ? cleanNotes : null,
+            startedAt: startedAt,
+          ),
+        );
+      }
+      activeInjuries = parsed;
+    }
+
     final previous = _store.userProfile;
     final next = previous.copyWith(
       age: ageRes.value,
@@ -2163,6 +2495,9 @@ class AgentController {
       customTargetWeightKg: customWRes.value,
       customTargetBodyFatPercent: customBfRes.value,
       customTargetSmmKg: customSmmRes.value,
+      excludedPatterns: excludedPatterns,
+      excludedExerciseIds: excludedExerciseIds,
+      activeInjuries: activeInjuries,
     );
     final targets = await _store.updateUserProfile(next);
 
@@ -2523,6 +2858,7 @@ class AgentController {
       );
     }
 
+    final previousDaySnapshot = day.toJson();
     final swapped = await _store.applyRoutineExerciseSwap(
       routineId: routine.id,
       dayId: day.id,
@@ -2561,6 +2897,7 @@ class AgentController {
         'dayId': day.id,
         'fromExerciseId': fromExerciseId,
         'toExerciseId': toExerciseId,
+        'day': previousDaySnapshot,
       },
       status: AgentAuditStatus.applied,
     );
@@ -2587,13 +2924,70 @@ class AgentController {
     final unitRes = _optString(args, 'weightUnit');
     final themeRes = _optString(args, 'themeMode');
     final phaseRes = _optString(args, 'trainingPhase');
-    final err = unitRes.error ?? themeRes.error ?? phaseRes.error;
+    final maxSetsRes = _optInt(args, 'maxSetsPerDay');
+    final maxMinsRes = _optInt(args, 'maxSessionMinutes');
+    final err = unitRes.error ??
+        themeRes.error ??
+        phaseRes.error ??
+        maxSetsRes.error ??
+        maxMinsRes.error;
     if (err != null) {
       return AgentCommandResult(
         ok: false,
         command: 'update_settings',
         error: err,
       );
+    }
+
+    final hasMaxSetsKey = args.containsKey('maxSetsPerDay');
+    final hasMaxMinsKey = args.containsKey('maxSessionMinutes');
+    final hasIgnoredKey = args.containsKey('ignoredSubgroups');
+
+    if (maxSetsRes.value != null &&
+        (maxSetsRes.value! < 6 || maxSetsRes.value! > 40)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_settings',
+        error: 'Parameter "maxSetsPerDay" must be between 6 and 40 (or null).',
+      );
+    }
+    if (maxMinsRes.value != null &&
+        (maxMinsRes.value! < 20 || maxMinsRes.value! > 180)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_settings',
+        error:
+            'Parameter "maxSessionMinutes" must be between 20 and 180 (or null).',
+      );
+    }
+
+    Set<String>? nextIgnored;
+    if (hasIgnoredKey) {
+      final rawIgnored = args['ignoredSubgroups'];
+      if (rawIgnored == null) {
+        nextIgnored = <String>{};
+      } else if (rawIgnored is List) {
+        final validNames = MuscleSubgroup.values.map((s) => s.name).toSet();
+        final parsed = <String>{};
+        for (final item in rawIgnored) {
+          if (item is! String || !validNames.contains(item)) {
+            return AgentCommandResult(
+              ok: false,
+              command: 'update_settings',
+              error:
+                  'Unknown subgroup "$item" in ignoredSubgroups. Valid subgroups: ${validNames.join(', ')}.',
+            );
+          }
+          parsed.add(item);
+        }
+        nextIgnored = parsed;
+      } else {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_settings',
+          error: 'Parameter "ignoredSubgroups" must be a list of subgroup names.',
+        );
+      }
     }
 
     bool? aiEnabled;
@@ -2656,12 +3050,15 @@ class AgentController {
     if (nextUnit == null &&
         nextTheme == null &&
         aiEnabled == null &&
-        nextPhase == null) {
+        nextPhase == null &&
+        !hasMaxSetsKey &&
+        !hasMaxMinsKey &&
+        !hasIgnoredKey) {
       return const AgentCommandResult(
         ok: false,
         command: 'update_settings',
         error:
-            'Provide at least one setting: weightUnit, themeMode, aiRecommendationsEnabled, or trainingPhase.',
+            'Provide at least one setting: weightUnit, themeMode, aiRecommendationsEnabled, trainingPhase, maxSetsPerDay, maxSessionMinutes, or ignoredSubgroups.',
       );
     }
 
@@ -2670,18 +3067,27 @@ class AgentController {
       'themeMode': _store.themeMode.name,
       'aiRecommendationsEnabled': _store.aiRecommendationsEnabled,
       'trainingPhase': _store.trainingPhase,
+      'maxSetsPerDay': _store.maxSetsPerDay,
+      'maxSessionMinutes': _store.maxSessionMinutes,
+      'ignoredSubgroups': _store.ignoredSubgroups.toList()..sort(),
     };
 
     if (nextUnit != null) await _store.setWeightUnit(nextUnit);
     if (nextTheme != null) await _store.setThemeMode(nextTheme);
     if (aiEnabled != null) await _store.setAiRecommendationsEnabled(aiEnabled);
     if (nextPhase != null) await _store.setTrainingPhase(nextPhase);
+    if (hasMaxSetsKey) await _store.setMaxSetsPerDay(maxSetsRes.value);
+    if (hasMaxMinsKey) await _store.setMaxSessionMinutes(maxMinsRes.value);
+    if (nextIgnored != null) await _store.setIgnoredSubgroups(nextIgnored);
 
     final updatedState = <String, dynamic>{
       'weightUnit': _store.weightUnit.name,
       'themeMode': _store.themeMode.name,
       'aiRecommendationsEnabled': _store.aiRecommendationsEnabled,
       'trainingPhase': _store.trainingPhase,
+      'maxSetsPerDay': _store.maxSetsPerDay,
+      'maxSessionMinutes': _store.maxSessionMinutes,
+      'ignoredSubgroups': _store.ignoredSubgroups.toList()..sort(),
     };
 
     final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
@@ -2718,18 +3124,35 @@ class AgentController {
     final setsRes = _optInt(args, 'targetSets');
     final repsRes = _optInt(args, 'targetReps');
     final restRes = _optInt(args, 'restSeconds');
+    final supersetRes = _optString(args, 'supersetGroupId');
     final err = routineIdRes.error ??
         dayIdRes.error ??
         exIdRes.error ??
         setsRes.error ??
         repsRes.error ??
-        restRes.error;
+        restRes.error ??
+        supersetRes.error;
     if (err != null) {
       return AgentCommandResult(
         ok: false,
         command: 'update_routine_exercise',
         error: err,
       );
+    }
+
+    final hasSupersetKey = args.containsKey('supersetGroupId');
+    bool? finalSetDrop;
+    if (args.containsKey('finalSetDrop') && args['finalSetDrop'] != null) {
+      final rawDrop = args['finalSetDrop'];
+      if (rawDrop is bool) {
+        finalSetDrop = rawDrop;
+      } else {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_routine_exercise',
+          error: 'Parameter "finalSetDrop" must be a boolean.',
+        );
+      }
     }
 
     final routineId =
@@ -2750,12 +3173,14 @@ class AgentController {
 
     if (setsRes.value == null &&
         repsRes.value == null &&
-        restRes.value == null) {
+        restRes.value == null &&
+        !hasSupersetKey &&
+        finalSetDrop == null) {
       return const AgentCommandResult(
         ok: false,
         command: 'update_routine_exercise',
         error:
-            'Provide at least one field to update: targetSets, targetReps, or restSeconds.',
+            'Provide at least one field to update: targetSets, targetReps, restSeconds, supersetGroupId, or finalSetDrop.',
       );
     }
     if (setsRes.value != null && (setsRes.value! < 1 || setsRes.value! > 10)) {
@@ -2806,11 +3231,20 @@ class AgentController {
       );
     }
 
+    final cleanSuperset = supersetRes.value != null
+        ? AgentSafety.sanitizeText(supersetRes.value, maxLength: 24)
+        : null;
+    final clearSuperset =
+        hasSupersetKey && (cleanSuperset == null || cleanSuperset.isEmpty);
+
     final previousDaySnapshot = day.toJson();
     final updatedSlot = day.exercises[exIdx].copyWith(
       targetSets: setsRes.value,
       targetReps: repsRes.value,
       restSeconds: restRes.value,
+      supersetGroupId: clearSuperset ? null : cleanSuperset,
+      clearSupersetGroupId: clearSuperset,
+      finalSetDrop: finalSetDrop,
     );
     final nextExercises = [...day.exercises];
     nextExercises[exIdx] = updatedSlot;
@@ -2840,6 +3274,9 @@ class AgentController {
         'targetSets': updatedSlot.targetSets,
         'targetReps': updatedSlot.targetReps,
         'restSeconds': updatedSlot.restSeconds,
+        if (updatedSlot.supersetGroupId != null)
+          'supersetGroupId': updatedSlot.supersetGroupId,
+        'finalSetDrop': updatedSlot.finalSetDrop,
       },
       previousState: {
         'routineId': routine.id,
@@ -2873,19 +3310,37 @@ class AgentController {
     final repsRes = _optInt(args, 'targetReps');
     final restRes = _optInt(args, 'restSeconds');
     final posRes = _optInt(args, 'position');
+    final insertIdxRes = _optInt(args, 'insertIndex');
+    final supersetRes = _optString(args, 'supersetGroupId');
     final err = routineIdRes.error ??
         dayIdRes.error ??
         exIdRes.error ??
         setsRes.error ??
         repsRes.error ??
         restRes.error ??
-        posRes.error;
+        posRes.error ??
+        insertIdxRes.error ??
+        supersetRes.error;
     if (err != null) {
       return AgentCommandResult(
         ok: false,
         command: 'add_routine_exercise',
         error: err,
       );
+    }
+
+    var finalSetDrop = false;
+    if (args.containsKey('finalSetDrop') && args['finalSetDrop'] != null) {
+      final rawDrop = args['finalSetDrop'];
+      if (rawDrop is bool) {
+        finalSetDrop = rawDrop;
+      } else {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'add_routine_exercise',
+          error: 'Parameter "finalSetDrop" must be a boolean.',
+        );
+      }
     }
 
     final routineId =
@@ -2904,9 +3359,18 @@ class AgentController {
       );
     }
 
+    final exercise = _store.exerciseById(exerciseId!);
+    if (exercise == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_exercise',
+        error: 'Unknown exercise "$exerciseId".',
+      );
+    }
+
     final targetSets = setsRes.value ?? 3;
     final targetReps = repsRes.value ?? 10;
-    final restSeconds = restRes.value ?? 90;
+    final restSeconds = restRes.value ?? recommendedRestSecondsFor(exercise);
     if (targetSets < 1 || targetSets > 10) {
       return const AgentCommandResult(
         ok: false,
@@ -2926,15 +3390,6 @@ class AgentController {
         ok: false,
         command: 'add_routine_exercise',
         error: 'Parameter "restSeconds" must be between 15 and 300.',
-      );
-    }
-
-    final exercise = _store.exerciseById(exerciseId!);
-    if (exercise == null) {
-      return AgentCommandResult(
-        ok: false,
-        command: 'add_routine_exercise',
-        error: 'Unknown exercise "$exerciseId".',
       );
     }
 
@@ -2962,17 +3417,29 @@ class AgentController {
       );
     }
 
+    final cleanSuperset = supersetRes.value != null
+        ? AgentSafety.sanitizeText(supersetRes.value, maxLength: 24)
+        : null;
     final previousDaySnapshot = day.toJson();
     final newSlot = TrainingDayExercise(
       exerciseId: exercise.id,
       targetSets: targetSets,
       targetReps: targetReps,
       restSeconds: restSeconds,
+      supersetGroupId:
+          cleanSuperset != null && cleanSuperset.isNotEmpty ? cleanSuperset : null,
+      finalSetDrop: finalSetDrop,
     );
     final nextExercises = [...day.exercises];
-    final insertIdx = posRes.value != null
-        ? posRes.value!.clamp(0, nextExercises.length)
-        : nextExercises.length;
+    final requestedPos = insertIdxRes.value ?? posRes.value;
+    final catalogById = {for (final ex in _store.allExercises) ex.id: ex};
+    final insertIdx = requestedPos != null
+        ? requestedPos.clamp(0, nextExercises.length)
+        : HypertrophyScienceEngine.computeSafeInsertIndex(
+            dayExercises: nextExercises,
+            toInsert: exercise,
+            catalogById: catalogById,
+          );
     nextExercises.insert(insertIdx, newSlot);
     final updatedDay = day.copyWith(exercises: nextExercises);
 
@@ -3001,6 +3468,10 @@ class AgentController {
         'targetReps': targetReps,
         'restSeconds': restSeconds,
         'position': insertIdx,
+        'insertIndex': insertIdx,
+        if (newSlot.supersetGroupId != null)
+          'supersetGroupId': newSlot.supersetGroupId,
+        'finalSetDrop': newSlot.finalSetDrop,
       },
       previousState: {
         'routineId': routine.id,
@@ -3018,7 +3489,213 @@ class AgentController {
         'routineId': routine.id,
         'dayId': day.id,
         'position': insertIdx,
+        'insertIndex': insertIdx,
         'exercise': newSlot.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  ({CardioBlock? block, String? error}) _parseCardioBlockArg(
+    dynamic raw, {
+    required CardioPhase phase,
+    required String paramName,
+  }) {
+    if (raw == null) return (block: null, error: null);
+    if (raw is! Map) {
+      return (
+        block: null,
+        error:
+            'Parameter "$paramName" must be an object {type, targetMinutes, notes?} or null.',
+      );
+    }
+    final map = Map<String, dynamic>.from(raw);
+    final typeRes = _optString(map, 'type');
+    final minsRes = _optInt(map, 'targetMinutes');
+    final notesRes = _optString(map, 'notes');
+    final err = typeRes.error ?? minsRes.error ?? notesRes.error;
+    if (err != null) return (block: null, error: '$paramName: $err');
+
+    final rawType = typeRes.value?.trim();
+    if (rawType == null || rawType.isEmpty) {
+      return (
+        block: null,
+        error:
+            '$paramName.type is required (${CardioType.values.map((t) => t.name).join(', ')}).',
+      );
+    }
+    final parsedType = CardioType.values.firstWhereOrNull(
+      (t) => t.name.toLowerCase() == rawType.toLowerCase(),
+    );
+    if (parsedType == null) {
+      return (
+        block: null,
+        error:
+            'Invalid $paramName.type "$rawType". Valid types: ${CardioType.values.map((t) => t.name).join(', ')}.',
+      );
+    }
+
+    final mins = minsRes.value;
+    if (mins == null || mins < 1 || mins > 240) {
+      return (
+        block: null,
+        error: '$paramName.targetMinutes must be an integer between 1 and 240.',
+      );
+    }
+
+    final cleanNotes = notesRes.value != null
+        ? AgentSafety.sanitizeText(notesRes.value, maxLength: 160)
+        : null;
+
+    return (
+      block: CardioBlock(
+        id: 'cardio_${_uuid.v4().substring(0, 8)}',
+        phase: phase,
+        type: parsedType,
+        targetMinutes: mins,
+        notes: cleanNotes != null && cleanNotes.isNotEmpty ? cleanNotes : null,
+      ),
+      error: null,
+    );
+  }
+
+  Future<AgentCommandResult> _handleUpdateRoutineCardio(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final routineIdRes = _optString(args, 'routineId');
+    final dayIdRes = _optString(args, 'dayId');
+    final err = routineIdRes.error ?? dayIdRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'update_routine_cardio',
+        error: err,
+      );
+    }
+
+    final routineId =
+        (routineIdRes.value != null && routineIdRes.value!.isNotEmpty)
+            ? routineIdRes.value!
+            : _store.activeRoutineId;
+    final dayId = dayIdRes.value;
+    if (!AgentSafety.isValidId(routineId) || !AgentSafety.isValidId(dayId)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_routine_cardio',
+        error: 'routineId and dayId must be valid IDs.',
+      );
+    }
+
+    final hasWarmup = args.containsKey('warmupCardio');
+    final hasPost = args.containsKey('postCardio');
+    if (!hasWarmup && !hasPost) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_routine_cardio',
+        error:
+            'Provide at least one field: warmupCardio (object or null) or postCardio (object or null).',
+      );
+    }
+
+    CardioBlock? nextWarmup;
+    if (hasWarmup) {
+      final parsed = _parseCardioBlockArg(
+        args['warmupCardio'],
+        phase: CardioPhase.warmup,
+        paramName: 'warmupCardio',
+      );
+      if (parsed.error != null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'update_routine_cardio',
+          error: parsed.error,
+        );
+      }
+      nextWarmup = parsed.block;
+    }
+
+    CardioBlock? nextPost;
+    if (hasPost) {
+      final parsed = _parseCardioBlockArg(
+        args['postCardio'],
+        phase: CardioPhase.cooldown,
+        paramName: 'postCardio',
+      );
+      if (parsed.error != null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'update_routine_cardio',
+          error: parsed.error,
+        );
+      }
+      nextPost = parsed.block;
+    }
+
+    final routine = _store.routines.firstWhereOrNull((r) => r.id == routineId);
+    if (routine == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'update_routine_cardio',
+        error: 'Unknown routine "$routineId".',
+      );
+    }
+    final day = routine.days.firstWhereOrNull((d) => d.id == dayId!);
+    if (day == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'update_routine_cardio',
+        error: 'Unknown day "$dayId" in routine "${routine.id}".',
+      );
+    }
+
+    final previousDaySnapshot = day.toJson();
+    final updatedDay = day.copyWith(
+      warmupCardio: hasWarmup ? nextWarmup : day.warmupCardio,
+      clearWarmupCardio: hasWarmup && nextWarmup == null,
+      postCardio: hasPost ? nextPost : day.postCardio,
+      clearPostCardio: hasPost && nextPost == null,
+    );
+
+    final ok = await _store.updateTrainingDayInRoutine(routine.id, updatedDay);
+    if (!ok) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_routine_cardio',
+        error: 'Failed to update routine day cardio.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'update_routine_cardio',
+      summary: 'Updated cardio blocks on ${routine.name} (${day.name})',
+      payload: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'warmupCardio': updatedDay.warmupCardio?.toJson(),
+        'postCardio': updatedDay.postCardio?.toJson(),
+      },
+      previousState: {
+        'routineId': routine.id,
+        'day': previousDaySnapshot,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'update_routine_cardio',
+      auditId: auditId,
+      data: {
+        'routineId': routine.id,
+        'dayId': day.id,
+        'warmupCardio': updatedDay.warmupCardio?.toJson(),
+        'postCardio': updatedDay.postCardio?.toJson(),
         'auditEntry': entry.toJson(),
       },
     );
@@ -3279,6 +3956,22 @@ class AgentController {
         .join(' ');
   }
 
+  String _resolveDayLabel(dynamic routineId, dynamic dayId) {
+    final cleanDayId = dayId?.toString();
+    if (cleanDayId == null || cleanDayId.isEmpty) return 'unknown';
+    if (routineId is String && routineId.isNotEmpty) {
+      final routine =
+          _store.routines.firstWhereOrNull((r) => r.id == routineId);
+      final day = routine?.days.firstWhereOrNull((d) => d.id == cleanDayId);
+      if (day != null && day.name.trim().isNotEmpty) return day.name.trim();
+    }
+    for (final routine in _store.routines) {
+      final day = routine.days.firstWhereOrNull((d) => d.id == cleanDayId);
+      if (day != null && day.name.trim().isNotEmpty) return day.name.trim();
+    }
+    return cleanDayId;
+  }
+
   String _describeBatchOp(String command, Map<String, dynamic> args) {
     final String raw;
     switch (command) {
@@ -3309,12 +4002,13 @@ class AgentController {
       case 'add_routine_day':
         raw = 'Add day "${args['name'] ?? 'New Day'}" to routine';
       case 'remove_routine_day':
-        final dayId = args['dayId']?.toString() ?? 'unknown';
-        raw = 'Remove day "$dayId" from routine';
+        final dayLabel = _resolveDayLabel(args['routineId'], args['dayId']);
+        raw = 'Remove day "$dayLabel" from routine';
       case 'reorder_routine_days':
         raw = 'Reorder training days in routine';
       case 'reorder_routine_exercises':
-        raw = 'Reorder exercises in day "${args['dayId'] ?? 'unknown'}"';
+        final dayLabel = _resolveDayLabel(args['routineId'], args['dayId']);
+        raw = 'Reorder exercises in "$dayLabel"';
       case 'log_body_measurement':
         final parts = <String>['${args['weightKg'] ?? '?'} kg'];
         if (args['bodyFatPercent'] != null) {
@@ -3340,6 +4034,17 @@ class AgentController {
         if (args['restSeconds'] != null) {
           parts.add('${args['restSeconds']}s rest');
         }
+        if (args.containsKey('supersetGroupId')) {
+          final ss = args['supersetGroupId']?.toString().trim();
+          parts.add(
+            ss != null && ss.isNotEmpty ? 'Superset $ss' : 'Clear superset',
+          );
+        }
+        if (args['finalSetDrop'] is bool) {
+          parts.add(
+            args['finalSetDrop'] == true ? 'Drop set On' : 'Drop set Off',
+          );
+        }
         final detail = parts.isNotEmpty ? ' (${parts.join(', ')})' : '';
         raw = 'Update ${ex?.name ?? exId ?? 'exercise'}$detail';
       case 'add_routine_exercise':
@@ -3350,6 +4055,9 @@ class AgentController {
         final exId = args['exerciseId'];
         final ex = exId is String ? _store.exerciseById(exId) : null;
         raw = 'Remove ${ex?.name ?? exId ?? 'exercise'} from routine';
+      case 'update_routine_cardio':
+        final dayLabel = _resolveDayLabel(args['routineId'], args['dayId']);
+        raw = 'Update cardio blocks on "$dayLabel"';
       case 'apply_routine_swap':
         final fromId = args['fromExerciseId'];
         final toId = args['toExerciseId'];
@@ -3360,6 +4068,8 @@ class AgentController {
         final parts = <String>[];
         if (args['weightUnit'] != null) {
           parts.add('Units → ${args['weightUnit'].toString().toUpperCase()}');
+        } else if (args['unit'] != null) {
+          parts.add('unit: ${args['unit']}');
         }
         if (args['themeMode'] != null) {
           parts.add('Theme → ${_titleCase(args['themeMode'].toString())}');
@@ -3372,6 +4082,16 @@ class AgentController {
         if (args['trainingPhase'] != null) {
           parts.add('Phase → ${args['trainingPhase']}');
         }
+        if (args.containsKey('maxSetsPerDay')) {
+          parts.add('Max sets/day → ${args['maxSetsPerDay'] ?? 'None'}');
+        }
+        if (args.containsKey('maxSessionMinutes')) {
+          parts.add('Max session → ${args['maxSessionMinutes'] != null ? '${args['maxSessionMinutes']} min' : 'None'}');
+        }
+        if (args.containsKey('ignoredSubgroups')) {
+          final ig = args['ignoredSubgroups'];
+          parts.add('Ignored subgroups (${ig is List ? ig.length : 0})');
+        }
         raw = parts.isNotEmpty ? parts.take(3).join(' · ') : 'Update preferences';
       case 'set_aggressiveness':
         final pace = args['aggressiveness'] ?? args['mode'] ?? 'updated';
@@ -3381,8 +4101,20 @@ class AgentController {
           raw = 'Reset all subgroup priority biases → 1.0×';
         } else {
           final b = args['biases'];
-          final count = b is Map ? b.length : 0;
-          raw = 'Update $count subgroup priority bias${count == 1 ? '' : 'es'}';
+          final biasCount = b is Map ? b.length : 0;
+          final hasIgnored = args.containsKey('ignoredSubgroups');
+          final ig = args['ignoredSubgroups'];
+          final ignoredCount = ig is List ? ig.length : 0;
+          final parts = <String>[];
+          if (biasCount > 0) {
+            parts.add('$biasCount bias${biasCount == 1 ? '' : 'es'}');
+          }
+          if (hasIgnored) {
+            parts.add('$ignoredCount ignored');
+          }
+          raw = parts.isNotEmpty
+              ? 'Update subgroup focus (${parts.join(', ')})'
+              : 'Update subgroup priority biases';
         }
       case 'update_profile':
         final parts = <String>[];
@@ -3391,6 +4123,18 @@ class AgentController {
         }
         if (args['heightCm'] != null) parts.add('Height → ${args['heightCm']} cm');
         if (args['age'] != null) parts.add('Age → ${args['age']}');
+        if (args['excludedPatterns'] is List) {
+          final c = (args['excludedPatterns'] as List).length;
+          parts.add('$c contraindication${c == 1 ? '' : 's'}');
+        }
+        if (args['excludedExerciseIds'] is List) {
+          final c = (args['excludedExerciseIds'] as List).length;
+          parts.add('$c excluded lift${c == 1 ? '' : 's'}');
+        }
+        if (args['activeInjuries'] is List) {
+          final c = (args['activeInjuries'] as List).length;
+          parts.add('$c active injur${c == 1 ? 'y' : 'ies'}');
+        }
         raw = parts.isNotEmpty
             ? 'Update profile (${parts.take(3).join(', ')})'
             : 'Update physique profile';
@@ -3776,6 +4520,8 @@ class AgentController {
           'totalCount': _store.bodyMetrics.length,
         },
         'profile': _store.userProfile.toJson(),
+        'activeInjuries':
+            _store.userProfile.activeInjuries.map((i) => i.toJson()).toList(),
         'physiqueTargets': _store.physiqueTargets.toJson(),
         'settings': {
           'aggressiveness': _store.aggressiveness.name,
@@ -3784,6 +4530,9 @@ class AgentController {
           'aiRecommendationsEnabled': _store.aiRecommendationsEnabled,
           'trainingPhase': _store.trainingPhase,
           'subgroupBiases': _store.subgroupBiases,
+          'ignoredSubgroups': _store.ignoredSubgroups.toList()..sort(),
+          'maxSetsPerDay': _store.maxSetsPerDay,
+          'maxSessionMinutes': _store.maxSessionMinutes,
         },
         'activeWorkout': activeWorkoutSummary,
         'pendingProposals': pendingProposals,
@@ -3795,6 +4544,37 @@ class AgentController {
         'activeOverrides':
             _store.agentOverrides.map((k, v) => MapEntry(k, v.toJson())),
         'customExerciseCount': _store.customExercises.length,
+        'customExercises': _store.customExercises.map((e) {
+          final prof = subgroupsForExercise(e);
+          final stress = jointStressForExercise(e);
+          return {
+            'id': e.id,
+            'name': e.name,
+            'primaryMuscle': e.primaryMuscle.name,
+            'secondaryMuscles': e.secondaryMuscles.map((m) => m.name).toList(),
+            'equipment': e.equipment.name,
+            'directSubgroups': prof.directSubgroups.map((s) => s.name).toList(),
+            'synergistSubgroups':
+                prof.synergistSubgroups.map((s) => s.name).toList(),
+            'jointStress': {
+              for (final entry in stress.entries)
+                entry.key.name: entry.value.name,
+            },
+          };
+        }).toList(),
+        'jointStressMap': {
+          for (final ex in {
+            for (final d in _store.activeRoutine.days)
+              for (final slot in d.exercises)
+                if (_store.exerciseById(slot.exerciseId) != null)
+                  _store.exerciseById(slot.exerciseId)!,
+            ..._store.customExercises,
+          })
+            ex.id: {
+              for (final entry in jointStressForExercise(ex).entries)
+                entry.key.name: entry.value.name,
+            },
+        },
       },
     );
   }
@@ -3963,18 +4743,37 @@ class AgentController {
       final setsRes = _optInt(item, 'targetSets');
       final repsRes = _optInt(item, 'targetReps');
       final restRes = _optInt(item, 'restSeconds');
-      final err =
-          exIdRes.error ?? setsRes.error ?? repsRes.error ?? restRes.error;
+      final supersetRes = _optString(item, 'supersetGroupId');
+      final err = exIdRes.error ??
+          setsRes.error ??
+          repsRes.error ??
+          restRes.error ??
+          supersetRes.error;
       if (err != null) return (exercises: null, error: err);
 
+      var finalSetDrop = false;
+      if (item.containsKey('finalSetDrop') && item['finalSetDrop'] != null) {
+        final rawDrop = item['finalSetDrop'];
+        if (rawDrop is bool) {
+          finalSetDrop = rawDrop;
+        } else {
+          return (
+            exercises: null,
+            error: 'Parameter "finalSetDrop" must be a boolean at index $i.',
+          );
+        }
+      }
+
       final exId = exIdRes.value;
-      if (!AgentSafety.isValidId(exId) || _store.exerciseById(exId!) == null) {
+      final resolvedEx =
+          AgentSafety.isValidId(exId) ? _store.exerciseById(exId!) : null;
+      if (resolvedEx == null) {
         return (
           exercises: null,
           error: 'Unknown or invalid exerciseId "$exId" at index $i.',
         );
       }
-      if (!seenIds.add(exId)) {
+      if (!seenIds.add(exId!)) {
         return (
           exercises: null,
           error: 'Duplicate exerciseId "$exId" in training day.',
@@ -3982,7 +4781,7 @@ class AgentController {
       }
       final sets = setsRes.value ?? 3;
       final reps = repsRes.value ?? 10;
-      final rest = restRes.value ?? 90;
+      final rest = restRes.value ?? recommendedRestSecondsFor(resolvedEx);
       if (sets < 1 || sets > 10) {
         return (
           exercises: null,
@@ -4001,12 +4800,19 @@ class AgentController {
           error: 'Parameter "restSeconds" must be between 15 and 300.',
         );
       }
+      final cleanSuperset = supersetRes.value != null
+          ? AgentSafety.sanitizeText(supersetRes.value, maxLength: 24)
+          : null;
       parsed.add(
         TrainingDayExercise(
           exerciseId: exId,
           targetSets: sets,
           targetReps: reps,
           restSeconds: rest,
+          supersetGroupId: cleanSuperset != null && cleanSuperset.isNotEmpty
+              ? cleanSuperset
+              : null,
+          finalSetDrop: finalSetDrop,
         ),
       );
     }
@@ -4115,12 +4921,38 @@ class AgentController {
           error: 'Day #$i: ${exResult.error}',
         );
       }
+      final warmCardioRes = _parseCardioBlockArg(
+        dayMap['warmupCardio'],
+        phase: CardioPhase.warmup,
+        paramName: 'days[$i].warmupCardio',
+      );
+      if (warmCardioRes.error != null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'create_routine',
+          error: warmCardioRes.error,
+        );
+      }
+      final postCardioRes = _parseCardioBlockArg(
+        dayMap['postCardio'],
+        phase: CardioPhase.cooldown,
+        paramName: 'days[$i].postCardio',
+      );
+      if (postCardioRes.error != null) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'create_routine',
+          error: postCardioRes.error,
+        );
+      }
       days.add(
         TrainingDayTemplate(
           id: 'day_${_uuid.v4().substring(0, 8)}',
           name: dayName,
           focus: focus,
           exercises: exResult.exercises!,
+          warmupCardio: warmCardioRes.block,
+          postCardio: postCardioRes.block,
         ),
       );
     }
@@ -4390,6 +5222,31 @@ class AgentController {
       );
     }
 
+    final warmCardioRes = _parseCardioBlockArg(
+      args['warmupCardio'],
+      phase: CardioPhase.warmup,
+      paramName: 'warmupCardio',
+    );
+    if (warmCardioRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_day',
+        error: warmCardioRes.error,
+      );
+    }
+    final postCardioRes = _parseCardioBlockArg(
+      args['postCardio'],
+      phase: CardioPhase.cooldown,
+      paramName: 'postCardio',
+    );
+    if (postCardioRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'add_routine_day',
+        error: postCardioRes.error,
+      );
+    }
+
     final newDay = TrainingDayTemplate(
       id: 'day_${_uuid.v4().substring(0, 8)}',
       name: cleanName,
@@ -4399,6 +5256,8 @@ class AgentController {
         maxLength: 120,
       ),
       exercises: exResult.exercises!,
+      warmupCardio: warmCardioRes.block,
+      postCardio: postCardioRes.block,
     );
     final ok = await _store.addTrainingDayToRoutine(routine.id, newDay);
     if (!ok) {

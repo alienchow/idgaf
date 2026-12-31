@@ -207,13 +207,14 @@ class FitNotesCsvCodec {
       final acc = sessionsByDate[key]!;
       final logs = <WorkoutExerciseLog>[];
       for (final entry in acc.setsByExerciseId.entries) {
-        final sets = entry.value;
+        final sets = _flagWarmupRampUpSets(entry.value);
+        final firstWorking = sets.firstWhereOrNull((s) => !s.isWarmup);
         logs.add(
           WorkoutExerciseLog(
             id: _uuid.v4(),
             exerciseId: entry.key,
             sets: sets,
-            desiredReps: sets.first.targetReps,
+            desiredReps: (firstWorking ?? sets.first).targetReps,
           ),
         );
       }
@@ -242,6 +243,66 @@ class FitNotesCsvCodec {
       rowsSkipped: rowsSkipped,
       warnings: warnings,
     );
+  }
+
+  /// Auto-detects ascending ramp-up warm-up sets strictly below `72%` of an
+  /// exercise's session top working weight (occurring before the top set, when
+  /// either `>= 2` ascending steps exist or top weight `>= 20 kg`).
+  /// Bodyweight (`0 kg`), single-weight sets, and back-off/drop sets AFTER the
+  /// top working set are never flagged as warm-up.
+  static List<SetEntry> _flagWarmupRampUpSets(List<SetEntry> sets) {
+    if (sets.length < 2) return sets;
+
+    var maxWeight = 0.0;
+    var firstTopIdx = -1;
+    for (var i = 0; i < sets.length; i++) {
+      final w = sets[i].weightKg;
+      if (w.isFinite && w > maxWeight) {
+        maxWeight = w;
+        firstTopIdx = i;
+      }
+    }
+
+    // Bodyweight-only or top set is already the very first set (e.g. single-weight
+    // straight sets or descending drop/back-off pyramid).
+    if (maxWeight <= 0.0 || firstTopIdx <= 0) {
+      return sets;
+    }
+
+    // Count strictly ascending weight steps leading up to the first top set.
+    var ascendingSteps = 0;
+    var lastPositiveWeight = 0.0;
+    for (var i = 0; i <= firstTopIdx; i++) {
+      final w = sets[i].weightKg;
+      if (w <= 0.0) continue;
+      if (lastPositiveWeight > 0.0 && w > lastPositiveWeight) {
+        ascendingSteps++;
+      }
+      if (w > lastPositiveWeight) {
+        lastPositiveWeight = w;
+      }
+    }
+
+    if (ascendingSteps < 2 && maxWeight < 20.0) {
+      return sets;
+    }
+
+    final threshold = maxWeight * 0.72;
+    var maxSeenSoFar = 0.0;
+    final out = <SetEntry>[];
+    for (var i = 0; i < sets.length; i++) {
+      final s = sets[i];
+      final w = s.weightKg;
+      final isAscendingRampUp = i < firstTopIdx &&
+          w > 0.0 &&
+          w < threshold &&
+          w >= maxSeenSoFar;
+      if (w > maxSeenSoFar) {
+        maxSeenSoFar = w;
+      }
+      out.add(isAscendingRampUp ? s.copyWith(isWarmup: true) : s);
+    }
+    return out;
   }
 
   /// Exports [sessions] to FitNotes-compatible CSV with formula-injection safety.

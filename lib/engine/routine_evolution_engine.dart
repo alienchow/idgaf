@@ -4,8 +4,10 @@ import 'package:collection/collection.dart';
 
 import '../models/exercise.dart';
 import '../models/routine.dart';
+import '../models/user_profile.dart';
 import '../models/workout.dart';
 import 'hypertrophy_science_engine.dart';
+import 'injury_load_engine.dart';
 import 'progression_engine.dart';
 
 /// Stability-first routine evolution decision for a single scheduled exercise.
@@ -178,6 +180,11 @@ class RoutineEvolutionEngine {
     required List<WorkoutSession> sessions,
     required List<Exercise> catalog,
     Map<String, double> subgroupBiases = const {},
+    Set<String> ignoredSubgroups = const {},
+    Set<String> excludedPatterns = const {},
+    Set<String> excludedExerciseIds = const {},
+    List<ActiveInjury> activeInjuries = const [],
+    TrainingPhaseType phase = TrainingPhaseType.maintain,
     int? minTenureDays,
     DateTime? now,
   }) {
@@ -194,12 +201,19 @@ class RoutineEvolutionEngine {
       sessions: sessions,
       catalog: catalog,
       subgroupBiases: subgroupBiases,
+      ignoredSubgroups: ignoredSubgroups,
+      phase: phase,
       now: clock,
     );
+    final phaseScale = HypertrophyScienceEngine.phaseVolumeMultiplier(phase);
     final underDosedSubgroups = <MuscleSubgroup, double>{};
     for (final mv in scienceVolumes) {
       for (final sg in mv.subgroups) {
-        final rawScaledMin = sg.subgroup.optimalMinSets * sg.biasMultiplier;
+        if (sg.isIgnored || ignoredSubgroups.contains(sg.subgroup.name)) {
+          continue;
+        }
+        final rawScaledMin =
+            sg.subgroup.optimalMinSets * sg.biasMultiplier * phaseScale;
         if (sg.biasMultiplier < 0.995 &&
             sg.plannedFractionalSets + 0.49 >= rawScaledMin) {
           continue;
@@ -227,6 +241,9 @@ class RoutineEvolutionEngine {
           sessions: sessions,
           catalog: catalog,
           underDosedSubgroups: underDosedSubgroups,
+          excludedPatterns: excludedPatterns,
+          excludedExerciseIds: excludedExerciseIds,
+          activeInjuries: activeInjuries,
           minTenureDays: requiredTenure,
           now: clock,
         );
@@ -254,6 +271,9 @@ class RoutineEvolutionEngine {
     required List<WorkoutSession> sessions,
     required List<Exercise> catalog,
     required Map<MuscleSubgroup, double> underDosedSubgroups,
+    required Set<String> excludedPatterns,
+    required Set<String> excludedExerciseIds,
+    required List<ActiveInjury> activeInjuries,
     required int minTenureDays,
     required DateTime now,
   }) {
@@ -411,6 +431,9 @@ class RoutineEvolutionEngine {
       dayExerciseIds: dayExerciseIds,
       catalog: catalog,
       underDosedSubgroups: underDosedSubgroups,
+      excludedPatterns: excludedPatterns,
+      excludedExerciseIds: excludedExerciseIds,
+      activeInjuries: activeInjuries,
     );
 
     if (replacement == null) {
@@ -548,8 +571,16 @@ class RoutineEvolutionEngine {
     required Set<String> dayExerciseIds,
     required List<Exercise> catalog,
     Map<MuscleSubgroup, double> underDosedSubgroups = const {},
+    Set<String> excludedPatterns = const {},
+    Set<String> excludedExerciseIds = const {},
+    List<ActiveInjury> activeInjuries = const [],
   }) {
     final allowedEquipment = _allowedEquipmentFor(routine.environment);
+    final catalogById = {for (final ex in catalog) ex.id: ex};
+    final dayExercises = [
+      for (final id in dayExerciseIds)
+        if (catalogById[id] != null) catalogById[id]!,
+    ];
     final routineExerciseIds = {
       for (final d in routine.days)
         for (final e in d.exercises) e.exerciseId,
@@ -559,6 +590,23 @@ class RoutineEvolutionEngine {
       if (dayExerciseIds.contains(c.id)) return false;
       if (c.primaryMuscle != current.primaryMuscle) return false;
       if (!allowedEquipment.contains(c.equipment)) return false;
+      // P0.1: Hard contraindication & temporary injury filter BEFORE scoring.
+      if (isExerciseContraindicated(
+            c,
+            excludedPatterns: excludedPatterns,
+            excludedExerciseIds: excludedExerciseIds,
+          ) ||
+          InjuryLoadEngine.isExerciseBlockedByInjuries(c, activeInjuries)) {
+        return false;
+      }
+      // P0.3: Same-day biomechanical redundancy check (excluding replaced exercise).
+      if (isBiomechanicallyRedundantOnDay(
+        c,
+        dayExercises,
+        excludingExerciseId: current.id,
+      )) {
+        return false;
+      }
       return true;
     }).toList();
 
@@ -572,6 +620,8 @@ class RoutineEvolutionEngine {
       if (c.equipment == EquipmentType.cable) s += 15;
       if (c.equipment == EquipmentType.machine) s += 10;
       if (c.equipment == EquipmentType.dumbbell) s += 8;
+      // Joint-safety preference bonus when temporary injuries are active.
+      s += InjuryLoadEngine.jointSafetyBonus(c, activeInjuries);
       // Prefer exercises not already used on another day of this routine.
       if (!routineExerciseIds.contains(c.id)) s += 6;
       // Shared secondary muscle overlap keeps movement pattern aligned.
@@ -654,6 +704,7 @@ class RoutineEvolutionEngine {
     double minProgressionConfidence =
         ProgressionEngine.defaultMinProgressionConfidence,
     TrainingPhaseType trainingPhase = TrainingPhaseType.maintain,
+    List<ActiveInjury> activeInjuries = const [],
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
@@ -667,16 +718,57 @@ class RoutineEvolutionEngine {
     for (final slot in dayTemplate.exercises) {
       final exercise = byId[slot.exerciseId];
       if (exercise == null) continue;
+      final base = _planExerciseDayAdjustment(
+        slot: slot,
+        exercise: exercise,
+        sessions: sessions,
+        recentWindowDays: effectiveWindowDays,
+        userBodyWeightKg: userBodyWeightKg,
+        minProgressionConfidence: effectiveMinConfidence,
+        trainingPhase: trainingPhase,
+        now: clock,
+      );
+      if (activeInjuries.isEmpty) {
+        items.add(base);
+        continue;
+      }
+      final injuryAdj = InjuryLoadEngine.evaluateExerciseForInjuries(
+        exercise,
+        activeInjuries,
+      );
+      if (!injuryAdj.isAffected) {
+        items.add(base);
+        continue;
+      }
+
+      final adjustedSets = (base.currentSets + injuryAdj.setDelta).clamp(1, 20);
+      final adjustedWeight =
+          (!exercise.isBodyweight && base.currentWeightKg > 0)
+              ? progressionEngine.snapWeightKg(
+                  base.currentWeightKg * injuryAdj.loadMultiplier,
+                  exercise,
+                )
+              : base.currentWeightKg;
+      final adjustedReps = exercise.isBodyweight
+          ? (base.currentReps * injuryAdj.loadMultiplier).round().clamp(1, 50)
+          : base.currentReps;
+
       items.add(
-        _planExerciseDayAdjustment(
-          slot: slot,
-          exercise: exercise,
-          sessions: sessions,
-          recentWindowDays: effectiveWindowDays,
-          userBodyWeightKg: userBodyWeightKg,
-          minProgressionConfidence: effectiveMinConfidence,
-          trainingPhase: trainingPhase,
-          now: clock,
+        ExerciseDayAdjustment(
+          exerciseId: base.exerciseId,
+          exerciseName: base.exerciseName,
+          action: DayAdjustmentAction.keepConsistent,
+          currentSets: adjustedSets,
+          recommendedSets: adjustedSets,
+          currentReps: adjustedReps,
+          recommendedReps: adjustedReps,
+          currentWeightKg: adjustedWeight,
+          recommendedWeightKg: adjustedWeight,
+          recentSessionsUsed: base.recentSessionsUsed,
+          recentWindowDays: base.recentWindowDays,
+          confidence: base.confidence,
+          rationale: '${injuryAdj.headline} — ${injuryAdj.rationale}',
+          injuryAdjustment: injuryAdj,
         ),
       );
     }
@@ -1524,6 +1616,7 @@ class ExerciseDayAdjustment {
     required this.recentWindowDays,
     required this.rationale,
     this.confidence,
+    this.injuryAdjustment,
   });
 
   final String exerciseId;
@@ -1539,6 +1632,7 @@ class ExerciseDayAdjustment {
   final int recentWindowDays;
   final String rationale;
   final double? confidence;
+  final InjuryAdjustment? injuryAdjustment;
 
   bool get hasChange =>
       action != DayAdjustmentAction.keepConsistent &&
@@ -1561,6 +1655,8 @@ class ExerciseDayAdjustment {
         'confidence': confidence != null ? _safeFixed(confidence!, 2) : null,
         'hasChange': hasChange,
         'rationale': rationale,
+        if (injuryAdjustment != null && injuryAdjustment!.isAffected)
+          'injuryAdjustment': injuryAdjustment!.toJson(),
       };
 }
 

@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import '../models/agent_models.dart';
 import '../models/exercise.dart';
 import '../models/prediction.dart';
+import '../models/user_profile.dart';
 import '../models/workout.dart';
+import 'injury_load_engine.dart';
 
 /// Historical observation extracted from a completed or attempted working set.
 class HistoricalSetObservation {
@@ -468,8 +470,60 @@ class ProgressionEngine {
     );
   }
 
-  /// Computes a full ML-backed [SetPrediction] for [exercise] at [desiredReps].
+  /// Computes a full ML-backed [SetPrediction] for [exercise] at [desiredReps],
+  /// dynamically applying [InjuryLoadEngine] load/RIR constraints when
+  /// [activeInjuries] are present.
   SetPrediction predict({
+    required Exercise exercise,
+    required List<WorkoutSession> sessions,
+    int? desiredReps,
+    ProgressionAggressiveness aggressiveness = ProgressionAggressiveness.balanced,
+    AgentRecommendationOverride? activeOverride,
+    double? userBodyWeightKg,
+    List<ActiveInjury> activeInjuries = const [],
+    DateTime? now,
+  }) {
+    final base = _predictBase(
+      exercise: exercise,
+      sessions: sessions,
+      desiredReps: desiredReps,
+      aggressiveness: aggressiveness,
+      activeOverride: activeOverride,
+      userBodyWeightKg: userBodyWeightKg,
+      now: now,
+    );
+    if (activeInjuries.isEmpty) return base;
+    final adj = InjuryLoadEngine.evaluateExerciseForInjuries(
+      exercise,
+      activeInjuries,
+    );
+    if (!adj.isAffected) return base;
+
+    final adjustedWeight = (!exercise.isBodyweight && base.recommendedWeightKg > 0)
+        ? snapWeightKg(base.recommendedWeightKg * adj.loadMultiplier, exercise)
+        : base.recommendedWeightKg;
+    final adjustedReps = exercise.isBodyweight
+        ? (base.recommendedReps * adj.loadMultiplier).round().clamp(1, 50)
+        : base.recommendedReps;
+    return SetPrediction(
+      exerciseId: base.exerciseId,
+      recommendedWeightKg: adjustedWeight,
+      recommendedReps: adjustedReps,
+      desiredReps: base.desiredReps,
+      estimated1RmKg: base.estimated1RmKg,
+      completionProbability: base.completionProbability,
+      fatigueScore: base.fatigueScore,
+      deloadRecommended: base.deloadRecommended || adj.avoidRecommended,
+      modelConfidence: base.modelConfidence,
+      dataPointsUsed: base.dataPointsUsed,
+      rationale: '${adj.headline} — ${adj.rationale}',
+      source: base.source,
+      personalizedSlope: base.personalizedSlope,
+      injuryAdjustment: adj,
+    );
+  }
+
+  SetPrediction _predictBase({
     required Exercise exercise,
     required List<WorkoutSession> sessions,
     int? desiredReps,
@@ -1793,6 +1847,7 @@ class ProgressionEngine {
     double? personalizedSlope,
     double fatigueScore = 0.0,
     bool isDeload = false,
+    List<ActiveInjury> activeInjuries = const [],
     DateTime? now,
   }) {
     final safeSetCount = setCount.clamp(1, 12);
@@ -1808,10 +1863,18 @@ class ProgressionEngine {
     final snappedSet1Weight =
         isWeighted ? snapWeightKg(set1WeightKg, exercise) : 0.0;
 
+    final injuryAdj = activeInjuries.isEmpty
+        ? InjuryAdjustment.none
+        : InjuryLoadEngine.evaluateExerciseForInjuries(
+            exercise,
+            activeInjuries,
+          );
     final isIsolation = _isIsolationExercise(exercise);
-    final rirLabel = isDeload
-        ? '3–4 RIR'
-        : (isIsolation ? '0–1 RIR' : '1–2 RIR');
+    final rirLabel = (injuryAdj.isAffected && injuryAdj.minRir != null)
+        ? '${injuryAdj.minRir}+ RIR'
+        : isDeload
+            ? '3–4 RIR'
+            : (isIsolation ? '0–1 RIR' : '1–2 RIR');
 
     final kDecay = learnIntraExerciseFatigueDecay(exercise, sessions, now: now);
     final restMod = restIntervalFatigueModifier(safeRest);

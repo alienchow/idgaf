@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../engine/hypertrophy_science_engine.dart';
 import '../engine/routine_evolution_engine.dart';
 import '../models/models.dart';
 import '../state/gym_store.dart';
@@ -800,6 +801,29 @@ class _TrainScreenState extends State<TrainScreen> {
                                       letterSpacing: -0.2,
                                     ),
                                   ),
+                                  Builder(
+                                    builder: (ctx) {
+                                      final dur = const HypertrophyScienceEngine()
+                                          .estimateDayDuration(suggestedDay);
+                                      final cardioParts = <String>[
+                                        if (dur.warmupCardioMinutes > 0)
+                                          '+ ${dur.warmupCardioMinutes}m warm-up',
+                                        if (dur.postCardioMinutes > 0)
+                                          '+ ${dur.postCardioMinutes}m post-cardio',
+                                      ];
+                                      return Text(
+                                        key: const Key('hero-day-duration-meta'),
+                                        '~${dur.liftingMinutes}m lifting'
+                                        '${cardioParts.isNotEmpty ? ' · ${cardioParts.join(' · ')}' : ''}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: IronIQTheme.bodySecondary.copyWith(
+                                          fontSize: 12,
+                                          color: IronIQPalette.of(ctx).inkSecondary,
+                                        ),
+                                      );
+                                    },
+                                  ),
                                 ],
                               ),
                             ),
@@ -1119,6 +1143,63 @@ class _TrainScreenState extends State<TrainScreen> {
     final progress = totalSets > 0 ? (doneSets / totalSets).clamp(0.0, 1.0) : 0.0;
     final showFloatingRest = _activeRestExerciseId != null;
     final dayPlan = store.activeDayAdjustmentPlan;
+    TrainingDayTemplate? templateDay;
+    for (final r in store.routines) {
+      if (r.id != active.routineId) continue;
+      for (final d in r.days) {
+        if (d.id == active.trainingDayId) {
+          templateDay = d;
+          break;
+        }
+      }
+      if (templateDay != null) break;
+    }
+    if (templateDay == null) {
+      for (final r in store.routines) {
+        for (final d in r.days) {
+          if (d.id == active.trainingDayId) {
+            templateDay = d;
+            break;
+          }
+        }
+        if (templateDay != null) break;
+      }
+    }
+    final templateSlotByExId = <String, TrainingDayExercise>{
+      if (templateDay != null)
+        for (final slot in templateDay.exercises) slot.exerciseId: slot,
+    };
+    final effectiveDayForEstimate = TrainingDayTemplate(
+      id: active.trainingDayId,
+      name: active.dayName,
+      focus: templateDay?.focus ?? '',
+      exercises: active.exercises.map((e) {
+        final slot = templateSlotByExId[e.exerciseId] ??
+            (e.swappedFromExerciseId != null
+                ? templateSlotByExId[e.swappedFromExerciseId!]
+                : null);
+        return TrainingDayExercise(
+          exerciseId: e.exerciseId,
+          targetSets: e.totalWorkingSets > 0
+              ? e.totalWorkingSets
+              : (slot?.targetSets ?? 3),
+          targetReps: slot?.targetReps ?? 10,
+          restSeconds: slot?.restSeconds ?? 90,
+          supersetGroupId: slot?.supersetGroupId,
+          finalSetDrop: slot?.finalSetDrop ?? false,
+        );
+      }).toList(),
+      warmupCardio: active.warmupCardio,
+      postCardio: active.postCardio,
+    );
+    final activeDuration = const HypertrophyScienceEngine()
+        .estimateDayDuration(effectiveDayForEstimate);
+    final activeCardioParts = <String>[
+      if (activeDuration.warmupCardioMinutes > 0)
+        '+ ${activeDuration.warmupCardioMinutes}m warm-up',
+      if (activeDuration.postCardioMinutes > 0)
+        '+ ${activeDuration.postCardioMinutes}m post-cardio',
+    ];
 
     return SafeArea(
       top: false,
@@ -1132,6 +1213,7 @@ class _TrainScreenState extends State<TrainScreen> {
                 padding: const EdgeInsets.fromLTRB(18, 12, 16, 10),
                 color: IronIQPalette.of(context).bgCanvas,
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
@@ -1213,7 +1295,19 @@ class _TrainScreenState extends State<TrainScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 2),
+                    Text(
+                      key: const Key('active-workout-duration-meta'),
+                      '~${activeDuration.liftingMinutes}m lifting'
+                      '${activeCardioParts.isNotEmpty ? ' · ${activeCardioParts.join(' · ')}' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: IronIQTheme.bodySecondary.copyWith(
+                        fontSize: 12,
+                        color: IronIQPalette.of(context).inkSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
                     ClipRRect(
                       borderRadius: BorderRadius.circular(999),
                       child: LinearProgressIndicator(
@@ -1372,6 +1466,12 @@ class _TrainScreenState extends State<TrainScreen> {
                                   : 90;
                           final isThisRest =
                               _activeRestExerciseId == log.exerciseId;
+                          final templateSlot =
+                              templateSlotByExId[log.exerciseId] ??
+                                  (log.swappedFromExerciseId != null
+                                      ? templateSlotByExId[
+                                          log.swappedFromExerciseId!]
+                                      : null);
 
                           return AnimatedSwitcher(
                             duration: const Duration(milliseconds: 320),
@@ -1403,6 +1503,8 @@ class _TrainScreenState extends State<TrainScreen> {
                               dragIndex: slotIndex,
                               isReorderMode: isReorderMode,
                               isBeingDragged: isBeingDragged,
+                              supersetGroupId: templateSlot?.supersetGroupId,
+                              finalSetDrop: templateSlot?.finalSetDrop ?? false,
                               restRemainingSeconds: isThisRest
                                   ? _restRemainingSeconds
                                   : defaultRest,

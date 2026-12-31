@@ -10,6 +10,7 @@ import '../storage/app_storage.dart';
 import '../theme/ironiq_theme.dart';
 import '../widgets/store_scope.dart';
 import 'agent_bridge_screen.dart';
+import 'settings_screen.dart';
 
 /// Dedicated Coach AI Personal Trainer tab:
 /// - Coach AI Inbox (pending recommendations & bulk update proposals with
@@ -37,6 +38,8 @@ class AgentScreen extends StatefulWidget {
 
 class _AgentScreenState extends State<AgentScreen> {
   final Set<String> _dismissedSwapKeys = <String>{};
+  final Set<String> _expandedBatchIds = <String>{};
+  final Set<String> _expandedAuditBatchIds = <String>{};
   bool _showActualWeeklyVolume = false;
 
   Future<AgentCommandResult> _executeCommand(
@@ -86,6 +89,7 @@ class _AgentScreenState extends State<AgentScreen> {
       'reorder_routine_days' => 'Reorder Days',
       'reorder_routine_exercises' => 'Reorder Exercises',
       'update_routine_exercise' => 'Routine Edit',
+      'update_routine_cardio' => 'Routine Cardio',
       'add_routine_exercise' => 'Add Exercise',
       'remove_routine_exercise' => 'Remove Exercise',
       'apply_routine_swap' => 'Exercise Swap',
@@ -208,35 +212,47 @@ class _AgentScreenState extends State<AgentScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                SizedBox(
-                  height: 44,
-                  child: OutlinedButton.icon(
-                    key: const Key('open-agent-bridge-btn'),
-                    onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => AgentBridgeScreen(
-                            onOpenCoachInbox: widget.onOpenCoachInbox ??
-                                () => Navigator.of(context).pop(),
+                Flexible(
+                  flex: 0,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 170),
+                    child: SizedBox(
+                      height: 44,
+                      child: OutlinedButton.icon(
+                        key: const Key('open-agent-bridge-btn'),
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => AgentBridgeScreen(
+                                onOpenCoachInbox: widget.onOpenCoachInbox ??
+                                    () => Navigator.of(context).pop(),
+                              ),
+                            ),
+                          );
+                        },
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: palette.surfaceCard,
+                          foregroundColor: palette.inkPrimary,
+                          side: BorderSide(
+                            color: palette.borderStrong,
+                            width: 1.0,
+                          ),
+                          shape: const StadiumBorder(),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        icon: const Icon(Icons.terminal_rounded, size: 16),
+                        label: const FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            'Agent Bridge',
+                            maxLines: 1,
+                            softWrap: false,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                      );
-                    },
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: palette.surfaceCard,
-                      foregroundColor: palette.inkPrimary,
-                      side: BorderSide(color: palette.borderStrong, width: 1.0),
-                      shape: const StadiumBorder(),
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                    ),
-                    icon: const Icon(Icons.terminal_rounded, size: 16),
-                    label: const Text(
-                      'Agent Bridge',
-                      maxLines: 1,
-                      softWrap: false,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
@@ -257,6 +273,23 @@ class _AgentScreenState extends State<AgentScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // 0. Active Injury Guard Summary Pill (when temporary injuries are active)
+                  if (store.userProfile.activeInjuries.isNotEmpty) ...[
+                    _CoachActiveInjuryPill(
+                      injuries: store.userProfile.activeInjuries,
+                      onManage: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => SettingsScreen(
+                              onOpenCoachInbox: widget.onOpenCoachInbox,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+
                   // 1. Coach Inbox (pending proposals + live subgroup proposals + Inbox Zero)
                   Column(
                     key: const Key('coach-inbox-section'),
@@ -307,37 +340,48 @@ class _AgentScreenState extends State<AgentScreen> {
                           ),
                           if (totalInboxCount > 1) ...[
                             const SizedBox(width: 6),
-                            TextButton(
-                              key: const Key('inbox-mark-all-read-btn'),
-                              onPressed: () async {
-                                final count =
-                                    await store.ignoreAllPendingProposals();
-                                if (!context.mounted || count == 0) return;
-                                ScaffoldMessenger.of(context)
-                                  ..hideCurrentSnackBar()
-                                  ..showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        'Marked $count proposals as read.',
+                            Flexible(
+                              flex: 0,
+                              child: ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 130),
+                                child: TextButton(
+                                  key: const Key('inbox-mark-all-read-btn'),
+                                  onPressed: () async {
+                                    final count = await store
+                                        .ignoreAllPendingProposals();
+                                    if (!context.mounted || count == 0) return;
+                                    ScaffoldMessenger.of(context)
+                                      ..hideCurrentSnackBar()
+                                      ..showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Marked $count proposals as read.',
+                                          ),
+                                        ),
+                                      );
+                                  },
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: palette.inkSecondary,
+                                    minimumSize: const Size(0, 44),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  child: const FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      'Mark all read',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                  );
-                              },
-                              style: TextButton.styleFrom(
-                                foregroundColor: palette.inkSecondary,
-                                minimumSize: const Size(0, 44),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                ),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              child: const Text(
-                                'Mark all read',
-                                maxLines: 1,
-                                softWrap: false,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ),
@@ -454,8 +498,13 @@ class _AgentScreenState extends State<AgentScreen> {
                                     ),
                                     Builder(
                                       builder: (context) {
-                                        final visible =
-                                            batchSummaries.take(5).toList();
+                                        final canExpand =
+                                            batchSummaries.length > 5;
+                                        final isExpanded = _expandedBatchIds
+                                            .contains(entry.id);
+                                        final visible = isExpanded || !canExpand
+                                            ? batchSummaries
+                                            : batchSummaries.take(5).toList();
                                         final extra = batchSummaries.length -
                                             visible.length;
                                         return Container(
@@ -478,45 +527,104 @@ class _AgentScreenState extends State<AgentScreen> {
                                               width: 1,
                                             ),
                                           ),
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              for (var i = 0;
-                                                  i < visible.length;
-                                                  i++)
-                                                Padding(
-                                                  padding: EdgeInsets.only(
-                                                    bottom:
-                                                        i < visible.length - 1 ||
-                                                                extra > 0
-                                                            ? 4
-                                                            : 0,
-                                                  ),
-                                                  child: Text(
-                                                    '• ${visible[i]}',
-                                                    maxLines: 2,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontSize: 13,
-                                                      fontWeight:
-                                                          FontWeight.w500,
-                                                      color: palette.inkPrimary,
-                                                      height: 1.35,
+                                          child: AnimatedSize(
+                                            duration: const Duration(
+                                              milliseconds: 180,
+                                            ),
+                                            curve: Curves.easeOutCubic,
+                                            alignment: Alignment.topLeft,
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                for (var i = 0;
+                                                    i < visible.length;
+                                                    i++)
+                                                  Padding(
+                                                    padding: EdgeInsets.only(
+                                                      bottom: i <
+                                                                  visible.length -
+                                                                      1 ||
+                                                              canExpand
+                                                          ? 6
+                                                          : 0,
+                                                    ),
+                                                    child: Text(
+                                                      '• ${visible[i]}',
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w500,
+                                                        color:
+                                                            palette.inkPrimary,
+                                                        height: 1.35,
+                                                      ),
                                                     ),
                                                   ),
-                                                ),
-                                              if (extra > 0)
-                                                Text(
-                                                  '+ $extra more ${extra == 1 ? 'action' : 'actions'}',
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: palette.inkSecondary,
+                                                if (canExpand)
+                                                  InkWell(
+                                                    key: Key(
+                                                      'inbox-batch-toggle-${entry.id}',
+                                                    ),
+                                                    onTap: () {
+                                                      setState(() {
+                                                        if (isExpanded) {
+                                                          _expandedBatchIds
+                                                              .remove(entry.id);
+                                                        } else {
+                                                          _expandedBatchIds
+                                                              .add(entry.id);
+                                                        }
+                                                      });
+                                                    },
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      8,
+                                                    ),
+                                                    child: Padding(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        vertical: 6,
+                                                        horizontal: 2,
+                                                      ),
+                                                      child: Row(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        children: [
+                                                          Flexible(
+                                                            child: Text(
+                                                              isExpanded
+                                                                  ? 'Show fewer actions'
+                                                                  : 'Show all ${batchSummaries.length} actions (+$extra more)',
+                                                              style: TextStyle(
+                                                                fontSize: 12.5,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                                color: palette
+                                                                    .accentSignal,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          const SizedBox(
+                                                            width: 4,
+                                                          ),
+                                                          Icon(
+                                                            isExpanded
+                                                                ? Icons
+                                                                    .keyboard_arrow_up_rounded
+                                                                : Icons
+                                                                    .keyboard_arrow_down_rounded,
+                                                            size: 18,
+                                                            color: palette
+                                                                .accentSignal,
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
                                                   ),
-                                                ),
-                                            ],
+                                              ],
+                                            ),
                                           ),
                                         );
                                       },
@@ -819,6 +927,13 @@ class _AgentScreenState extends State<AgentScreen> {
                                                           s.recommendedSets,
                                                       'targetReps':
                                                           s.recommendedReps,
+                                                      'restSeconds': s
+                                                          .recommendedRestSeconds,
+                                                      if (s
+                                                              .recommendedInsertIndex !=
+                                                          null)
+                                                        'insertIndex': s
+                                                            .recommendedInsertIndex,
                                                     },
                                             );
                                             if (!context.mounted) return;
@@ -982,6 +1097,16 @@ class _AgentScreenState extends State<AgentScreen> {
                   ),
                   const SizedBox(height: 16),
 
+                  // 2b. Session Budget Caps & Cut Phase Volume Scaling
+                  _CoachSessionBudgetCard(
+                    isCutPhase: scienceReport.phase == TrainingPhaseType.cut,
+                    maxSetsPerDay: store.maxSetsPerDay,
+                    maxSessionMinutes: store.maxSessionMinutes,
+                    onSetMaxSets: store.setMaxSetsPerDay,
+                    onSetMaxMinutes: store.setMaxSessionMinutes,
+                  ),
+                  const SizedBox(height: 16),
+
                   // 3. Weekly Fractional Volume Card (1.0× direct / 0.5× synergist)
                   _CoachFractionalVolumeCard(
                     report: scienceReport,
@@ -990,16 +1115,24 @@ class _AgentScreenState extends State<AgentScreen> {
                         setState(() => _showActualWeeklyVolume = actual),
                     onOpenBiasSheet: () async {
                       final updated =
-                          await showModalBottomSheet<Map<String, double>>(
+                          await showModalBottomSheet<_SubgroupBiasResult>(
                         context: context,
                         isScrollControlled: true,
                         backgroundColor: Colors.transparent,
                         builder: (_) => _SubgroupBiasSheet(
                           initialBiases: store.subgroupBiases,
+                          initialIgnored: store.ignoredSubgroups,
+                          phaseScale:
+                              scienceReport.phase == TrainingPhaseType.cut
+                                  ? 0.75
+                                  : 1.0,
                         ),
                       );
                       if (updated != null && mounted) {
-                        await store.setSubgroupBiases(updated);
+                        await store.setSubgroupBiases(updated.biases);
+                        await store.setIgnoredSubgroups(
+                          updated.ignoredSubgroups,
+                        );
                       }
                     },
                   ),
@@ -1194,7 +1327,7 @@ class _AgentScreenState extends State<AgentScreen> {
                                 Expanded(
                                   child: Text(
                                     '${_formatActionLabel(entry.action)} · ${_formatActorLabel(entry.actor)}',
-                                    maxLines: 1,
+                                    maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     style: IronIQTheme.bodySecondary.copyWith(
                                       color: palette.inkSecondary,
@@ -1213,6 +1346,125 @@ class _AgentScreenState extends State<AgentScreen> {
                                 color: palette.inkPrimary,
                               ),
                             ),
+                            if (entry.action == 'batch' &&
+                                entry.payload['opSummaries'] is List) ...[
+                              Builder(
+                                builder: (context) {
+                                  final ops =
+                                      (entry.payload['opSummaries'] as List)
+                                          .whereType<String>()
+                                          .toList();
+                                  if (ops.isEmpty) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  final isExpanded = _expandedAuditBatchIds
+                                      .contains(entry.id);
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const SizedBox(height: 6),
+                                      InkWell(
+                                        key: Key(
+                                          'audit-batch-toggle-${entry.id}',
+                                        ),
+                                        onTap: () {
+                                          setState(() {
+                                            if (isExpanded) {
+                                              _expandedAuditBatchIds
+                                                  .remove(entry.id);
+                                            } else {
+                                              _expandedAuditBatchIds
+                                                  .add(entry.id);
+                                            }
+                                          });
+                                        },
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 4,
+                                            horizontal: 2,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                isExpanded
+                                                    ? 'Hide ${ops.length} actions'
+                                                    : 'Show all ${ops.length} actions',
+                                                style: TextStyle(
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: palette.accentSignal,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Icon(
+                                                isExpanded
+                                                    ? Icons
+                                                        .keyboard_arrow_up_rounded
+                                                    : Icons
+                                                        .keyboard_arrow_down_rounded,
+                                                size: 18,
+                                                color: palette.accentSignal,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      if (isExpanded)
+                                        Container(
+                                          key: Key(
+                                            'audit-batch-list-${entry.id}',
+                                          ),
+                                          width: double.infinity,
+                                          margin: const EdgeInsets.only(top: 6),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 10,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: palette.surfaceSubtle,
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: palette.borderHairline,
+                                              width: 1,
+                                            ),
+                                          ),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              for (var i = 0;
+                                                  i < ops.length;
+                                                  i++)
+                                                Padding(
+                                                  padding: EdgeInsets.only(
+                                                    bottom:
+                                                        i < ops.length - 1
+                                                            ? 6
+                                                            : 0,
+                                                  ),
+                                                  child: Text(
+                                                    '• ${ops[i]}',
+                                                    style: TextStyle(
+                                                      fontSize: 13,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: palette.inkPrimary,
+                                                      height: 1.35,
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                    ],
+                                  );
+                                },
+                              ),
+                            ],
                             if (entry.safetyNotes != null) ...[
                               const SizedBox(height: 4),
                               Text(
@@ -1836,17 +2088,26 @@ class _CoachPhaseScienceCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    _EvolutionMetaChip(
-                      label: deload.isDeloadRecommended
-                          ? deload.targetRirLabel
-                          : '${deload.consecutiveTrainingWeeks} wk · Ready',
-                      bg: deload.isDeloadRecommended
-                          ? palette.surfaceCard
-                          : palette.semanticSuccessTint,
-                      fg: deload.isDeloadRecommended
-                          ? palette.semanticWarning
-                          : palette.semanticSuccess,
-                      tabular: true,
+                    Flexible(
+                      flex: 0,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 130),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: _EvolutionMetaChip(
+                            label: deload.isDeloadRecommended
+                                ? deload.targetRirLabel
+                                : '${deload.consecutiveTrainingWeeks} wk · Ready',
+                            bg: deload.isDeloadRecommended
+                                ? palette.surfaceCard
+                                : palette.semanticSuccessTint,
+                            fg: deload.isDeloadRecommended
+                                ? palette.semanticWarning
+                                : palette.semanticSuccess,
+                            tabular: true,
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -2172,7 +2433,10 @@ class _CoachFractionalVolumeCardState
     final palette = IronIQPalette.of(context);
     final report = widget.report;
     final showActual = widget.showActual;
-    final activeBiasCount = report.subgroupBiases.length;
+    final activeBiasCount = {
+      ...report.subgroupBiases.keys,
+      ...report.ignoredSubgroups,
+    }.length;
 
     return Container(
       key: const Key('coach-fractional-volume-card'),
@@ -2418,61 +2682,90 @@ class _CoachFractionalVolumeCardState
                               Row(
                                 children: [
                                   Expanded(
-                                    child: Text.rich(
-                                      TextSpan(
-                                        children: [
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        alignment: Alignment.centerLeft,
+                                        child: Text.rich(
                                           TextSpan(
-                                            text: m.muscle.label,
-                                            style: TextStyle(
-                                              fontSize: 13.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: palette.inkPrimary,
-                                            ),
+                                            children: [
+                                              TextSpan(
+                                                text: m.muscle.label,
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: palette.inkPrimary,
+                                                ),
+                                              ),
+                                              if (sets > 0)
+                                                TextSpan(
+                                                  text:
+                                                      ' ${_CoachFractionalVolumeCard._fmtSets(direct)}d + ${_CoachFractionalVolumeCard._fmtSets(syn)}×½',
+                                                  style: IronIQTheme
+                                                      .tabularNumeric
+                                                      .copyWith(
+                                                    fontSize: 11,
+                                                    color: palette.inkMuted,
+                                                  ),
+                                                ),
+                                            ],
                                           ),
-                                          if (sets > 0)
-                                            TextSpan(
-                                              text:
-                                                  '  ${_CoachFractionalVolumeCard._fmtSets(direct)}d + ${_CoachFractionalVolumeCard._fmtSets(syn)}×½',
+                                          maxLines: 1,
+                                          softWrap: false,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Flexible(
+                                    flex: 0,
+                                    child: ConstrainedBox(
+                                      constraints:
+                                          const BoxConstraints(maxWidth: 155),
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        alignment: Alignment.centerRight,
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              '${_CoachFractionalVolumeCard._fmtSets(sets)} sets',
                                               style: IronIQTheme.tabularNumeric
                                                   .copyWith(
-                                                fontSize: 11,
-                                                color: palette.inkMuted,
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: palette.inkPrimary,
                                               ),
                                             ),
-                                        ],
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    '${_CoachFractionalVolumeCard._fmtSets(sets)} sets',
-                                    style: IronIQTheme.tabularNumeric.copyWith(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: palette.inkPrimary,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    constraints:
-                                        const BoxConstraints(minWidth: 78),
-                                    alignment: Alignment.center,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: badgeBg,
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      statusLabel,
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: badgeFg,
+                                            const SizedBox(width: 5),
+                                            Container(
+                                              constraints:
+                                                  const BoxConstraints(
+                                                minWidth: 68,
+                                              ),
+                                              alignment: Alignment.center,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 6,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: badgeBg,
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                statusLabel,
+                                                style: TextStyle(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: badgeFg,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -2579,30 +2872,36 @@ class _CoachFractionalVolumeCardState
                               showActual ? sg.actualZone : sg.plannedZone;
 
                           final (String sLabel, Color sBg, Color sFg) =
-                              switch (sZone) {
-                            VolumeZone.optimal => (
-                                'Optimal',
-                                palette.semanticSuccessTint,
-                                palette.semanticSuccess,
-                              ),
-                            VolumeZone.building => (
-                                'Building',
-                                palette.surfaceCard,
-                                palette.inkSecondary,
-                              ),
-                            VolumeZone.belowMed => (
-                                'Under-dosed',
-                                palette.semanticWarningTint,
-                                palette.semanticWarning,
-                              ),
-                            VolumeZone.highVolume ||
-                            VolumeZone.diminishingReturns =>
-                              (
-                                'High Volume',
-                                palette.accentSignalTint,
-                                palette.accentSignal,
-                              ),
-                          };
+                              sg.isIgnored
+                                  ? (
+                                      'Ignored',
+                                      palette.surfaceCard,
+                                      palette.inkMuted,
+                                    )
+                                  : switch (sZone) {
+                                      VolumeZone.optimal => (
+                                          'Optimal',
+                                          palette.semanticSuccessTint,
+                                          palette.semanticSuccess,
+                                        ),
+                                      VolumeZone.building => (
+                                          'Building',
+                                          palette.surfaceCard,
+                                          palette.inkSecondary,
+                                        ),
+                                      VolumeZone.belowMed => (
+                                          'Under-dosed',
+                                          palette.semanticWarningTint,
+                                          palette.semanticWarning,
+                                        ),
+                                      VolumeZone.highVolume ||
+                                      VolumeZone.diminishingReturns =>
+                                        (
+                                          'High Volume',
+                                          palette.accentSignalTint,
+                                          palette.accentSignal,
+                                        ),
+                                    };
 
                           const double subMaxScale = 20.0;
                           final sFill = (sSets / subMaxScale).clamp(0.0, 1.0);
@@ -2612,7 +2911,7 @@ class _CoachFractionalVolumeCardState
                               ((sg.optimalMaxSets - sg.optimalMinSets) /
                                       subMaxScale)
                                   .clamp(0.0, 1.0 - sOptStart);
-                          final hasBias =
+                          final hasBias = !sg.isIgnored &&
                               (sg.biasMultiplier - 1.0).abs() >= 0.005;
                           final isBoosted = sg.biasMultiplier > 1.005;
 
@@ -2636,7 +2935,9 @@ class _CoachFractionalVolumeCardState
                                               style: TextStyle(
                                                 fontSize: 12.5,
                                                 fontWeight: FontWeight.w600,
-                                                color: palette.inkPrimary,
+                                                color: sg.isIgnored
+                                                    ? palette.inkMuted
+                                                    : palette.inkPrimary,
                                               ),
                                             ),
                                           ),
@@ -2688,11 +2989,18 @@ class _CoachFractionalVolumeCardState
                                           IronIQTheme.tabularNumeric.copyWith(
                                         fontSize: 12,
                                         fontWeight: FontWeight.w600,
-                                        color: palette.inkPrimary,
+                                        color: sg.isIgnored
+                                            ? palette.inkMuted
+                                            : palette.inkPrimary,
                                       ),
                                     ),
                                     const SizedBox(width: 6),
                                     Container(
+                                      key: sg.isIgnored
+                                          ? Key(
+                                              'subgroup-ignored-badge-${sg.subgroup.name}',
+                                            )
+                                          : null,
                                       constraints:
                                           const BoxConstraints(minWidth: 74),
                                       alignment: Alignment.center,
@@ -2703,6 +3011,11 @@ class _CoachFractionalVolumeCardState
                                       decoration: BoxDecoration(
                                         color: sBg,
                                         borderRadius: BorderRadius.circular(6),
+                                        border: sg.isIgnored
+                                            ? Border.all(
+                                                color: palette.borderHairline,
+                                              )
+                                            : null,
                                       ),
                                       child: Text(
                                         sLabel,
@@ -2824,13 +3137,30 @@ class _CoachFractionalVolumeCardState
   }
 }
 
+class _SubgroupBiasResult {
+  const _SubgroupBiasResult({
+    required this.biases,
+    required this.ignoredSubgroups,
+  });
+
+  final Map<String, double> biases;
+  final Set<String> ignoredSubgroups;
+}
+
 /// Braun / Teenage Engineering Tactile Subgroup Priority Allocation Console.
-/// Supports `RPG Rebalance` (conserves macro pool across sibling subgroups)
-/// and `Free Override` (independent `0.50×–1.50×` tuning).
+/// Supports `Auto Balance` (conserves macro pool across sibling subgroups)
+/// and `Manual` (independent `0.50×–1.50×` tuning), plus per-subgroup
+/// `Priority · Maintenance · Ignore` quick toggles.
 class _SubgroupBiasSheet extends StatefulWidget {
-  const _SubgroupBiasSheet({required this.initialBiases});
+  const _SubgroupBiasSheet({
+    required this.initialBiases,
+    this.initialIgnored = const {},
+    this.phaseScale = 1.0,
+  });
 
   final Map<String, double> initialBiases;
+  final Set<String> initialIgnored;
+  final double phaseScale;
 
   @override
   State<_SubgroupBiasSheet> createState() => _SubgroupBiasSheetState();
@@ -2838,22 +3168,27 @@ class _SubgroupBiasSheet extends StatefulWidget {
 
 class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
   late Map<String, double> _draftBiases;
-  bool _rpgMode = true;
+  late Set<String> _draftIgnored;
+  bool _autoBalanceMode = true;
 
   @override
   void initState() {
     super.initState();
     _draftBiases = Map<String, double>.of(widget.initialBiases);
+    _draftIgnored = Set<String>.of(widget.initialIgnored);
   }
 
   double _biasOf(MuscleSubgroup sg) =>
       (_draftBiases[sg.name] ?? 1.0).clamp(0.50, 1.50);
 
+  bool _isIgnored(MuscleSubgroup sg) => _draftIgnored.contains(sg.name);
+
   void _updateSubgroup(MuscleSubgroup sg, double nextValue) {
     final clamped =
         double.parse(nextValue.clamp(0.50, 1.50).toStringAsFixed(2));
     setState(() {
-      if (_rpgMode) {
+      _draftIgnored.remove(sg.name);
+      if (_autoBalanceMode) {
         _draftBiases = HypertrophyScienceEngine.rebalanceSubgroupBiases(
           currentBiases: _draftBiases,
           changedSubgroup: sg,
@@ -2865,6 +3200,16 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
         } else {
           _draftBiases[sg.name] = clamped;
         }
+      }
+    });
+  }
+
+  void _toggleIgnore(MuscleSubgroup sg) {
+    setState(() {
+      if (_draftIgnored.contains(sg.name)) {
+        _draftIgnored.remove(sg.name);
+      } else {
+        _draftIgnored.add(sg.name);
       }
     });
   }
@@ -2934,8 +3279,8 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                           label: 'Auto Balance',
                           semanticLabel:
                               'Auto Balance mode, automatically redistributes volume across sibling subgroups',
-                          selected: _rpgMode,
-                          onTap: () => setState(() => _rpgMode = true),
+                          selected: _autoBalanceMode,
+                          onTap: () => setState(() => _autoBalanceMode = true),
                         ),
                       ),
                       const SizedBox(width: 3),
@@ -2945,8 +3290,8 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                           label: 'Manual',
                           semanticLabel:
                               'Manual mode, override each subgroup independently',
-                          selected: !_rpgMode,
-                          onTap: () => setState(() => _rpgMode = false),
+                          selected: !_autoBalanceMode,
+                          onTap: () => setState(() => _autoBalanceMode = false),
                         ),
                       ),
                     ],
@@ -2999,7 +3344,7 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                             ),
                           ),
                           Text(
-                            _rpgMode
+                            _autoBalanceMode
                                 ? '${poolSum.toStringAsFixed(2)}× pool'
                                 : 'Manual',
                             style: IronIQTheme.tabularNumeric.copyWith(
@@ -3048,24 +3393,34 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                       ...subgroups.asMap().entries.map((entry) {
                         final i = entry.key;
                         final sg = entry.value;
+                        final isIgnored = _isIgnored(sg);
                         final b = _biasOf(sg);
-                        final isBoosted = b > 1.02;
-                        final isDialedDown = b < 0.98;
-                        final optMin = (sg.optimalMinSets * b).clamp(2.0, 20.0);
+                        final isBoosted = !isIgnored && b > 1.02;
+                        final isDialedDown = !isIgnored && b < 0.98;
+                        final optMin =
+                            (sg.optimalMinSets * widget.phaseScale * b)
+                                .clamp(1.5, 20.0);
                         final optMax = math
-                            .max(optMin + 2.0, sg.optimalMaxSets * b)
-                            .clamp(2.0, 20.0);
+                            .max(
+                              optMin + 1.5,
+                              sg.optimalMaxSets * widget.phaseScale * b,
+                            )
+                            .clamp(1.5, 20.0);
 
-                        final activeTrackColor = isBoosted
-                            ? palette.accentSignal
-                            : isDialedDown
-                                ? palette.inkMuted
-                                : palette.inkPrimary;
+                        final activeTrackColor = isIgnored
+                            ? palette.inkMuted
+                            : isBoosted
+                                ? palette.accentSignal
+                                : isDialedDown
+                                    ? palette.inkMuted
+                                    : palette.inkPrimary;
+                        final isPriorityMode = !isIgnored && b >= 1.10;
+                        final isMaintMode = !isIgnored && b <= 0.90;
 
                         return Padding(
                           key: Key('bias-row-${sg.name}'),
                           padding: EdgeInsets.only(
-                            bottom: i == subgroups.length - 1 ? 0 : 8,
+                            bottom: i == subgroups.length - 1 ? 0 : 10,
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -3080,13 +3435,17 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                                       style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w600,
-                                        color: palette.inkPrimary,
+                                        color: isIgnored
+                                            ? palette.inkMuted
+                                            : palette.inkPrimary,
                                       ),
                                     ),
                                   ),
                                   const SizedBox(width: 6),
                                   Text(
-                                    '${_CoachFractionalVolumeCard._fmtSets(optMin)}–${_CoachFractionalVolumeCard._fmtSets(optMax)} sets/wk',
+                                    isIgnored
+                                        ? 'Muted in Coach AI'
+                                        : '${_CoachFractionalVolumeCard._fmtSets(optMin)}–${_CoachFractionalVolumeCard._fmtSets(optMax)} sets/wk',
                                     style: IronIQTheme.tabularNumeric.copyWith(
                                       fontSize: 11.5,
                                       color: palette.inkSecondary,
@@ -3103,24 +3462,67 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                                       vertical: 2,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: isBoosted
-                                          ? palette.accentSignalTint
-                                          : palette.surfaceSubtle,
+                                      color: isIgnored
+                                          ? palette.surfaceSubtle
+                                          : isBoosted
+                                              ? palette.accentSignalTint
+                                              : palette.surfaceSubtle,
                                       borderRadius: BorderRadius.circular(6),
                                     ),
                                     child: Text(
-                                      '${b.toStringAsFixed(2)}×',
+                                      isIgnored
+                                          ? 'Ignored'
+                                          : '${b.toStringAsFixed(2)}×',
                                       style:
                                           IronIQTheme.tabularNumeric.copyWith(
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w700,
-                                        color: isBoosted
-                                            ? palette.accentSignal
-                                            : isDialedDown
-                                                ? palette.inkSecondary
-                                                : palette.inkPrimary,
+                                        color: isIgnored
+                                            ? palette.inkMuted
+                                            : isBoosted
+                                                ? palette.accentSignal
+                                                : isDialedDown
+                                                    ? palette.inkSecondary
+                                                    : palette.inkPrimary,
                                       ),
                                     ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  _SubgroupModeChip(
+                                    key: Key('bias-priority-${sg.name}'),
+                                    label: 'Priority',
+                                    selected: isPriorityMode,
+                                    accent: palette.accentSignal,
+                                    accentTint: palette.accentSignalTint,
+                                    onTap: () => _updateSubgroup(
+                                      sg,
+                                      isPriorityMode ? 1.0 : 1.25,
+                                    ),
+                                  ),
+                                  _SubgroupModeChip(
+                                    key: Key('bias-maint-${sg.name}'),
+                                    label: 'Maintenance',
+                                    selected: isMaintMode,
+                                    accent: palette.inkPrimary,
+                                    accentTint: palette.surfaceSubtle,
+                                    onTap: () => _updateSubgroup(
+                                      sg,
+                                      isMaintMode ? 1.0 : 0.70,
+                                    ),
+                                  ),
+                                  _SubgroupModeChip(
+                                    key: Key('bias-ignore-${sg.name}'),
+                                    label: 'Ignore',
+                                    selected: isIgnored,
+                                    accent: palette.inkSecondary,
+                                    accentTint: palette.surfaceSubtle,
+                                    onTap: () => _toggleIgnore(sg),
                                   ),
                                 ],
                               ),
@@ -3279,7 +3681,10 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                     OutlinedButton(
                       key: const Key('bias-reset-btn'),
                       onPressed: () {
-                        setState(() => _draftBiases = {});
+                        setState(() {
+                          _draftBiases = {};
+                          _draftIgnored = {};
+                        });
                       },
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(88, 46),
@@ -3297,7 +3702,12 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
                       child: FilledButton(
                         key: const Key('bias-save-btn'),
                         onPressed: () {
-                          Navigator.of(context).pop(_draftBiases);
+                          Navigator.of(context).pop(
+                            _SubgroupBiasResult(
+                              biases: _draftBiases,
+                              ignoredSubgroups: _draftIgnored,
+                            ),
+                          );
                         },
                         style: FilledButton.styleFrom(
                           minimumSize: const Size(0, 46),
@@ -3321,4 +3731,303 @@ class _SubgroupBiasSheetState extends State<_SubgroupBiasSheet> {
     );
   }
 }
+
+class _SubgroupModeChip extends StatelessWidget {
+  const _SubgroupModeChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.accent,
+    required this.accentTint,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final Color accent;
+  final Color accentTint;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = IronIQPalette.of(context);
+    return Material(
+      color: selected ? accentTint : palette.surfaceSubtle,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(999),
+        side: BorderSide(
+          color: selected ? accent.withValues(alpha: 0.55) : palette.borderHairline,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 36),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? accent : palette.inkSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CoachActiveInjuryPill extends StatelessWidget {
+  const _CoachActiveInjuryPill({
+    required this.injuries,
+    required this.onManage,
+  });
+
+  final List<ActiveInjury> injuries;
+  final VoidCallback onManage;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = IronIQPalette.of(context);
+    final hasSevere = injuries.any((i) => i.severityZone == SeverityZone.severe);
+    final hasModerate =
+        injuries.any((i) => i.severityZone == SeverityZone.moderate);
+    final (Color accentBg, Color accentFg) = hasSevere
+        ? (p.semanticDangerTint, p.semanticDanger)
+        : hasModerate
+            ? (p.semanticWarningTint, p.semanticWarning)
+            : (p.semanticInfoTint, p.semanticInfo);
+    final summary = injuries.map((i) => i.displayLabel).join(' · ');
+
+    return Material(
+      key: const Key('coach-active-injury-pill'),
+      color: accentBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: accentFg.withValues(alpha: 0.35)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onManage,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Icon(Icons.healing_rounded, size: 18, color: accentFg),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Active Injury Guard (${injuries.length})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: accentFg,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        summary,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: p.inkPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'Manage',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: accentFg,
+                  ),
+                ),
+                Icon(Icons.chevron_right_rounded, size: 18, color: accentFg),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CoachSessionBudgetCard extends StatelessWidget {
+  const _CoachSessionBudgetCard({
+    required this.isCutPhase,
+    required this.maxSetsPerDay,
+    required this.maxSessionMinutes,
+    required this.onSetMaxSets,
+    required this.onSetMaxMinutes,
+  });
+
+  final bool isCutPhase;
+  final int? maxSetsPerDay;
+  final int? maxSessionMinutes;
+  final Future<void> Function(int?) onSetMaxSets;
+  final Future<void> Function(int?) onSetMaxMinutes;
+
+  static const List<int?> _setPresets = [null, 12, 16, 20, 24, 30];
+  static const List<int?> _minPresets = [null, 45, 60, 75, 90];
+
+  List<int?> _withCustom(List<int?> base, int? current) {
+    if (current == null || base.contains(current)) return base;
+    final nums = [
+      ...base.whereType<int>(),
+      current,
+    ]..sort();
+    return [null, ...nums];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = IronIQPalette.of(context);
+    final setOptions = _withCustom(_setPresets, maxSetsPerDay);
+    final minOptions = _withCustom(_minPresets, maxSessionMinutes);
+    return Container(
+      key: const Key('coach-session-budget-card'),
+      width: double.infinity,
+      decoration: p.cardDecoration(),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              p.iconBadge(
+                Icons.timelapse_rounded,
+                size: 32,
+                iconSize: 16,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Session Budget Caps',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: IronIQTheme.cardTitle.copyWith(
+                    fontSize: 14.5,
+                    color: p.inkPrimary,
+                  ),
+                ),
+              ),
+              if (isCutPhase) ...[
+                const SizedBox(width: 6),
+                Flexible(
+                  flex: 0,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 130),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Container(
+                        key: const Key('coach-cut-volume-badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: p.accentSignalTint,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'Cut · 0.75× vol',
+                          style: IronIQTheme.tabularNumeric.copyWith(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: p.accentSignal,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Max Sets / Day',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: p.inkSecondary,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: setOptions.map((val) {
+              final selected = maxSetsPerDay == val;
+              return _SubgroupModeChip(
+                key: Key(
+                  val == null
+                      ? 'coach-budget-sets-off'
+                      : 'coach-budget-sets-$val',
+                ),
+                label: val == null ? 'Off' : '$val sets',
+                selected: selected,
+                accent: p.accentSignal,
+                accentTint: p.accentSignalTint,
+                onTap: () => onSetMaxSets(val),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Max Lifting Minutes',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: p.inkSecondary,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: minOptions.map((val) {
+              final selected = maxSessionMinutes == val;
+              return _SubgroupModeChip(
+                key: Key(
+                  val == null
+                      ? 'coach-budget-mins-off'
+                      : 'coach-budget-mins-$val',
+                ),
+                label: val == null ? 'Off' : '${val}m',
+                selected: selected,
+                accent: p.accentSignal,
+                accentTint: p.accentSignalTint,
+                onTap: () => onSetMaxMinutes(val),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 

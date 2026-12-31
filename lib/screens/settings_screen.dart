@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../engine/hypertrophy_science_engine.dart';
 import '../models/models.dart';
 import '../state/gym_store.dart';
 import '../storage/app_storage.dart';
@@ -355,6 +356,21 @@ class SettingsScreen extends StatelessWidget {
                   ],
                 ),
               ),
+
+              const SizedBox(height: 14),
+
+              // Card 1b: TEMPORARY INJURIES & RECOVERY
+              _TemporaryInjuriesCard(store: store),
+
+              const SizedBox(height: 14),
+
+              // Card 1c: TRAINING GUARDRAILS (Contraindications & Excluded Exercises)
+              _TrainingGuardrailsCard(store: store),
+
+              const SizedBox(height: 14),
+
+              // Card 1d: SESSION BUDGET CAPS & CUT PHASE INDICATOR
+              _SessionBudgetCard(store: store),
 
               const SizedBox(height: 14),
 
@@ -1657,3 +1673,1036 @@ class _JsonImportSheetState extends State<_JsonImportSheet> {
     );
   }
 }
+
+/// Opens the Temporary Injury editor bottom sheet (shared by Settings & Coach AI).
+Future<void> showInjuryEditorSheet(
+  BuildContext context,
+  GymStore store, {
+  ActiveInjury? existing,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => _InjuryEditorSheet(
+      store: store,
+      existing: existing,
+    ),
+  );
+}
+
+class _TemporaryInjuriesCard extends StatelessWidget {
+  const _TemporaryInjuriesCard({required this.store});
+
+  final GymStore store;
+
+  (String label, Color bg, Color fg) _severityStyle(
+    IronIQPalette p,
+    SeverityZone zone,
+  ) {
+    return switch (zone) {
+      SeverityZone.mild => (
+          'Mild',
+          p.semanticInfoTint,
+          p.semanticInfo,
+        ),
+      SeverityZone.moderate => (
+          'Moderate',
+          p.semanticWarningTint,
+          p.semanticWarning,
+        ),
+      SeverityZone.severe => (
+          'Severe',
+          p.semanticDangerTint,
+          p.semanticDanger,
+        ),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = IronIQPalette.of(context);
+    final injuries = store.userProfile.activeInjuries;
+
+    return Container(
+      key: const Key('settings-injuries-card'),
+      width: double.infinity,
+      decoration: p.cardDecoration(),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              p.iconBadge(
+                Icons.healing_rounded,
+                size: 36,
+                iconSize: 18,
+                backgroundColor: injuries.isNotEmpty
+                    ? p.semanticWarningTint
+                    : p.iconContainer,
+                iconColor: injuries.isNotEmpty
+                    ? p.semanticWarning
+                    : p.inkPrimary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'INJURY & RECOVERY',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                        color: p.inkMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Joint Load Guard',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: IronIQTheme.cardTitle.copyWith(
+                        color: p.inkPrimary,
+                        fontSize: 15.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('add-injury-btn'),
+                onPressed: () => showInjuryEditorSheet(context, store),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: const StadiumBorder(),
+                  side: BorderSide(color: p.borderStrong),
+                  foregroundColor: p.inkPrimary,
+                ),
+                icon: const Icon(Icons.add_rounded, size: 16),
+                label: const Text(
+                  'Add',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (injuries.isEmpty)
+            Container(
+              key: const Key('settings-injuries-empty'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: p.surfaceSubtle,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: p.borderHairline),
+              ),
+              child: Text(
+                'No active injuries. Log a temporary joint or tissue strain to automatically scale loads, RIR & swap suggestions until recovered.',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.38,
+                  color: p.inkSecondary,
+                ),
+              ),
+            )
+          else
+            Column(
+              children: injuries.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final inj = entry.value;
+                final isLast = idx == injuries.length - 1;
+                final (zoneLabel, pillBg, pillFg) =
+                    _severityStyle(p, inj.severityZone);
+                return Padding(
+                  padding: EdgeInsets.only(bottom: isLast ? 0 : 8),
+                  child: Material(
+                    color: p.surfaceSubtle,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: p.borderHairline),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: Key('active-injury-row-${inj.id}'),
+                      onTap: () => showInjuryEditorSheet(
+                        context,
+                        store,
+                        existing: inj,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        inj.region.label,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: p.inkPrimary,
+                                        ),
+                                      ),
+                                      if (inj.region.isLateralized)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: p.surfaceCard,
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                            border: Border.all(
+                                              color: p.borderHairline,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            inj.side.label,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              color: p.inkSecondary,
+                                            ),
+                                          ),
+                                        ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: pillBg,
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          '${inj.severity}/10 · $zoneLabel',
+                                          style: IronIQTheme.tabularNumeric
+                                              .copyWith(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: pillFg,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                TextButton(
+                                  key: Key('recover-injury-btn-${inj.id}'),
+                                  onPressed: () async {
+                                    await store.removeActiveInjury(inj.id);
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context)
+                                      ..hideCurrentSnackBar()
+                                      ..showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            '${inj.region.label} marked recovered · Coach AI restored.',
+                                          ),
+                                        ),
+                                      );
+                                  },
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(0, 40),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                    backgroundColor: p.semanticSuccessTint,
+                                    foregroundColor: p.semanticSuccess,
+                                    shape: const StadiumBorder(),
+                                  ),
+                                  child: const Text(
+                                    'Recovered',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (inj.notes != null &&
+                                inj.notes!.trim().isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                inj.notes!,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: p.inkSecondary,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InjuryEditorSheet extends StatefulWidget {
+  const _InjuryEditorSheet({
+    required this.store,
+    this.existing,
+  });
+
+  final GymStore store;
+  final ActiveInjury? existing;
+
+  @override
+  State<_InjuryEditorSheet> createState() => _InjuryEditorSheetState();
+}
+
+class _InjuryEditorSheetState extends State<_InjuryEditorSheet> {
+  late BodyRegion _region;
+  late InjurySide _side;
+  late int _severity;
+  late final TextEditingController _notesCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _region = widget.existing?.region ?? BodyRegion.wrist;
+    _side = widget.existing?.side ?? InjurySide.left;
+    _severity = widget.existing?.severity ?? 5;
+    _notesCtrl = TextEditingController(text: widget.existing?.notes ?? '');
+  }
+
+  @override
+  void dispose() {
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  (String headline, Color bg, Color fg) _livePreview(IronIQPalette p) {
+    if (_severity <= 3) {
+      return (
+        '1–3 Mild · -10% load, 2+ RIR, hold progression',
+        p.semanticInfoTint,
+        p.semanticInfo,
+      );
+    }
+    if (_severity <= 6) {
+      return (
+        '4–6 Moderate · -25% load, -1 set, 3+ RIR',
+        p.semanticWarningTint,
+        p.semanticWarning,
+      );
+    }
+    return (
+      '7–10 Severe · -50% protective unload & swap',
+      p.semanticDangerTint,
+      p.semanticDanger,
+    );
+  }
+
+  Future<void> _save() async {
+    final notes = _notesCtrl.text.trim();
+    final effectiveSide = _region.isLateralized ? _side : InjurySide.bilateral;
+    ActiveInjury? matching = widget.existing;
+    if (matching == null) {
+      for (final existing in widget.store.userProfile.activeInjuries) {
+        if (existing.region == _region && existing.side == effectiveSide) {
+          matching = existing;
+          break;
+        }
+      }
+    }
+    final id = matching?.id ??
+        'inj_${_region.name}_${DateTime.now().microsecondsSinceEpoch}';
+    final injury = ActiveInjury(
+      id: id,
+      region: _region,
+      side: effectiveSide,
+      severity: _severity,
+      notes: notes.isEmpty ? null : notes,
+      startedAt: matching?.startedAt ?? DateTime.now(),
+    );
+    await widget.store.upsertActiveInjury(injury);
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = IronIQPalette.of(context);
+    final (previewText, previewBg, previewFg) = _livePreview(p);
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final screenH = MediaQuery.sizeOf(context).height;
+
+    return Container(
+      key: const Key('injury-editor-sheet'),
+      constraints: BoxConstraints(maxHeight: screenH * 0.88),
+      decoration: BoxDecoration(
+        color: p.bgCanvas,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: p.borderStrong,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  widget.existing == null
+                      ? 'Log Temporary Injury'
+                      : 'Edit Temporary Injury',
+                  style: IronIQTheme.cardTitle.copyWith(
+                    fontSize: 17,
+                    color: p.inkPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Evidence-based joint load modulation (Silbernagel / Owen / Kemp / BJSM)',
+                  style: TextStyle(fontSize: 12, color: p.inkSecondary),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Body Region',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: p.inkPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: BodyRegion.values.map((r) {
+                      return ChoiceChip(
+                        key: Key('injury-region-${r.name}'),
+                        label: Text(r.label),
+                        selected: _region == r,
+                        onSelected: (_) => setState(() {
+                          _region = r;
+                          if (!r.isLateralized) {
+                            _side = InjurySide.bilateral;
+                          }
+                        }),
+                      );
+                    }).toList(),
+                  ),
+                  if (_region.isLateralized) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      'Side',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.inkPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: InjurySide.values.map((s) {
+                        return ChoiceChip(
+                          key: Key('injury-side-${s.name}'),
+                          label: Text(s.label),
+                          selected: _side == s,
+                          onSelected: (_) => setState(() => _side = s),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Pain / Strain Severity',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: p.inkPrimary,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: previewBg,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '$_severity / 10',
+                          style: IronIQTheme.tabularNumeric.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: previewFg,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Slider(
+                    key: const Key('injury-severity-slider'),
+                    value: _severity.toDouble(),
+                    min: 1,
+                    max: 10,
+                    divisions: 9,
+                    activeColor: previewFg,
+                    label: '$_severity/10',
+                    onChanged: (v) => setState(() => _severity = v.round()),
+                  ),
+                  Container(
+                    key: const Key('injury-severity-preview'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: previewBg,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      previewText,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: previewFg,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('injury-notes-input'),
+                    controller: _notesCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'Optional note',
+                      hintText: 'e.g. sore on deep wrist extension',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+              ),
+            ),
+          ),
+          Container(
+            decoration: BoxDecoration(
+              color: p.surfaceCard,
+              border: Border(
+                top: BorderSide(color: p.borderHairline, width: 1.0),
+              ),
+            ),
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+            child: SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: FilledButton(
+                key: const Key('injury-save-btn'),
+                onPressed: _save,
+                style: FilledButton.styleFrom(
+                  backgroundColor: p.accentSignal,
+                  foregroundColor: Colors.white,
+                  shape: const StadiumBorder(),
+                ),
+                child: const Text(
+                  'Save Injury Guard',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TrainingGuardrailsCard extends StatelessWidget {
+  const _TrainingGuardrailsCard({required this.store});
+
+  final GymStore store;
+
+  Future<void> _openExcludeExercisePicker(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _ExcludeExercisePickerSheet(store: store),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = IronIQPalette.of(context);
+    final excludedPatterns = store.userProfile.excludedPatterns;
+    final excludedIds = store.userProfile.excludedExerciseIds;
+
+    return Container(
+      key: const Key('settings-guardrails-card'),
+      width: double.infinity,
+      decoration: p.cardDecoration(),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              p.iconBadge(
+                Icons.shield_outlined,
+                size: 36,
+                iconSize: 18,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'TRAINING GUARDRAILS',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                        color: p.inkMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Contraindications & Exclusions',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: IronIQTheme.cardTitle.copyWith(
+                        color: p.inkPrimary,
+                        fontSize: 15.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Excluded Movement Patterns',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: p.inkPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: ContraindicationPattern.values.map((pattern) {
+              final selected = excludedPatterns.contains(pattern.id);
+              return FilterChip(
+                key: Key('guardrail-pattern-${pattern.id}'),
+                label: Text(pattern.label),
+                tooltip: pattern.description,
+                selected: selected,
+                onSelected: (_) => store.toggleExcludedPattern(pattern.id),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Excluded Exercises',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: p.inkPrimary,
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                key: const Key('add-excluded-exercise-btn'),
+                onPressed: () => _openExcludeExercisePicker(context),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: const StadiumBorder(),
+                  side: BorderSide(color: p.borderStrong),
+                  foregroundColor: p.inkPrimary,
+                ),
+                icon: const Icon(Icons.search_rounded, size: 16),
+                label: const Text(
+                  'Exclude',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (excludedIds.isEmpty)
+            Text(
+              'None excluded. Coach AI & Busy Gym Backups can recommend any catalog exercise.',
+              style: TextStyle(fontSize: 12.5, color: p.inkSecondary),
+            )
+          else
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: excludedIds.map((id) {
+                final name = store.exerciseById(id)?.name ?? id;
+                return InputChip(
+                  key: Key('excluded-exercise-chip-$id'),
+                  label: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onDeleted: () => store.toggleExcludedExerciseId(id),
+                  deleteIcon: const Icon(Icons.close_rounded, size: 16),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ExcludeExercisePickerSheet extends StatefulWidget {
+  const _ExcludeExercisePickerSheet({required this.store});
+
+  final GymStore store;
+
+  @override
+  State<_ExcludeExercisePickerSheet> createState() =>
+      _ExcludeExercisePickerSheetState();
+}
+
+class _ExcludeExercisePickerSheetState
+    extends State<_ExcludeExercisePickerSheet> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final p = IronIQPalette.of(context);
+    final results = widget.store.searchExercises(query: _query);
+    final excluded = widget.store.userProfile.excludedExerciseIds.toSet();
+    final screenH = MediaQuery.sizeOf(context).height;
+
+    return Material(
+      key: const Key('exclude-exercise-picker-sheet'),
+      color: p.bgCanvas,
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: screenH * 0.80),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            12,
+            16,
+            16 + MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: Column(
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: p.borderStrong,
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Exclude Exercises',
+                  style: IronIQTheme.cardTitle.copyWith(
+                    fontSize: 17,
+                    color: p.inkPrimary,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Done'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            key: const Key('exclude-exercise-search-input'),
+            autofocus: false,
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search_rounded, size: 19),
+              hintText: 'Search exercises (fuzzy match)…',
+            ),
+            onChanged: (v) => setState(() => _query = v),
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: ListView.separated(
+              itemCount: results.length,
+              separatorBuilder: (_, _) =>
+                  Divider(height: 1, color: p.borderHairline),
+              itemBuilder: (ctx, i) {
+                final ex = results[i];
+                final isExcluded = excluded.contains(ex.id);
+                return ListTile(
+                  key: Key('exclude-exercise-opt-${ex.id}'),
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  title: Text(
+                    ex.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: p.inkPrimary,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '${ex.primaryMuscle.label} · ${ex.equipment.label}',
+                    style: TextStyle(fontSize: 12, color: p.inkSecondary),
+                  ),
+                  trailing: Icon(
+                    isExcluded
+                        ? Icons.block_rounded
+                        : Icons.add_circle_outline_rounded,
+                    size: 20,
+                    color: isExcluded ? p.semanticDanger : p.inkMuted,
+                  ),
+                  onTap: () async {
+                    await widget.store.toggleExcludedExerciseId(ex.id);
+                    if (mounted) setState(() {});
+                  },
+                );
+              },
+            ),
+          ),
+        ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SessionBudgetCard extends StatelessWidget {
+  const _SessionBudgetCard({required this.store});
+
+  final GymStore store;
+
+  static const List<int?> _setPresets = [null, 12, 16, 20, 24, 30];
+  static const List<int?> _minutePresets = [null, 45, 60, 75, 90];
+
+  List<int?> _withCustom(List<int?> base, int? current) {
+    if (current == null || base.contains(current)) return base;
+    final nums = [
+      ...base.whereType<int>(),
+      current,
+    ]..sort();
+    return [null, ...nums];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = IronIQPalette.of(context);
+    final isCut =
+        TrainingPhaseType.parse(store.trainingPhase) == TrainingPhaseType.cut;
+    final maxSets = store.maxSetsPerDay;
+    final maxMins = store.maxSessionMinutes;
+    final setOptions = _withCustom(_setPresets, maxSets);
+    final minOptions = _withCustom(_minutePresets, maxMins);
+
+    return Container(
+      key: const Key('settings-budget-card'),
+      width: double.infinity,
+      decoration: p.cardDecoration(),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              p.iconBadge(
+                Icons.timelapse_rounded,
+                size: 36,
+                iconSize: 18,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'SESSION BUDGET CAPS',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                        color: p.inkMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Daily Set & Lifting Time Limits',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: IronIQTheme.cardTitle.copyWith(
+                        color: p.inkPrimary,
+                        fontSize: 15.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (isCut) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const Key('settings-cut-phase-indicator'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: p.accentSignalTint,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.trending_down_rounded,
+                    size: 16,
+                    color: p.accentSignal,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Cut Phase active · 0.75× target volume scaling applied',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: p.accentSignal,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Text(
+            'Max Sets / Day',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: p.inkPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: setOptions.map((val) {
+              return ChoiceChip(
+                key: Key(val == null ? 'budget-sets-off' : 'budget-sets-$val'),
+                label: Text(val == null ? 'Off' : '$val sets'),
+                selected: maxSets == val,
+                onSelected: (_) => store.setMaxSetsPerDay(val),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Max Lifting Minutes',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: p.inkPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: minOptions.map((val) {
+              return ChoiceChip(
+                key: Key(val == null ? 'budget-mins-off' : 'budget-mins-$val'),
+                label: Text(val == null ? 'Off' : '${val}m'),
+                selected: maxMins == val,
+                onSelected: (_) => store.setMaxSessionMinutes(val),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+

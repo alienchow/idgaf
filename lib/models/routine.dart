@@ -26,6 +26,8 @@ class TrainingDayExercise {
     required this.targetReps,
     this.restSeconds = 90,
     this.notes,
+    this.supersetGroupId,
+    this.finalSetDrop = false,
   });
 
   final String exerciseId;
@@ -34,19 +36,40 @@ class TrainingDayExercise {
   final int restSeconds;
   final String? notes;
 
+  /// Optional paired superset group label (e.g. `'A'`, `'B'`, `'ss1'`) used to
+  /// model Zhang et al. (2025) time-compression mechanics in session duration
+  /// estimates.
+  final String? supersetGroupId;
+
+  /// When true, the final working set includes a drop set credited as `+1.0`
+  /// additional effective set (`+1.0` direct, `+0.5` synergist) toward weekly
+  /// fractional volume per Sødal et al. (2023).
+  final bool finalSetDrop;
+
   TrainingDayExercise copyWith({
     String? exerciseId,
     int? targetSets,
     int? targetReps,
     int? restSeconds,
     String? notes,
+    String? supersetGroupId,
+    bool clearSupersetGroupId = false,
+    bool? finalSetDrop,
   }) {
+    final nextSuperset = clearSupersetGroupId
+        ? null
+        : (supersetGroupId ?? this.supersetGroupId);
+    final cleanSuperset = nextSuperset != null && nextSuperset.trim().isNotEmpty
+        ? nextSuperset.trim()
+        : null;
     return TrainingDayExercise(
       exerciseId: exerciseId ?? this.exerciseId,
       targetSets: (targetSets ?? this.targetSets).clamp(1, 20),
       targetReps: (targetReps ?? this.targetReps).clamp(1, 50),
       restSeconds: (restSeconds ?? this.restSeconds).clamp(15, 600),
       notes: notes ?? this.notes,
+      supersetGroupId: cleanSuperset,
+      finalSetDrop: finalSetDrop ?? this.finalSetDrop,
     );
   }
 
@@ -56,9 +79,15 @@ class TrainingDayExercise {
         'targetReps': targetReps,
         'restSeconds': restSeconds,
         'notes': notes,
+        if (supersetGroupId != null) 'supersetGroupId': supersetGroupId,
+        'finalSetDrop': finalSetDrop,
       };
 
   factory TrainingDayExercise.fromJson(Map<String, dynamic> json) {
+    final rawSuperset = json['supersetGroupId'] as String?;
+    final cleanSuperset = rawSuperset != null && rawSuperset.trim().isNotEmpty
+        ? rawSuperset.trim()
+        : null;
     return TrainingDayExercise(
       exerciseId: (json['exerciseId'] as String?) ?? '',
       targetSets: ((json['targetSets'] as num?)?.toInt() ?? 3).clamp(1, 20),
@@ -66,6 +95,8 @@ class TrainingDayExercise {
       restSeconds:
           ((json['restSeconds'] as num?)?.toInt() ?? 90).clamp(15, 600),
       notes: json['notes'] as String?,
+      supersetGroupId: cleanSuperset,
+      finalSetDrop: json['finalSetDrop'] == true,
     );
   }
 }

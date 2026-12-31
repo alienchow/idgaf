@@ -36,26 +36,29 @@ IDGAF keeps your training simple, measurable, and consistent. Open the app, star
 ## Features
 
 ### Guided Workouts That Flow Around the Gym
-- **Clean Active Workout View:** One-thumb set checkoffs, live weight/rep edits, 1-tap warm-up or set deletion, and an automatic rest timer that adapts between warm-up and working sets.
+- **Clean Active Workout View:** One-thumb set checkoffs, live weight/rep edits, 1-tap warm-up or set deletion, inline **Injury Guard** load cues, and an automatic rest timer that adapts between warm-up and working sets.
+- **Supersets, Final-Set Drops & Live Duration:** Pair exercises with native **Superset (`A–D`)** badges, enable **Final-Set Drop (`+1`)** volume credit, and track separated lifting vs. optional cardio durations in real time.
 - **Collapse-on-Drag Reordering:** Hold any workout's drag handle to smoothly collapse all cards into compact rows with a live dotted drop-slot indicator and continuous top/bottom edge auto-scrolling.
-- **Busy Gym Equipment Swaps:** Tap any lift to swap in a same-muscle backup for today's session, complete with recommended starting weight and reps based on your history.
-- **Built-In Cardio Timers:** Add timed warm-up and post-workout cardio blocks directly to any training day.
+- **Injury-Aware Busy Gym Swaps:** Tap any lift to swap in a same-muscle, joint-safe backup for today's session, complete with recommended starting weight and reps based on your history.
+- **Optional Cardio Timers:** Add opt-in warm-up and post-workout cardio blocks directly to any training day.
 - **Focused Navigation & Themes:** Persistent top brand bar with quick Settings access, a center-anchored Workout tab cradled in a smooth wavy bottom bar, and paper-light / matte-charcoal themes built for gym lighting.
 
 ### Coach AI
-- **Coach AI Inbox:** Every recommendation and external agent update lands in a clean inbox where you can **Approve**, **Reject**, or **Ignore** in one tap—plus full **1-tap Revert** in the Audit Log.
+- **Coach AI Inbox & Expandable Bulk Ops:** Every recommendation and external agent batch lands in a clean inbox where you can expand all actions in full, **Approve**, **Reject**, or **Ignore** in one tap—plus full **1-tap Revert** in the Audit Log.
+- **Temporary Injuries & Joint-Load Guard:** Log any temporary strain in Settings by body region (Wrist, Elbow, Shoulder, Neck/Upper Back, Lower Back, Hip, Knee, Ankle), side (Left/Right/Both), and 1–10 severity. Coach AI maps every exercise's joint stress and applies evidence-based load/set reductions, controlled RIR targets, and joint-safe swaps—instantly restoring full training the moment you tap **Recovered**.
+- **Contraindication Guardrails & Safe Sequencing:** Set movement-pattern exclusions and excluded exercises enforced as hard filters across all Coach AI proposals and swaps, with compound-first slot placement, compound rest floors (`≥120–150s`), station grouping, and same-day biomechanical redundancy checks.
 - **Sequential Set Fatigue & RIR Modeling:** Learns your personal multi-set fatigue decay alongside inter-set rest recovery and intra-session muscle overlap to predict realistic set-by-set rep targets (`1–2 RIR` compounds, `0–1 RIR` isolations) and fatigue-compensated back-off loads so you stay in your target rep range.
 - **Real Gym Equipment Increments:** Snaps every AI load, progression step, back-off, warm-up, and active workout stepper to realistic gym increments by equipment class (barbells `2.5 kg`, dumbbells `2/2.5 kg`, isolation cables `1.25 kg`, compound cables `2.5 kg`, heavy/plate-loaded machines `5 kg`, pin machines `2.5 kg`).
 - **High-Confidence Progression:** Analyzes your recent training history and bodyweight to recommend weight, rep, or set increases only when your completion confidence reaches **90%+**.
-- **Weekly Fractional Volume & Expandable Subgroups:** Counts direct sets (`1.0×`) and dynamic synergist sets (`0.5×`) across 7 composite macro muscle groups and **19 anatomical subgroups** (tap any muscle row to expand *Front / Side / Rear Delts*, *Quads / Hamstrings / Glutes / Calves / Adductors*, *Triceps Long Head vs. Lateral/Medial*, *Lats / Upper Back / Erectors*, and more) across `Planned` and `Last 7d`.
-- **Subgroup Priority Bias & Joint Optimization:** Dial any subgroup from `0.5×` to `1.5×` in **Auto Balance** mode (automatically redistributing freed volume across sibling subgroups) or **Manual** override; Coach AI adapts target windows, surfaces direct 1-tap add or volume-neutral swap proposals in your **Coach AI Inbox**, locks plateau swaps to matching anatomical subgroups, and models intra-session fatigue and warm-ups by subgroup.
+- **Weekly Fractional Volume, Session Budgets & Expandable Subgroups:** Counts direct sets (`1.0×`), dynamic synergist sets (`0.5×`), and final-set drops (`+1.0`) across 7 composite macro muscle groups and **19 anatomical subgroups** across `Planned` and `Last 7d`, with optional **Max Sets / Day** and **Max Lifting Minutes** budgets plus automatic Cut Phase (`0.75×`) volume scaling.
+- **Subgroup Priority Bias & Ignore Mode:** Dial any subgroup from `0.5×` to `1.5×` in **Auto Balance** or **Manual** mode—or toggle **Priority**, **Maintenance**, and **Ignore** per subgroup so Coach AI focuses strictly on what matters to you.
 - **Phase-Aware Deload & Nutrition Guidance:** Tailors daily protein (including `g/kg FFM` during cuts), fat floor, calorie delta, creatine/caffeine guidance, cut-phase load protection, and load-maintained (`3–4 RIR`) deload readiness to your active phase and logged body metrics.
 - **Adaptive Warm-Up Sets & Instant Revert Controls:** Prescribes subgroup-aware warm-up sets and lets you toggle AI recommendations globally or per lift to switch back to previous workout numbers at any time.
 - **Long-Term Routine Evolution:** Keeps your routine stable for measurable progressive overload, flagging optional exercise rotations only after 3–4+ months of consistent training and a confirmed plateau.
 
 ### Routines & Library
 - **Switchable Gym Environments:** Move smoothly between Commercial Gym, Home Gym, and Hotel/Travel routines while keeping your complete exercise history unified across every split.
-- **Curated Training Splits:** Includes cable-focused, station-grouped **Full Body 3-Day**, **Push / Pull / Legs**, **Upper / Lower**, **PHUL**, **PPLUL**, **5×5 Strength**, **Arnold 6-Day**, and **Hotel Travel**, plus full routine, training-day, and custom exercise editing.
+- **Curated Training Splits:** Includes cable-focused, station-grouped **Full Body 3-Day**, **Push / Pull / Legs**, **Upper / Lower**, **PHUL**, **PPLUL**, **5×5 Strength**, **Arnold 6-Day**, and **Hotel Travel**, plus full routine, training-day, superset, drop-set, and custom exercise editing.
 - **Exercise Library with Science-Based Form Guides & True PR History:** Browse **77 built-in exercises** (including Seated Leg Curl, Bayesian Cable Curl, Pendulum Squat, Reverse Pec Deck Fly, Machine Lateral Raise, Barbell Hip Thrust, Nordic Hamstring Curl, Copenhagen Adduction, and HSR wrist curls) with fuzzy search, muscle/equipment filters, embedded evidence-based YouTube form guides, and a chronological PR ledger tracking only genuine all-time e1RM, weight, and rep PRs.
 
 ### Body Composition, Lift Progression & Adaptive Goals
@@ -64,8 +67,8 @@ IDGAF keeps your training simple, measurable, and consistent. Open the app, star
 - **InBody QR Camera Scan, Photo Import & Manual Logging:** Scan QR codes live with your camera, **import a QR photo or screenshot directly from your gallery**, or enter body measurements manually—100% on-device.
 
 ### Portable Data & Settings
-- **Dedicated Settings Page:** Manage appearance, units, AI preferences, backups, and data tools in one clean place via the top-right sprocket icon.
-- **FitNotes CSV Import & Export:** Pick your FitNotes `.csv` export directly from your phone's file picker to import your full history, or export your workouts anytime.
+- **Dedicated Settings Page:** Manage temporary injuries, movement guardrails, session budgets, appearance, units, AI preferences, backups, and data tools in one clean place via the top-right sprocket icon.
+- **Smart FitNotes CSV Import & Export:** Pick your FitNotes `.csv` export directly from your phone's file picker to import your full history—automatically flagging ascending sub-72% ramp-up sets as warm-ups—or export your workouts anytime.
 - **JSON Backups:** Export and restore your entire training log and routines as a single file.
 
 ---
@@ -73,11 +76,11 @@ IDGAF keeps your training simple, measurable, and consistent. Open the app, star
 ## Agentic Copy-Paste Bridge
 
 Connect IDGAF to any AI assistant (Gemini, Claude, ChatGPT, or local LLMs) through the dedicated **Agent Bridge** workspace—with zero API keys and zero cloud servers:
-1. Tap **Copy App State** to share your live routines, history, and body metrics with your AI.
+1. Tap **Copy App State** to share your live routines, history, custom exercise metadata, active injuries, and body metrics with your AI.
 2. Paste your AI's JSON (or Markdown ```` ```json ````) reply back into **Agent Bridge** and tap **Run**.
-3. **Read queries** output clean JSON with 1-tap **Copy Output** to paste back to your AI; **all edits** queue safely in your **Coach AI Inbox** for 1-tap **Approve / Reject** and **1-tap Revert**.
+3. **Read queries** output clean JSON with 1-tap **Copy Output** to paste back to your AI; **all edits** queue safely in your **Coach AI Inbox** for expandable inspection, 1-tap **Approve / Reject**, and **1-tap Revert**.
 
-See **[docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md)** for the complete 42-command JSON protocol reference and copy-paste prompt.
+See **[docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md)** for the complete 43-command JSON protocol reference and copy-paste prompt.
 
 ---
 
