@@ -10,6 +10,7 @@ import '../storage/app_storage.dart';
 import '../theme/ironiq_theme.dart';
 import '../widgets/store_scope.dart';
 import 'agent_bridge_screen.dart';
+import 'nutrition_screen.dart';
 import 'settings_screen.dart';
 
 /// Dedicated Coach AI Personal Trainer tab:
@@ -1094,6 +1095,15 @@ class _AgentScreenState extends State<AgentScreen> {
                     unit: unit,
                     onSelectPhase: (phaseLabel) =>
                         store.setTrainingPhase(phaseLabel),
+                    onOpenNutrition: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => NutritionScreen(
+                            onOpenCoachInbox: widget.onOpenCoachInbox,
+                          ),
+                        ),
+                      );
+                    },
                   ),
                   const SizedBox(height: 16),
 
@@ -1845,11 +1855,13 @@ class _CoachPhaseScienceCard extends StatelessWidget {
     required this.report,
     required this.unit,
     required this.onSelectPhase,
+    this.onOpenNutrition,
   });
 
   final HypertrophyScienceReport report;
   final WeightUnit unit;
   final Future<void> Function(String phaseLabel) onSelectPhase;
+  final VoidCallback? onOpenNutrition;
 
   @override
   Widget build(BuildContext context) {
@@ -2271,6 +2283,31 @@ class _CoachPhaseScienceCard extends StatelessWidget {
               ),
             ],
           ),
+          if (onOpenNutrition != null) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                key: const Key('coach-open-nutrition-btn'),
+                onPressed: onOpenNutrition,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 42),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  shape: const StadiumBorder(),
+                  foregroundColor: palette.accentSignal,
+                  side: BorderSide(
+                    color: palette.accentSignal.withValues(alpha: 0.45),
+                  ),
+                ),
+                icon: const Icon(Icons.restaurant_menu_rounded, size: 16),
+                label: const Text(
+                  'Open Calorie & Supplement Log →',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

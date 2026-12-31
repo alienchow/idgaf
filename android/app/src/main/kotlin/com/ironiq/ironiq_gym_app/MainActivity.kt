@@ -1,11 +1,14 @@
 package com.ironiq.ironiq_gym_app
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.system.Os
 import io.flutter.embedding.android.FlutterActivity
@@ -20,6 +23,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val REQUEST_CODE_PICK_TEXT_FILE = 41021
         private const val REQUEST_CODE_PICK_IMAGE_FILE = 41022
+        private const val REQUEST_CODE_POST_NOTIFICATIONS = 41023
     }
 
     private data class DocumentMetadata(
@@ -28,7 +32,9 @@ class MainActivity : FlutterActivity() {
     )
 
     private var filesChannel: MethodChannel? = null
+    private var supplementsChannel: MethodChannel? = null
     private var pendingFileResult: MethodChannel.Result? = null
+    private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private var pendingMaxBytes: Int = TextFileReader.DEFAULT_MAX_BYTES
     private val fileIoExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
@@ -55,12 +61,82 @@ class MainActivity : FlutterActivity() {
             }
         }
         filesChannel = fileChannel
+
+        val suppChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            SupplementReminderLogic.CHANNEL_NAME,
+        )
+        suppChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                SupplementReminderLogic.METHOD_REQUEST_PERMISSION -> {
+                    requestNotificationPermission(result)
+                }
+                SupplementReminderLogic.METHOD_SYNC_REMINDERS -> {
+                    SupplementReminderManager.syncReminders(
+                        context = applicationContext,
+                        rawReminders = call.argument<Any?>("reminders"),
+                        rawTakenTodayMap = call.argument<Any?>("takenTodayMap"),
+                        rawTodayDateKey = call.argument<Any?>("todayDateKey") as? String,
+                    )
+                    result.success(true)
+                }
+                SupplementReminderLogic.METHOD_MARK_TAKEN_LOCAL -> {
+                    val ok = SupplementReminderManager.markTakenLocal(
+                        context = applicationContext,
+                        rawSupplementId = call.argument<Any?>("supplementId") as? String,
+                        rawDateKey = call.argument<Any?>("dateKey") as? String,
+                        taken = (call.argument<Any?>("taken") as? Boolean) ?: false,
+                    )
+                    result.success(ok)
+                }
+                SupplementReminderLogic.METHOD_DRAIN_PENDING_COMPLETIONS -> {
+                    val completions = SupplementReminderManager.drainPendingCompletions(
+                        applicationContext,
+                    )
+                    result.success(completions)
+                }
+                SupplementReminderLogic.METHOD_SEND_TEST_NOTIFICATION -> {
+                    val posted = SupplementReminderManager.sendTestNotification(
+                        context = applicationContext,
+                        rawSupplementId = call.argument<Any?>("supplementId") as? String,
+                        rawName = call.argument<Any?>("name") as? String,
+                        rawDoseLabel = call.argument<Any?>("doseLabel") as? String,
+                        rawDateKey = call.argument<Any?>("dateKey") as? String,
+                    )
+                    result.success(posted)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        supplementsChannel = suppChannel
+        SupplementReminderManager.setLiveMarkTakenListener { supplementId, dateKey, takenAtIso, slotKey ->
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    val payload = buildMap<String, String> {
+                        put("supplementId", supplementId)
+                        put("dateKey", dateKey)
+                        put("takenAtIso", takenAtIso)
+                        if (slotKey.isNotEmpty()) {
+                            put("slotKey", slotKey)
+                        }
+                    }
+                    supplementsChannel?.invokeMethod(
+                        SupplementReminderLogic.CALLBACK_ON_MARKED_TAKEN,
+                        payload,
+                    )
+                }
+            }
+        }
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         filesChannel?.setMethodCallHandler(null)
         filesChannel = null
+        supplementsChannel?.setMethodCallHandler(null)
+        supplementsChannel = null
+        SupplementReminderManager.setLiveMarkTakenListener(null)
         pendingFileResult = null
+        pendingNotificationPermissionResult = null
         val cacheDir = applicationContext.cacheDir
         runCacheCleanupAsync { TextFileReader.sweepQrCacheFiles(cacheDir) }
         super.cleanUpFlutterEngine(flutterEngine)
@@ -68,10 +144,61 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         pendingFileResult = null
+        pendingNotificationPermissionResult = null
+        SupplementReminderManager.setLiveMarkTakenListener(null)
         fileIoExecutor.shutdownNow()
         val cacheDir = applicationContext.cacheDir
         runCacheCleanupAsync { TextFileReader.sweepQrCacheFiles(cacheDir) }
         super.onDestroy()
+    }
+
+    private fun requestNotificationPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            result.success(true)
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            result.success(true)
+            return
+        }
+        if (pendingNotificationPermissionResult != null) {
+            result.error(
+                "PERMISSION_BUSY",
+                "A notification permission request is already in progress.",
+                null,
+            )
+            return
+        }
+        pendingNotificationPermissionResult = result
+        try {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_CODE_POST_NOTIFICATIONS,
+            )
+        } catch (_: Exception) {
+            pendingNotificationPermissionResult = null
+            result.success(false)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
+            val callback = pendingNotificationPermissionResult
+            pendingNotificationPermissionResult = null
+            if (callback != null && !isDestroyed && !isFinishing && supplementsChannel != null) {
+                val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED
+                callback.success(granted)
+            }
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     private fun launchTextFilePicker(

@@ -61,26 +61,32 @@ IDGAF keeps your training simple, measurable, and consistent. Open the app, star
 - **Curated Training Splits:** Includes cable-focused, station-grouped **Full Body 3-Day**, **Push / Pull / Legs**, **Upper / Lower**, **PHUL**, **PPLUL**, **5×5 Strength**, **Arnold 6-Day**, and **Hotel Travel**, plus full routine, training-day, superset, drop-set, and custom exercise editing.
 - **Exercise Library with Science-Based Form Guides & True PR History:** Browse **77 built-in exercises** (including Seated Leg Curl, Bayesian Cable Curl, Pendulum Squat, Reverse Pec Deck Fly, Machine Lateral Raise, Barbell Hip Thrust, Nordic Hamstring Curl, Copenhagen Adduction, and HSR wrist curls) with fuzzy search, muscle/equipment filters, embedded evidence-based YouTube form guides, and a chronological PR ledger tracking only genuine all-time e1RM, weight, and rep PRs.
 
+### Nutrition, Calorie Tracker & Supplement Reminders
+- **4-Layer Calorie & Macro Tracker:** Open the dedicated **Nutrition** page from the top bar to map daily calories, protein, carbs, and fat directly against Coach AI's target. Log meals in seconds via **Fuzzy Search** (91 built-in gym & Singapore hawker staples + your Personal Food Library), **Free Open Food Facts Barcode Scanning** (permanently cached offline after first scan), **Quick Add**, or **AI Meal** copy-paste via Agent Bridge.
+- **Adaptive TDEE & Weight Trajectory ML Forecast:** Pairs your daily logged calories against EWMA weigh-in trends on the **Metrics** tab (`14D / 30D / 90D`) using Bayesian-shrunk empirical expenditure—automatically calibrating for personal under- or over-reporting bias to self-correct Coach AI's calorie cap and project your **4-week & 8-week weight trajectory**.
+- **Multi-Schedule Supplement Push Reminders:** Schedule unlimited reminders (**Hourly**, **Daily**, **Every N Days**, or **Weekly** — pre-seeded with **Creatine Monohydrate 5 g**) with reboot-persistent native Android notifications, automatic suppression when already taken for the day/slot, and embedded **Mark Taken** + **Snooze 1h** action buttons right in the notification shade.
+
 ### Body Composition, Lift Progression & Adaptive Goals
-- **Lift Progression & Progress Charts:** Search any exercise with fuzzy search to graph lift progression across `1M`, `3M`, `6M`, `1Y`, or `All` time periods with dated axes and tooltips, alongside body weight, body fat %, skeletal muscle mass, and FFMI trends.
+- **Domain-Filtered Metrics (`All | Body | Calories | Lifts`):** Jump straight to body composition, calorie/weight trajectory forecasting, or lift progression without endless scrolling.
+- **4-Mode Lift Progression Charts:** Search any exercise with fuzzy search to graph **Load** (`Σ weight × reps`), **Reps**, **Weight**, or **e1RM** across `1M`, `3M`, `6M`, `1Y`, or `All` time periods with dated axes and top-set tooltips.
 - **Personalized Targets:** Set your age, sex, height, ethnicity, and goal (*Healthy*, *Athletic*, *Jacked*, *Strength*, or *Custom*) to calculate evidence-based target ranges.
 - **InBody QR Camera Scan, Photo Import & Manual Logging:** Scan QR codes live with your camera, **import a QR photo or screenshot directly from your gallery**, or enter body measurements manually—100% on-device.
 
 ### Portable Data & Settings
-- **Dedicated Settings Page:** Manage temporary injuries, movement guardrails, session budgets, appearance, units, AI preferences, backups, and data tools in one clean place via the top-right sprocket icon.
+- **Organized Settings (`All | General | Safety | Data & AI`):** Manage temporary injuries, movement guardrails, session budgets, supplement reminders, appearance, units, AI preferences, backups, and data tools via the top-right sprocket icon.
 - **Smart FitNotes CSV Import & Export:** Pick your FitNotes `.csv` export directly from your phone's file picker to import your full history—automatically flagging ascending sub-72% ramp-up sets as warm-ups—or export your workouts anytime.
-- **JSON Backups:** Export and restore your entire training log and routines as a single file.
+- **JSON Backups:** Export and restore your entire training log, nutrition history, supplement schedules, and routines as a single file.
 
 ---
 
 ## Agentic Copy-Paste Bridge
 
 Connect IDGAF to any AI assistant (Gemini, Claude, ChatGPT, or local LLMs) through the dedicated **Agent Bridge** workspace—with zero API keys and zero cloud servers:
-1. Tap **Copy App State** to share your live routines, history, custom exercise metadata, active injuries, and body metrics with your AI.
+1. Tap **Copy App State** to share your live routines, history, nutrition & supplement status, custom exercise metadata, active injuries, and body metrics with your AI.
 2. Paste your AI's JSON (or Markdown ```` ```json ````) reply back into **Agent Bridge** and tap **Run**.
 3. **Read queries** output clean JSON with 1-tap **Copy Output** to paste back to your AI; **all edits** queue safely in your **Coach AI Inbox** for expandable inspection, 1-tap **Approve / Reject**, and **1-tap Revert**.
 
-See **[docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md)** for the complete 43-command JSON protocol reference and copy-paste prompt.
+See **[docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md)** for the complete 52-command JSON protocol reference and copy-paste prompt.
 
 ---
 

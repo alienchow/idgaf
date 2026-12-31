@@ -15,9 +15,11 @@ class AgentBridgeScreen extends StatefulWidget {
   const AgentBridgeScreen({
     super.key,
     this.onOpenCoachInbox,
+    this.initialHint,
   });
 
   final VoidCallback? onOpenCoachInbox;
+  final String? initialHint;
 
   @override
   State<AgentBridgeScreen> createState() => _AgentBridgeScreenState();
@@ -210,6 +212,44 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (widget.initialHint != null &&
+                  widget.initialHint!.trim().isNotEmpty) ...[
+                Container(
+                  key: const Key('agent-bridge-hint-banner'),
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: p.accentSignalTint,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: p.accentSignal.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 18,
+                        color: p.accentSignal,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          widget.initialHint!,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: p.inkPrimary,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               // Step 1: Context Snapshot
               Container(
                 key: const Key('agent-snapshot-card'),

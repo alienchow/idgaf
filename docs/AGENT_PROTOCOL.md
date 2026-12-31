@@ -59,7 +59,7 @@ Any ```` ```json ... ``` ```` fenced block embedded in a normal chat explanation
 
 ---
 
-## Complete Command Reference (45 Commands)
+## Complete Command Reference (52 Commands)
 
 ### Read-Only Commands (Execute Immediately → Copyable JSON)
 
@@ -67,18 +67,19 @@ Any ```` ```json ... ``` ```` fenced block embedded in a normal chat explanation
 |---|---|---|
 | `get_schema` | — | Return protocol metadata and all discoverable tool schemas. |
 | `get_state` | — | Read active routine, routine summaries, settings (`maxSetsPerDay`, `maxSessionMinutes`, `ignoredSubgroups`), overrides, and body metric trend. |
-| `get_full_snapshot` | `historyLimit?` (1..100, default 30), `metricsLimit?` (1..100, default 30) | Compact full app snapshot: active routine, all routines with days/exercises, `customExercises` metadata dictionary (`id`, `name`, `primaryMuscle`, `secondaryMuscles`, `equipment`, `directSubgroups`, `synergistSubgroups`), recent workouts, body metrics, profile (with `excludedPatterns` & `excludedExerciseIds`), physique targets, settings, active workout summary, and pending Inbox proposals. |
+| `get_full_snapshot` | `historyLimit?` (1..100, default 30), `metricsLimit?` (1..100, default 30) | Compact full app snapshot: active routine, all routines with days/exercises, `customExercises` metadata dictionary (`id`, `name`, `primaryMuscle`, `secondaryMuscles`, `equipment`, `directSubgroups`, `synergistSubgroups`), recent workouts, body metrics, profile (with `excludedPatterns` & `excludedExerciseIds`), physique targets, settings, active workout summary, `nutritionSummary` (today's totals, ML adaptive TDEE trajectory & supplements status), and pending Inbox proposals. |
 | `get_all_history` | `limit?` (1..100, default 30), `exerciseId?`, `sinceDate?` (ISO-8601) | Return completed workout sessions/logs across all exercises. |
 | `get_active_workout` | — | Return the currently in-progress workout session (warmups, working sets, completion state) or `null`. |
 | `list_exercises` | `query?`, `muscle?`, `equipment?` | Search built-in and custom exercise catalog. |
 | `get_history` | `exerciseId` (required), `limit?` (1..50, default 10) | Read workout history for a specific exercise across all routines. |
 | `get_body_metrics` | `limit?` (1..100, default 20) | Read body measurement entries and computed lean-mass trends. |
+| `get_nutrition_summary` | `dateKey?` (`YYYY-MM-DD`, default today), `days?` (1..30, default 7) | Read today + recent daily food logs, calorie/macro totals, Coach calorie/macro targets, on-device ML adaptive TDEE & weight trajectory forecast, and daily/recurring supplements status. |
 | `get_prediction` | `exerciseId` (required), `desiredReps?` (1..50) | Run on-device ML progression engine for an exercise. |
 | `preview_rep_adjustment` | `exerciseId`, `fromReps`, `toReps`, `currentWeightKg?` | Preview dynamic load adjustment when changing target reps. |
 | `get_audit_log` | `limit?` (1..100, default 25) | Read agent audit log entries. |
 | `get_profile` | — | Read user demographic profile, physique goal preset, and contraindications (`excludedPatterns`, `excludedExerciseIds`). |
 | `get_physique_targets` | — | Compute healthy BMI/BF% bands and target weight/BF%/SMM/FFMI. |
-| `get_science_insights` | — | Compute peer-reviewed fractional weekly volume per muscle (Pelland 2026 / Baz-Valle 2022 / Sødal 2023 drop-set credit), lifting vs. cardio day duration estimates (Zhang 2025 superset compression), cut/bulk training directive (Murphy & Koehler 2022), Spiering (2021) deload recommendation, and daily nutrition/ergogenic targets. |
+| `get_science_insights` | — | Compute peer-reviewed fractional weekly volume per muscle (Pelland 2026 / Baz-Valle 2022 / Sødal 2023 drop-set credit), lifting vs. cardio day duration estimates (Zhang 2025 superset compression), cut/bulk training directive (Murphy & Koehler 2022), Spiering (2021) deload recommendation, and daily nutrition/ergogenic targets (with adaptive TDEE calibration when available). |
 | `evaluate_routine_evolution` | `routineId?`, `minTenureDays?` (90..180) | Stability-first ML routine evolution audit (respects contraindications and same-day biomechanical redundancy). |
 | `plan_day_adjustments` | `dayId?`, `routineId?`, `recentWindowDays?` (30..180) | Consistency-first 90-day ML readiness planner for a training day. |
 
@@ -106,6 +107,12 @@ Any ```` ```json ... ``` ```` fenced block embedded in a normal chat explanation
 | `import_qr_measurement` | `rawQr`, `dryRun?` | Parse an equipment QR payload (InBody, Tanita, Seca) and optionally log it. |
 | `add_custom_exercise` | `name`, `primaryMuscle`, `equipment`, `secondaryMuscles?`, `notes?` | Add a custom exercise to the catalog. |
 | `delete_workout_session` | `sessionId` | Delete a completed workout session from history. |
+| `log_food_entry` | `name`, `calories` (0..15000), `proteinGrams?`, `carbsGrams?`, `fatGrams?`, `dateKey?` (`YYYY-MM-DD`), `mealSlot?` (`breakfast` \| `lunch` \| `dinner` \| `snack`), `servings?`, `servingLabel?`, `saveToLibrary?` (`bool`) | Log a meal or food item (optionally saving it into the user's Personal Food Library for 1-tap offline reuse). |
+| `delete_food_entry` | `entryId` | Delete a logged food entry (supports 1-tap revert). |
+| `save_custom_food` | `id?`, `name`, `calories` (0..10000), `proteinGrams?`, `carbsGrams?`, `fatGrams?`, `servingLabel?`, `servingGrams?`, `category?`, `brand?`, `barcode?`, `aliases?` | Save or update a reusable food item in the Personal Food Library. |
+| `log_supplement` | `supplementId?` (default `supp_creatine`), `dateKey?` (`YYYY-MM-DD`), `taken?` (`bool`, default `true`), `slotKey?` (`YYYY-MM-DD-HH` for hourly) | Mark or unmark a supplement check-in (e.g. Creatine Monohydrate) for a date or hourly slot. |
+| `update_supplement_reminder` | `id?`, `name`, `doseLabel?`, `scheduleType?` (`daily` \| `hourly` \| `every_n_days` \| `weekly`), `reminderHour?` (0..23), `reminderMinute?` (0..59), `intervalHours?` (1..12), `intervalDays?` (2..30), `weekdays?` (`1..7`), `anchorDateKey?`, `enabled?`, `notes?` | Create or update a multi-schedule supplement reminder. |
+| `delete_supplement_reminder` | `id` | Delete a configured supplement reminder (supports 1-tap revert). |
 | `update_profile` | `age?`, `sex?`, `ethnicity?`, `heightCm?`, `goalPreset?`, `customTargetWeightKg?`, `customTargetBodyFatPercent?`, `customTargetSmmKg?`, `excludedPatterns?`, `excludedExerciseIds?`, `activeInjuries?` | Update demographic profile, physique targets, injury contraindications (`no_deep_squat`, `no_heavy_hinge`, `no_overhead_press`, `no_axial_load`, `no_knee_shear`, `no_dip_shoulder_extension`), and temporary `activeInjuries` (`[{id?, region, side?, severity 1..10, notes?, startedAt?}]`). |
 | `update_settings` | `weightUnit?`, `themeMode?`, `aiRecommendationsEnabled?`, `trainingPhase?`, `maxSetsPerDay?` (6..40 \| `null`), `maxSessionMinutes?` (20..180 \| `null`), `ignoredSubgroups?` | Update app preferences, session budgets, and ignored subgroups. |
 | `update_subgroup_bias` | `biases?` (`{subgroup: 0.5..1.5}`), `ignoredSubgroups?`, `reset?` | Update anatomical subgroup priority multipliers and/or ignored subgroups. |

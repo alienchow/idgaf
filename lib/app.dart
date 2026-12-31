@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'screens/agent_screen.dart';
 import 'screens/exercises_screen.dart';
+import 'screens/nutrition_screen.dart';
 import 'screens/progress_screen.dart';
 import 'screens/routines_screen.dart';
 import 'screens/settings_screen.dart';
@@ -71,9 +72,28 @@ class IronIQShell extends StatefulWidget {
   State<IronIQShell> createState() => _IronIQShellState();
 }
 
-class _IronIQShellState extends State<IronIQShell> {
+class _IronIQShellState extends State<IronIQShell> with WidgetsBindingObserver {
   // Center Workout tab is default on app launch.
   int _selectedIndex = 2;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      GymStoreScope.maybeRead(context)?.syncPendingNotificationCompletions();
+    }
+  }
 
   void _navigateToTab(int index) {
     if (index >= 0 && index < _screens.length && index != _selectedIndex) {
@@ -86,6 +106,14 @@ class _IronIQShellState extends State<IronIQShell> {
     if (mounted) {
       Navigator.of(context).popUntil((route) => route.isFirst);
     }
+  }
+
+  void _openNutrition() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => NutritionScreen(onOpenCoachInbox: _openCoachInbox),
+      ),
+    );
   }
 
   void _openSettings() {
@@ -120,12 +148,14 @@ class _IronIQShellState extends State<IronIQShell> {
       body: Column(
         children: [
           // Persistent Top Navbar across all 5 tabs
-          Material(
-            color: p.surfaceCard,
-            child: SafeArea(
-              bottom: false,
-              child: Container(
-                key: const Key('ironiq-top-nav'),
+          MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.35,
+            child: Material(
+              color: p.surfaceCard,
+              child: SafeArea(
+                bottom: false,
+                child: Container(
+                  key: const Key('ironiq-top-nav'),
                 height: 54,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 decoration: BoxDecoration(
@@ -181,6 +211,65 @@ class _IronIQShellState extends State<IronIQShell> {
                     const Spacer(),
                     Semantics(
                       button: true,
+                      label: 'Nutrition and Supplements',
+                      child: Tooltip(
+                        message: 'Nutrition & Supplements',
+                        child: InkWell(
+                          key: const Key('top-nav-nutrition-btn'),
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: _openNutrition,
+                          child: SizedBox(
+                            width: 44,
+                            height: 44,
+                            child: Center(
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Container(
+                                    width: 36,
+                                    height: 36,
+                                    decoration: BoxDecoration(
+                                      color: p.surfaceSubtle,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: p.borderHairline,
+                                        width: 1.0,
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      Icons.restaurant_menu_rounded,
+                                      size: 18,
+                                      color: p.inkPrimary,
+                                    ),
+                                  ),
+                                  if (store.hasDueUntakenSupplementToday())
+                                    Positioned(
+                                      top: -2,
+                                      right: -2,
+                                      child: Container(
+                                        key: const Key('top-nav-nutrition-dot'),
+                                        width: 7,
+                                        height: 7,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: p.accentSignal,
+                                          border: Border.all(
+                                            color: p.surfaceCard,
+                                            width: 1.0,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Semantics(
+                      button: true,
                       label: 'Settings',
                       child: Tooltip(
                         message: 'Settings',
@@ -218,6 +307,7 @@ class _IronIQShellState extends State<IronIQShell> {
                 ),
               ),
             ),
+          ),
           ),
 
           Expanded(

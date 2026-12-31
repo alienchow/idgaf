@@ -62,6 +62,10 @@ class AppStateSnapshot {
     this.maxSetsPerDay,
     this.maxSessionMinutes,
     this.dismissedSubgroupSuggestionKeys = const {},
+    this.foodLogs = const [],
+    this.customFoods = const [],
+    this.supplementReminders,
+    this.supplementLogs = const [],
   });
 
   static const int currentSchemaVersion = 2;
@@ -87,6 +91,10 @@ class AppStateSnapshot {
   final int? maxSetsPerDay;
   final int? maxSessionMinutes;
   final Set<String> dismissedSubgroupSuggestionKeys;
+  final List<FoodLogEntry> foodLogs;
+  final List<FoodItem> customFoods;
+  final List<SupplementReminder>? supplementReminders;
+  final List<SupplementLogEntry> supplementLogs;
 
   Map<String, dynamic> toJson() => {
         'schemaVersion': schemaVersion,
@@ -111,6 +119,12 @@ class AppStateSnapshot {
         if (maxSessionMinutes != null) 'maxSessionMinutes': maxSessionMinutes,
         'dismissedSubgroupSuggestionKeys':
             dismissedSubgroupSuggestionKeys.toList(),
+        'foodLogs': foodLogs.map((e) => e.toJson()).toList(),
+        'customFoods': customFoods.map((f) => f.toJson()).toList(),
+        if (supplementReminders != null)
+          'supplementReminders':
+              supplementReminders!.map((r) => r.toJson()).toList(),
+        'supplementLogs': supplementLogs.map((l) => l.toJson()).toList(),
       };
 
   static const int maxAuditLogEntries = 250;
@@ -120,6 +134,10 @@ class AppStateSnapshot {
   static const int maxImportedCustomExercises = 500;
   static const int maxImportedOverrides = 250;
   static const int maxDismissedSubgroupSuggestionKeys = 500;
+  static const int maxImportedFoodLogs = 5000;
+  static const int maxImportedCustomFoods = 1000;
+  static const int maxImportedSupplementReminders = 50;
+  static const int maxImportedSupplementLogs = 2000;
 
   static AppStateSnapshot? tryFromJson(Map<String, dynamic> json) {
     try {
@@ -277,6 +295,48 @@ class AppStateSnapshot {
         }
       }
 
+      final parsedFoodLogs = (json['foodLogs'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(FoodLogEntry.fromJson)
+          .where((e) => AgentSafety.isValidId(e.id))
+          .toList()
+        ..sort((a, b) => a.loggedAt.compareTo(b.loggedAt));
+      final foodLogs = parsedFoodLogs.length > maxImportedFoodLogs
+          ? parsedFoodLogs.sublist(parsedFoodLogs.length - maxImportedFoodLogs)
+          : parsedFoodLogs;
+
+      final customFoods = (json['customFoods'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(FoodItem.fromJson)
+          .where((f) => AgentSafety.isValidId(f.id))
+          .take(maxImportedCustomFoods)
+          .map((f) => f.copyWith(isCustom: true))
+          .toList();
+
+      List<SupplementReminder>? supplementReminders;
+      if (json.containsKey('supplementReminders') &&
+          json['supplementReminders'] is List) {
+        final seenIds = <String>{};
+        supplementReminders = (json['supplementReminders'] as List<dynamic>)
+            .whereType<Map<String, dynamic>>()
+            .map(SupplementReminder.fromJson)
+            .where((r) => AgentSafety.isValidId(r.id) && seenIds.add(r.id))
+            .take(maxImportedSupplementReminders)
+            .toList();
+      }
+
+      final parsedSuppLogs =
+          (json['supplementLogs'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>()
+              .map(SupplementLogEntry.fromJson)
+              .where((l) => AgentSafety.isValidId(l.supplementId))
+              .toList()
+            ..sort((a, b) => a.takenAt.compareTo(b.takenAt));
+      final supplementLogs = parsedSuppLogs.length > maxImportedSupplementLogs
+          ? parsedSuppLogs
+              .sublist(parsedSuppLogs.length - maxImportedSupplementLogs)
+          : parsedSuppLogs;
+
       return AppStateSnapshot(
         schemaVersion: schemaVersion,
         customExercises: customExercises,
@@ -309,6 +369,10 @@ class AppStateSnapshot {
         maxSetsPerDay: maxSetsPerDay,
         maxSessionMinutes: maxSessionMinutes,
         dismissedSubgroupSuggestionKeys: dismissedSubgroupSuggestionKeys,
+        foodLogs: foodLogs,
+        customFoods: customFoods,
+        supplementReminders: supplementReminders,
+        supplementLogs: supplementLogs,
       );
     } catch (_) {
       return null;

@@ -455,6 +455,8 @@ class NutritionPhaseTargets {
     required this.weeklyScaleRateLabel,
     required this.ergogenics,
     required this.rationale,
+    this.usedAdaptiveTdee = false,
+    this.formulaPriorMaintenanceKcal,
   });
 
   final TrainingPhaseType phase;
@@ -475,6 +477,8 @@ class NutritionPhaseTargets {
   final String weeklyScaleRateLabel;
   final ErgogenicGuidance ergogenics;
   final String rationale;
+  final bool usedAdaptiveTdee;
+  final int? formulaPriorMaintenanceKcal;
 
   Map<String, dynamic> toJson() => {
         'phase': phase.name,
@@ -483,6 +487,9 @@ class NutritionPhaseTargets {
         'fatFreeMassKg': fatFreeMassKg != null ? _round1(fatFreeMassKg!) : null,
         'usedFfmForProtein': usedFfmForProtein,
         'estimatedMaintenanceKcal': estimatedMaintenanceKcal,
+        'usedAdaptiveTdee': usedAdaptiveTdee,
+        if (formulaPriorMaintenanceKcal != null)
+          'formulaPriorMaintenanceKcal': formulaPriorMaintenanceKcal,
         'calorieDeltaKcal': calorieDeltaKcal,
         'targetCaloriesKcal': targetCaloriesKcal,
         'proteinRangeGrams': [proteinMinGrams, proteinMaxGrams],
@@ -2106,6 +2113,8 @@ class HypertrophyScienceEngine {
     required TrainingPhaseType phase,
     BodyMetricEntry? latestBodyMetric,
     int weeklyTrainingDays = 4,
+    int? effectiveTdeeKcal,
+    bool isAdaptiveTdeeCalibrated = false,
   }) {
     final hasValidMetricWeight = latestBodyMetric != null &&
         latestBodyMetric.weightKg.isFinite &&
@@ -2140,7 +2149,13 @@ class HypertrophyScienceEngine {
       5 => 1.60,
       _ => 1.65,
     };
-    final maintenanceKcal = (bmr * activityFactor).round().clamp(1400, 5500);
+    final formulaMaintenanceKcal =
+        (bmr * activityFactor).round().clamp(1400, 5500);
+    final useAdaptive =
+        isAdaptiveTdeeCalibrated && effectiveTdeeKcal != null && effectiveTdeeKcal > 0;
+    final maintenanceKcal = useAdaptive
+        ? effectiveTdeeKcal.clamp(1200, 5500)
+        : formulaMaintenanceKcal;
 
     final int calorieDelta;
     final int targetKcal;
@@ -2245,6 +2260,8 @@ class HypertrophyScienceEngine {
       fatFreeMassKg: ffmKg,
       usedFfmForProtein: usedFfm,
       estimatedMaintenanceKcal: maintenanceKcal,
+      usedAdaptiveTdee: useAdaptive,
+      formulaPriorMaintenanceKcal: formulaMaintenanceKcal,
       calorieDeltaKcal: calorieDelta,
       targetCaloriesKcal: targetKcal,
       proteinMinGrams: proteinMinG,
@@ -2275,6 +2292,8 @@ class HypertrophyScienceEngine {
     Set<String> ignoredSubgroups = const {},
     int? maxSetsPerDay,
     int? maxSessionMinutes,
+    int? effectiveTdeeKcal,
+    bool isAdaptiveTdeeCalibrated = false,
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
@@ -2318,6 +2337,8 @@ class HypertrophyScienceEngine {
       phase: phase,
       latestBodyMetric: latestBodyMetric,
       weeklyTrainingDays: activeRoutine.days.length.clamp(1, 7),
+      effectiveTdeeKcal: effectiveTdeeKcal,
+      isAdaptiveTdeeCalibrated: isAdaptiveTdeeCalibrated,
     );
 
     final totalPlanned = _round1(

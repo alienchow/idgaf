@@ -1014,9 +1014,13 @@ void main() {
           .map((t) => t.name)
           .toSet();
       expect(schemaNames, equals(store.agentController.allowedCommands));
-      expect(schemaNames.length, equals(45));
+      expect(schemaNames.length, equals(52));
       expect(schemaNames, contains('update_subgroup_bias'));
       expect(schemaNames, contains('update_routine_cardio'));
+      expect(schemaNames, contains('get_nutrition_summary'));
+      expect(schemaNames, contains('log_food_entry'));
+      expect(schemaNames, contains('log_supplement'));
+      expect(schemaNames, contains('update_supplement_reminder'));
       for (final cmd in schemaNames) {
         final res = await store.agentController.executeCommand(cmd, const {});
         expect(

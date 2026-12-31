@@ -9,6 +9,17 @@ import '../storage/text_file_picker.dart';
 import '../theme/ironiq_theme.dart';
 import '../widgets/store_scope.dart';
 import 'agent_bridge_screen.dart';
+import 'nutrition_screen.dart';
+
+enum _SettingsCategory {
+  all('All'),
+  general('General'),
+  safety('Safety'),
+  dataAi('Data & AI');
+
+  const _SettingsCategory(this.label);
+  final String label;
+}
 
 const String kSampleFitNotesCsv = '''Date,Exercise,Category,Weight,Weight Unit,Reps,Distance,Distance Unit,Time,Comment
 2026-12-20,Flat Barbell Bench Press,Chest,82.5,kgs,8,,,,Top working set
@@ -17,15 +28,22 @@ const String kSampleFitNotesCsv = '''Date,Exercise,Category,Weight,Weight Unit,R
 2026-12-20,Rope Push Down,Triceps,21.25,kgs,12,,,,Fractional cable plate
 2026-12-20,Incline Treadmill Walk,Cardio,,,,1500,m,00:15:00,Zone 2 cooldown''';
 
-/// Dedicated Settings page housing App Preferences, External Agent Bridge
-/// navigation, and Data & Imports (FitNotes CSV + JSON Backup + Clear History).
-class SettingsScreen extends StatelessWidget {
+/// Dedicated Settings page housing App Preferences, Nutrition & Supplement
+/// Reminders, Safety & Training Limits, External Agent Bridge, and Data & Imports.
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     this.onOpenCoachInbox,
   });
 
   final VoidCallback? onOpenCoachInbox;
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  _SettingsCategory _category = _SettingsCategory.all;
 
   Future<void> _showFitNotesImportSheet(BuildContext context, GymStore store) {
     return showModalBottomSheet<void>(
@@ -114,6 +132,14 @@ class SettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final store = GymStoreScope.of(context);
     final p = IronIQPalette.of(context);
+    final showGeneral = _category == _SettingsCategory.all ||
+        _category == _SettingsCategory.general;
+    final showSafety = _category == _SettingsCategory.all ||
+        _category == _SettingsCategory.safety;
+    final showDataAi = _category == _SettingsCategory.all ||
+        _category == _SettingsCategory.dataAi;
+    final activeSuppCount =
+        store.supplementReminders.where((r) => r.enabled).length;
 
     return Scaffold(
       backgroundColor: p.bgCanvas,
@@ -147,13 +173,156 @@ class SettingsScreen extends StatelessWidget {
         top: false,
         child: SingleChildScrollView(
           key: const Key('settings-list-view'),
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 32),
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 32),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Card 1: APP PREFERENCES
-              Container(
-                key: const Key('settings-preferences-card'),
+              // Category Filter Pill Strip: All · General · Safety · Data & AI
+              MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.35,
+                child: Container(
+                  key: const Key('settings-category-selector'),
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: p.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: p.borderHairline),
+                  ),
+                  child: Row(
+                    children: _SettingsCategory.values.map((cat) {
+                      final selected = _category == cat;
+                      return Expanded(
+                        child: Semantics(
+                          button: true,
+                          selected: selected,
+                          label: cat.label,
+                          child: InkWell(
+                            key: Key('settings-cat-${cat.name}'),
+                            borderRadius: BorderRadius.circular(9),
+                            onTap: () => setState(() => _category = cat),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 140),
+                              constraints: const BoxConstraints(minHeight: 44),
+                              alignment: Alignment.center,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? p.selectedPillBg
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              child: Text(
+                                cat.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: selected
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: selected
+                                      ? p.selectedPillFg
+                                      : p.inkSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              if (showGeneral) ...[
+                Padding(
+                  padding: const EdgeInsets.only(left: 2, bottom: 8),
+                  child: Text(
+                    'PREFERENCES & REMINDERS',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                      color: p.inkMuted,
+                    ),
+                  ),
+                ),
+                // Nutrition & Supplement Reminders quick navigation card
+                Material(
+                  color: p.surfaceCard,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: BorderSide(color: p.borderHairline, width: 1.0),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: const Key('settings-nutrition-reminders-card'),
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => NutritionScreen(
+                            onOpenCoachInbox: widget.onOpenCoachInbox,
+                          ),
+                        ),
+                      );
+                    },
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 64),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            p.iconBadge(
+                              Icons.restaurant_menu_rounded,
+                              size: 40,
+                              iconSize: 20,
+                              backgroundColor: p.accentSignalTint,
+                              iconColor: p.accentSignal,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Calories & Supplement Reminders',
+                                    style: IronIQTheme.cardTitle.copyWith(
+                                      color: p.inkPrimary,
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '$activeSuppCount active ${activeSuppCount == 1 ? 'schedule' : 'schedules'} · Daily calories, creatine & push reminders',
+                                    style: IronIQTheme.bodySecondary.copyWith(
+                                      color: p.inkSecondary,
+                                      fontSize: 12.5,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              color: p.inkSecondary,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // Card 1: APP PREFERENCES
+                Container(
+                  key: const Key('settings-preferences-card'),
                 width: double.infinity,
                 decoration: p.cardDecoration(),
                 padding: const EdgeInsets.all(16),
@@ -356,57 +525,73 @@ class SettingsScreen extends StatelessWidget {
                   ],
                 ),
               ),
+                const SizedBox(height: 16),
+              ],
 
-              const SizedBox(height: 14),
-
-              // Card 1b: TEMPORARY INJURIES & RECOVERY
-              _TemporaryInjuriesCard(store: store),
-
-              const SizedBox(height: 14),
-
-              // Card 1c: TRAINING GUARDRAILS (Contraindications & Excluded Exercises)
-              _TrainingGuardrailsCard(store: store),
-
-              const SizedBox(height: 14),
-
-              // Card 1d: SESSION BUDGET CAPS & CUT PHASE INDICATOR
-              _SessionBudgetCard(store: store),
-
-              const SizedBox(height: 14),
-
-              // Card 2: EXTERNAL AI & AUTOMATION
-              Padding(
-                padding: const EdgeInsets.only(left: 2, bottom: 8),
-                child: Text(
-                  'EXTERNAL AI & AUTOMATION',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.8,
-                    color: p.inkMuted,
+              if (showSafety) ...[
+                Padding(
+                  padding: const EdgeInsets.only(left: 2, bottom: 8),
+                  child: Text(
+                    'SAFETY & TRAINING LIMITS',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                      color: p.inkMuted,
+                    ),
                   ),
                 ),
-              ),
-              Material(
-                color: p.surfaceCard,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(color: p.borderHairline, width: 1.0),
+
+                // Card 1b: TEMPORARY INJURIES & RECOVERY
+                _TemporaryInjuriesCard(store: store),
+
+                const SizedBox(height: 14),
+
+                // Card 1c: TRAINING GUARDRAILS (Contraindications & Excluded Exercises)
+                _TrainingGuardrailsCard(store: store),
+
+                const SizedBox(height: 14),
+
+                // Card 1d: SESSION BUDGET CAPS & CUT PHASE INDICATOR
+                _SessionBudgetCard(store: store),
+
+                const SizedBox(height: 16),
+              ],
+
+              if (showDataAi) ...[
+                // Card 2: AI & DATA PORTABILITY
+                Padding(
+                  padding: const EdgeInsets.only(left: 2, bottom: 8),
+                  child: Text(
+                    'AI & DATA PORTABILITY',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                      color: p.inkMuted,
+                    ),
+                  ),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  key: const Key('settings-agent-bridge-card'),
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => AgentBridgeScreen(
-                          onOpenCoachInbox: onOpenCoachInbox,
+                Material(
+                  color: p.surfaceCard,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: BorderSide(color: p.borderHairline, width: 1.0),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: const Key('settings-agent-bridge-card'),
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => AgentBridgeScreen(
+                            onOpenCoachInbox: widget.onOpenCoachInbox,
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 68),
+                      );
+                    },
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 68),
                     child: Padding(
                       padding: const EdgeInsets.all(16),
                       child: Row(
@@ -680,6 +865,7 @@ class SettingsScreen extends StatelessWidget {
                   ],
                 ),
               ),
+              ],
             ],
           ),
         ),

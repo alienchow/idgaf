@@ -8,9 +8,11 @@ import 'package:uuid/uuid.dart';
 import '../agent/agent_controller.dart';
 import '../agent/agent_safety.dart';
 import '../data/exercise_catalog.dart';
+import '../data/food_catalog.dart';
 import '../data/preset_templates.dart';
 import '../data/seed_data.dart';
 import '../engine/body_metrics_analyzer.dart';
+import '../engine/calorie_trajectory_engine.dart';
 import '../engine/fuzzy_search.dart';
 import '../engine/hypertrophy_science_engine.dart';
 import '../engine/injury_load_engine.dart';
@@ -19,15 +21,158 @@ import '../engine/progression_engine.dart';
 import '../engine/qr_equipment_parser.dart';
 import '../engine/routine_evolution_engine.dart';
 import '../models/models.dart';
+import '../services/open_food_facts_service.dart';
+import '../services/supplement_notification_service.dart' as native_supp;
 import '../storage/app_storage.dart';
 import '../storage/fitnotes_csv.dart';
+
+/// Default adapter connecting [GymStore] to the native Android
+/// [native_supp.SupplementNotificationService] (safe no-op on Web/tests).
+class NativeSupplementNotificationBridge extends SupplementNotificationBridge {
+  NativeSupplementNotificationBridge({
+    native_supp.SupplementNotificationService? service,
+  }) : _service = service ??
+            native_supp.SupplementNotificationService(
+              isSupportedOverride: _isTestOrHeadlessBinding() ? false : null,
+            );
+
+  static bool _isTestOrHeadlessBinding() {
+    final bindingType = BindingBase.debugBindingType();
+    if (bindingType == null) return true;
+    return bindingType.toString().contains('Test');
+  }
+
+  final native_supp.SupplementNotificationService _service;
+
+  void setOnMarkedTaken(
+    void Function(PendingSupplementCompletion completion)? callback,
+  ) {
+    try {
+      if (callback == null) {
+        _service.setOnMarkedTakenFromNotification(null);
+        return;
+      }
+      _service.setOnMarkedTakenFromNotification((raw) {
+        callback(
+          PendingSupplementCompletion(
+            supplementId: raw.supplementId,
+            dateKey: raw.dateKey,
+            takenAt: raw.takenAt ?? DateTime.now(),
+            slotKey: raw.slotKey.isEmpty ? null : raw.slotKey,
+          ),
+        );
+      });
+    } catch (_) {
+      // Safe no-op in headless pure-Dart unit tests without ServicesBinding.
+    }
+  }
+
+  void dispose() {
+    try {
+      _service.dispose();
+    } catch (_) {}
+  }
+
+  @override
+  Future<bool> requestPermission() async {
+    try {
+      return await _service.requestPermission();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> syncReminders(
+    List<SupplementReminder> reminders, {
+    required Set<String> takenTodayIds,
+    required String todayDateKey,
+  }) async {
+    try {
+      final payloads = reminders
+          .map(
+            (r) => native_supp.SupplementReminderPayload(
+              id: r.id,
+              name: r.name,
+              doseLabel: r.doseLabel,
+              reminderHour: r.reminderHour,
+              reminderMinute: r.reminderMinute,
+              enabled: r.enabled,
+              scheduleType: r.scheduleType.wireName,
+              intervalHours: r.intervalHours,
+              intervalDays: r.intervalDays,
+              weekdays: r.weekdays,
+              anchorDateKey: r.anchorDateKey,
+            ),
+          )
+          .toList();
+      final takenMap = <String, bool>{
+        for (final r in reminders) r.id: takenTodayIds.contains(r.id),
+      };
+      await _service.syncReminders(
+        reminders: payloads,
+        takenTodayMap: takenMap,
+        todayDateKey: todayDateKey,
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> markTakenLocal(
+    String supplementId,
+    String dateOrSlotKey,
+    bool taken,
+  ) async {
+    try {
+      await _service.markTakenLocal(
+        supplementId: supplementId,
+        dateKey: dateOrSlotKey,
+        taken: taken,
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<List<PendingSupplementCompletion>> drainPendingCompletions() async {
+    try {
+      final raw = await _service.drainPendingCompletions();
+      return raw
+          .map(
+            (c) => PendingSupplementCompletion(
+              supplementId: c.supplementId,
+              dateKey: c.dateKey,
+              takenAt: c.takenAt ?? DateTime.now(),
+              slotKey: c.slotKey.isEmpty ? null : c.slotKey,
+            ),
+          )
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  Future<bool> sendTestNotification(SupplementReminder reminder) async {
+    try {
+      return await _service.sendTestNotification(
+        supplementId: reminder.id,
+        name: reminder.name,
+        doseLabel: reminder.doseLabel,
+        dateKey: formatLocalDateKey(DateTime.now()),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+}
 
 /// Central reactive state store for IronIQ.
 ///
 /// Manages built-in + custom exercises, switchable routines (preserving
 /// cross-routine exercise history), active & historical workout sessions,
 /// cardio blocks, body metrics, adaptive physique goals, on-device ML
-/// progression predictions, and agentic recommendation overrides + audit log.
+/// progression predictions, 4-layer nutrition/calorie tracking, adaptive TDEE
+/// weight trajectory forecasting, supplement reminders, and agentic overrides.
 class GymStore extends ChangeNotifier {
   GymStore({
     AppStorage? storage,
@@ -37,6 +182,9 @@ class GymStore extends ChangeNotifier {
     BodyMetricsAnalyzer? metricsAnalyzer,
     PhysiqueGoalCalculator? goalCalculator,
     BodyScannerQrRegistry? qrRegistry,
+    CalorieTrajectoryEngine? calorieTrajectoryEngine,
+    OpenFoodFactsService? openFoodFactsService,
+    SupplementNotificationBridge? supplementNotificationBridge,
     this.seedInitialData = true,
   })  : _storage = storage ?? SharedPreferencesStorage(),
         _engine = engine ?? const ProgressionEngine(),
@@ -50,9 +198,16 @@ class GymStore extends ChangeNotifier {
             ),
         _metricsAnalyzer = metricsAnalyzer ?? const BodyMetricsAnalyzer(),
         _goalCalculator = goalCalculator ?? const PhysiqueGoalCalculator(),
-        _qrRegistry = qrRegistry ?? BodyScannerQrRegistry() {
+        _qrRegistry = qrRegistry ?? BodyScannerQrRegistry(),
+        _calorieTrajectoryEngine =
+            calorieTrajectoryEngine ?? const CalorieTrajectoryEngine(),
+        _openFoodFactsService =
+            openFoodFactsService ?? const OpenFoodFactsService(),
+        _supplementNotificationBridge = supplementNotificationBridge ??
+            NativeSupplementNotificationBridge() {
     _routines = PresetTemplates.builtInRoutines();
     _activeRoutineId = _routines.first.id;
+    _supplementReminders = [...SupplementReminder.defaultReminders()];
     agentController = AgentController(this);
   }
 
@@ -63,6 +218,9 @@ class GymStore extends ChangeNotifier {
   final BodyMetricsAnalyzer _metricsAnalyzer;
   final PhysiqueGoalCalculator _goalCalculator;
   final BodyScannerQrRegistry _qrRegistry;
+  final CalorieTrajectoryEngine _calorieTrajectoryEngine;
+  final OpenFoodFactsService _openFoodFactsService;
+  SupplementNotificationBridge _supplementNotificationBridge;
   final bool seedInitialData;
   final Uuid _uuid = const Uuid();
 
@@ -95,11 +253,22 @@ class GymStore extends ChangeNotifier {
   int? _maxSetsPerDay;
   int? _maxSessionMinutes;
   Set<String> _dismissedSubgroupSuggestionKeys = <String>{};
+  List<FoodLogEntry> _foodLogs = [];
+  List<FoodItem> _customFoods = [];
+  List<SupplementReminder> _supplementReminders = [];
+  List<SupplementLogEntry> _supplementLogs = [];
 
   bool get isInitialized => _initialized;
   ProgressionEngine get engine => _engine;
   RoutineEvolutionEngine get routineEvolutionEngine => _routineEvolutionEngine;
   HypertrophyScienceEngine get scienceEngine => _scienceEngine;
+  CalorieTrajectoryEngine get calorieTrajectoryEngine =>
+      _calorieTrajectoryEngine;
+  OpenFoodFactsService get openFoodFactsService => _openFoodFactsService;
+
+  void setSupplementNotificationBridge(SupplementNotificationBridge bridge) {
+    _supplementNotificationBridge = bridge;
+  }
   WeightUnit get weightUnit => _weightUnit;
   AppThemeMode get themeMode => _themeMode;
   String get trainingPhase => _trainingPhase;
@@ -176,6 +345,21 @@ class GymStore extends ChangeNotifier {
 
   List<AgentAuditEntry> get agentAuditLog => List.unmodifiable(_agentAuditLog);
 
+  List<FoodLogEntry> get foodLogs => List.unmodifiable(_foodLogs);
+
+  List<FoodItem> get customFoods => List.unmodifiable(_customFoods);
+
+  List<FoodItem> get allFoods => List.unmodifiable([
+        ..._customFoods,
+        ...FoodCatalog.builtInFoods,
+      ]);
+
+  List<SupplementReminder> get supplementReminders =>
+      List.unmodifiable(_supplementReminders);
+
+  List<SupplementLogEntry> get supplementLogs =>
+      List.unmodifiable(_supplementLogs);
+
   static List<T> _retainTail<T>(List<T> list, int max) =>
       list.length > max ? list.sublist(list.length - max) : list;
 
@@ -193,6 +377,7 @@ class GymStore extends ChangeNotifier {
       final hasExisting = await _storage.hasPersistedData();
       _routines = PresetTemplates.builtInRoutines();
       _activeRoutineId = _routines.first.id;
+      _supplementReminders = [...SupplementReminder.defaultReminders()];
       if (seedInitialData && !hasExisting) {
         _sessions = SeedData.initialSessions(now: now);
         _bodyMetrics = SeedData.initialBodyMetrics(now: now);
@@ -200,6 +385,23 @@ class GymStore extends ChangeNotifier {
       }
     }
     _initialized = true;
+    final bridge = _supplementNotificationBridge;
+    if (bridge is NativeSupplementNotificationBridge) {
+      bridge.setOnMarkedTaken((completion) {
+        unawaited(
+          setSupplementTaken(
+            completion.supplementId,
+            completion.normalizedDateKey,
+            true,
+            source: 'notification',
+            takenAt: completion.takenAt,
+            slotKey: completion.normalizedSlotKey,
+          ),
+        );
+      });
+    }
+    await syncPendingNotificationCompletions();
+    await syncSupplementNotifications(now: now);
     notifyListeners();
   }
 
@@ -235,6 +437,12 @@ class GymStore extends ChangeNotifier {
     _maxSessionMinutes = snapshot.maxSessionMinutes;
     _dismissedSubgroupSuggestionKeys =
         Set<String>.of(snapshot.dismissedSubgroupSuggestionKeys);
+    _foodLogs = [...snapshot.foodLogs];
+    _customFoods = [...snapshot.customFoods];
+    _supplementReminders = snapshot.supplementReminders != null
+        ? [...snapshot.supplementReminders!]
+        : [...SupplementReminder.defaultReminders()];
+    _supplementLogs = [...snapshot.supplementLogs];
   }
 
   AppStateSnapshot createSnapshot() => AppStateSnapshot(
@@ -257,6 +465,10 @@ class GymStore extends ChangeNotifier {
         maxSetsPerDay: _maxSetsPerDay,
         maxSessionMinutes: _maxSessionMinutes,
         dismissedSubgroupSuggestionKeys: _dismissedSubgroupSuggestionKeys,
+        foodLogs: _foodLogs,
+        customFoods: _customFoods,
+        supplementReminders: _supplementReminders,
+        supplementLogs: _supplementLogs,
       );
 
   Future<void> _persist() async {
@@ -271,6 +483,7 @@ class GymStore extends ChangeNotifier {
     _applySnapshot(snapshot);
     notifyListeners();
     await _persist();
+    await syncSupplementNotifications();
     return true;
   }
 
@@ -318,6 +531,12 @@ class GymStore extends ChangeNotifier {
     List<BodyMetricEntry> deletedBodyMetrics = const [],
     List<String> addedCustomExerciseIds = const [],
     List<WorkoutSession> deletedSessions = const [],
+    List<String> addedFoodLogIds = const [],
+    List<FoodLogEntry> deletedFoodLogs = const [],
+    List<String> addedCustomFoodIds = const [],
+    List<FoodItem> previousCustomFoods = const [],
+    List<SupplementReminder>? previousSupplementReminders,
+    List<SupplementLogEntry>? previousSupplementLogs,
     List<String> childAuditIds = const [],
   }) async {
     final affectedOverrideExIds = <String>{
@@ -397,6 +616,51 @@ class GymStore extends ChangeNotifier {
       }
     }
 
+    if (addedFoodLogIds.isNotEmpty) {
+      final toRemove = addedFoodLogIds.toSet();
+      _foodLogs = _foodLogs.where((e) => !toRemove.contains(e.id)).toList();
+    }
+
+    if (deletedFoodLogs.isNotEmpty) {
+      final existingIds = _foodLogs.map((e) => e.id).toSet();
+      final toRestore = deletedFoodLogs
+          .where((e) => e.id.isNotEmpty && !existingIds.contains(e.id))
+          .toList();
+      if (toRestore.isNotEmpty) {
+        final merged = [..._foodLogs, ...toRestore]
+          ..sort((a, b) => a.loggedAt.compareTo(b.loggedAt));
+        _foodLogs = _retainTail(merged, AppStateSnapshot.maxImportedFoodLogs);
+      }
+    }
+
+    if (addedCustomFoodIds.isNotEmpty) {
+      final toRemove = addedCustomFoodIds.toSet();
+      _customFoods =
+          _customFoods.where((f) => !toRemove.contains(f.id)).toList();
+    }
+
+    if (previousCustomFoods.isNotEmpty) {
+      final byId = {for (final f in _customFoods) f.id: f};
+      for (final f in previousCustomFoods) {
+        if (f.id.isNotEmpty) byId[f.id] = f.copyWith(isCustom: true);
+      }
+      _customFoods = _retainTail(
+        byId.values.toList(),
+        AppStateSnapshot.maxImportedCustomFoods,
+      );
+    }
+
+    if (previousSupplementReminders != null) {
+      _supplementReminders = [...previousSupplementReminders];
+    }
+
+    if (previousSupplementLogs != null) {
+      _supplementLogs = _retainTail(
+        [...previousSupplementLogs],
+        AppStateSnapshot.maxImportedSupplementLogs,
+      );
+    }
+
     for (final exId in affectedOverrideExIds) {
       final restoredOv = _agentOverrides[exId];
       _syncActiveSessionSetsForExercise(
@@ -420,6 +684,9 @@ class GymStore extends ChangeNotifier {
 
     notifyListeners();
     await _persist();
+    if (previousSupplementReminders != null || previousSupplementLogs != null) {
+      await syncSupplementNotifications();
+    }
   }
 
   /// Clears all logged workout history (and active session / overrides) so the
@@ -1394,6 +1661,26 @@ class GymStore extends ChangeNotifier {
   /// phase-aware cut/bulk directive, strategic deload status, and daily
   /// nutrition/ergogenics report for the current store state.
   HypertrophyScienceReport computeScienceInsights({DateTime? now}) {
+    final latestMetric = _latestBodyMetricWithBodyFat();
+    final trajectory = computeCalorieTrajectory(now: now);
+    return _scienceEngine.generateReport(
+      activeRoutine: activeRoutine,
+      sessions: _sessions,
+      catalog: allExercises,
+      userProfile: _userProfile,
+      rawTrainingPhase: _trainingPhase,
+      latestBodyMetric: latestMetric,
+      subgroupBiases: _subgroupBiases,
+      ignoredSubgroups: _ignoredSubgroups,
+      maxSetsPerDay: _maxSetsPerDay,
+      maxSessionMinutes: _maxSessionMinutes,
+      effectiveTdeeKcal: trajectory.learnedMaintenanceKcal,
+      isAdaptiveTdeeCalibrated: trajectory.isCalibrated,
+      now: now,
+    );
+  }
+
+  BodyMetricEntry? _latestBodyMetricWithBodyFat() {
     var latestMetric = bodyMetricTrend.latest;
     if (latestMetric != null && latestMetric.bodyFatPercent == null) {
       final sortedMetrics = [..._bodyMetrics]
@@ -1407,19 +1694,7 @@ class GymStore extends ChangeNotifier {
         );
       }
     }
-    return _scienceEngine.generateReport(
-      activeRoutine: activeRoutine,
-      sessions: _sessions,
-      catalog: allExercises,
-      userProfile: _userProfile,
-      rawTrainingPhase: _trainingPhase,
-      latestBodyMetric: latestMetric,
-      subgroupBiases: _subgroupBiases,
-      ignoredSubgroups: _ignoredSubgroups,
-      maxSetsPerDay: _maxSetsPerDay,
-      maxSessionMinutes: _maxSessionMinutes,
-      now: now,
-    );
+    return latestMetric;
   }
 
   static double _equipmentTransferRatio(
@@ -3712,5 +3987,613 @@ class GymStore extends ChangeNotifier {
   Future<void> clearAgentOverride(String exerciseId) async {
     if (!_agentOverrides.containsKey(exerciseId)) return;
     await restoreAgentOverride(exerciseId, null);
+  }
+
+  // ===========================================================================
+  // 4-LAYER NUTRITION, BARCODE CACHE & ADAPTIVE TDEE TRAJECTORY
+  // ===========================================================================
+
+  /// Logs a food entry for [dateKey] (defaults to today's local date).
+  Future<FoodLogEntry> logFoodEntry({
+    String? id,
+    String? dateKey,
+    DateTime? loggedAt,
+    MealSlot mealSlot = MealSlot.lunch,
+    String? foodId,
+    required String name,
+    double servings = 1.0,
+    String servingLabel = '1 serving',
+    required double calories,
+    double proteinGrams = 0.0,
+    double carbsGrams = 0.0,
+    double fatGrams = 0.0,
+    String source = 'catalog',
+  }) async {
+    final now = loggedAt ?? DateTime.now();
+    final safeDateKey = isValidDateKey(dateKey)
+        ? dateKey!.trim()
+        : formatLocalDateKey(now);
+    final safeId = (id != null && AgentSafety.isValidId(id))
+        ? id
+        : 'fl_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
+    final safeSource = validFoodLogSources.contains(source.trim().toLowerCase())
+        ? source.trim().toLowerCase()
+        : 'custom';
+    final safeServings = servings.isFinite
+        ? double.parse(servings.clamp(0.05, 50.0).toStringAsFixed(2))
+        : 1.0;
+
+    final entry = FoodLogEntry(
+      id: safeId,
+      dateKey: safeDateKey,
+      loggedAt: now,
+      mealSlot: mealSlot,
+      foodId: (foodId != null && AgentSafety.isValidId(foodId)) ? foodId : null,
+      name: AgentSafety.sanitizeText(
+        name,
+        fallback: 'Logged Meal',
+        maxLength: 120,
+      ),
+      servings: safeServings,
+      servingLabel: AgentSafety.sanitizeText(
+        servingLabel,
+        fallback: '1 serving',
+        maxLength: 64,
+      ),
+      calories: calories.isFinite
+          ? double.parse(calories.clamp(0.0, 15000.0).toStringAsFixed(1))
+          : 0.0,
+      proteinGrams: proteinGrams.isFinite
+          ? double.parse(proteinGrams.clamp(0.0, 1500.0).toStringAsFixed(1))
+          : 0.0,
+      carbsGrams: carbsGrams.isFinite
+          ? double.parse(carbsGrams.clamp(0.0, 1500.0).toStringAsFixed(1))
+          : 0.0,
+      fatGrams: fatGrams.isFinite
+          ? double.parse(fatGrams.clamp(0.0, 1500.0).toStringAsFixed(1))
+          : 0.0,
+      source: safeSource,
+    );
+
+    final next = [..._foodLogs, entry]
+      ..sort((a, b) => a.loggedAt.compareTo(b.loggedAt));
+    _foodLogs = _retainTail(next, AppStateSnapshot.maxImportedFoodLogs);
+    notifyListeners();
+    await _persist();
+    return entry;
+  }
+
+  /// Convenience helper to log a [FoodItem] multiplied by [servings].
+  Future<FoodLogEntry> logFoodItem(
+    FoodItem item, {
+    double servings = 1.0,
+    MealSlot mealSlot = MealSlot.lunch,
+    String? dateKey,
+    DateTime? loggedAt,
+    String? source,
+  }) {
+    final safeServings = servings.isFinite ? servings.clamp(0.05, 50.0) : 1.0;
+    final resolvedSource = source ??
+        (item.barcode != null
+            ? 'barcode'
+            : (item.isCustom ? 'custom' : 'catalog'));
+    return logFoodEntry(
+      dateKey: dateKey,
+      loggedAt: loggedAt,
+      mealSlot: mealSlot,
+      foodId: item.id,
+      name: item.name,
+      servings: safeServings,
+      servingLabel: item.servingLabel,
+      calories: item.calories * safeServings,
+      proteinGrams: item.proteinGrams * safeServings,
+      carbsGrams: item.carbsGrams * safeServings,
+      fatGrams: item.fatGrams * safeServings,
+      source: resolvedSource,
+    );
+  }
+
+  /// Deletes a logged food entry by [entryId]. Returns the removed entry or null.
+  Future<FoodLogEntry?> deleteFoodEntry(String entryId) async {
+    final idx = _foodLogs.indexWhere((e) => e.id == entryId);
+    if (idx < 0) return null;
+    final removed = _foodLogs[idx];
+    _foodLogs = [..._foodLogs]..removeAt(idx);
+    notifyListeners();
+    await _persist();
+    return removed;
+  }
+
+  /// Restores a previously deleted [FoodLogEntry] (used by 1-tap Revert).
+  Future<bool> restoreFoodLogEntry(FoodLogEntry entry) async {
+    if (!AgentSafety.isValidId(entry.id)) return false;
+    if (_foodLogs.any((e) => e.id == entry.id)) return false;
+    final next = [..._foodLogs, entry]
+      ..sort((a, b) => a.loggedAt.compareTo(b.loggedAt));
+    _foodLogs = _retainTail(next, AppStateSnapshot.maxImportedFoodLogs);
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Updates an existing [FoodLogEntry] in place.
+  Future<bool> updateFoodEntry(FoodLogEntry updated) async {
+    final idx = _foodLogs.indexWhere((e) => e.id == updated.id);
+    if (idx < 0) return false;
+    final sanitized = FoodLogEntry.fromJson(updated.toJson());
+    final next = [..._foodLogs];
+    next[idx] = sanitized;
+    next.sort((a, b) => a.loggedAt.compareTo(b.loggedAt));
+    _foodLogs = _retainTail(next, AppStateSnapshot.maxImportedFoodLogs);
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Saves or updates a reusable food in the user's Personal Food Library
+  /// (also used to permanently cache Open Food Facts barcode lookups).
+  Future<FoodItem> saveCustomFood(FoodItem item) async {
+    final safeId = AgentSafety.isValidId(item.id)
+        ? item.id
+        : 'cf_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
+    final sanitized = FoodItem.fromJson(
+      item.copyWith(id: safeId, isCustom: true).toJson(),
+    ).copyWith(isCustom: true);
+
+    final idx = _customFoods.indexWhere((f) => f.id == safeId);
+    final next = [..._customFoods];
+    if (idx >= 0) {
+      next[idx] = sanitized;
+    } else {
+      next.add(sanitized);
+    }
+    _customFoods = _retainTail(next, AppStateSnapshot.maxImportedCustomFoods);
+    notifyListeners();
+    await _persist();
+    return sanitized;
+  }
+
+  /// Deletes a custom or cached food by [foodId]. Returns the removed item or null.
+  Future<FoodItem?> deleteCustomFood(String foodId) async {
+    final idx = _customFoods.indexWhere((f) => f.id == foodId);
+    if (idx < 0) return null;
+    final removed = _customFoods[idx];
+    _customFoods = [..._customFoods]..removeAt(idx);
+    notifyListeners();
+    await _persist();
+    return removed;
+  }
+
+  /// Looks up a barcode offline-first: checks local [customFoods] cache first,
+  /// then queries [OpenFoodFactsService] and permanently caches found items.
+  Future<FoodItem?> lookupBarcode(String rawBarcode) async {
+    final barcode = rawBarcode.trim();
+    if (!OpenFoodFactsService.isValidBarcode(barcode)) return null;
+
+    final cached = _customFoods.firstWhereOrNull((f) => f.barcode == barcode);
+    if (cached != null) return cached;
+
+    final builtIn =
+        FoodCatalog.builtInFoods.firstWhereOrNull((f) => f.barcode == barcode);
+    if (builtIn != null) return builtIn;
+
+    final fetched = await _openFoodFactsService.lookupBarcode(barcode);
+    if (fetched == null) return null;
+    return saveCustomFood(fetched);
+  }
+
+  /// Returns aggregated daily nutrition totals and entries for [dateKey].
+  DailyNutritionSummary dailyNutritionSummary(String dateKey) {
+    final entries = _foodLogs
+        .where((e) => e.dateKey == dateKey)
+        .toList()
+      ..sort((a, b) => a.loggedAt.compareTo(b.loggedAt));
+    return DailyNutritionSummary.fromEntries(dateKey, entries);
+  }
+
+  /// Returns the most recently logged distinct [FoodItem]s for 1-tap re-logging.
+  List<FoodItem> recentFoodItems({int limit = 12}) {
+    final byId = <String, FoodItem>{
+      for (final f in FoodCatalog.builtInFoods) f.id: f,
+      for (final f in _customFoods) f.id: f,
+    };
+    final seenKeys = <String>{};
+    final results = <FoodItem>[];
+    for (int i = _foodLogs.length - 1; i >= 0 && results.length < limit; i--) {
+      final log = _foodLogs[i];
+      final key = log.foodId ?? log.name.toLowerCase();
+      if (!seenKeys.add(key)) continue;
+      final existing = log.foodId != null ? byId[log.foodId!] : null;
+      if (existing != null) {
+        results.add(existing);
+      } else {
+        final safeServings = log.servings > 0 ? log.servings : 1.0;
+        results.add(
+          FoodItem(
+            id: log.foodId ?? 'recent_${log.id}',
+            name: log.name,
+            servingLabel: log.servingLabel,
+            servingGrams: 100.0,
+            calories: double.parse(
+              (log.calories / safeServings).toStringAsFixed(1),
+            ),
+            proteinGrams: double.parse(
+              (log.proteinGrams / safeServings).toStringAsFixed(1),
+            ),
+            carbsGrams: double.parse(
+              (log.carbsGrams / safeServings).toStringAsFixed(1),
+            ),
+            fatGrams: double.parse(
+              (log.fatGrams / safeServings).toStringAsFixed(1),
+            ),
+            category: 'Custom',
+            isCustom: true,
+          ),
+        );
+      }
+    }
+    return results;
+  }
+
+  /// Searches the curated offline food bank + user's custom/cached food library.
+  List<FoodSearchResult> searchFoods(
+    String query, {
+    String? category,
+    int limit = 50,
+  }) {
+    return FoodCatalog.searchFoods(
+      query,
+      _customFoods,
+      category: category,
+      limit: limit,
+    );
+  }
+
+  /// Runs the on-device ML Adaptive Energy Balance & Weight Trajectory Engine.
+  CalorieTrajectoryReport computeCalorieTrajectory({
+    DateTime? now,
+    int seriesDays = 90,
+  }) {
+    final phase = TrainingPhaseType.parse(_trainingPhase);
+    final latestMetric = _latestBodyMetricWithBodyFat();
+    final staticTargets = _scienceEngine.computeNutritionTargets(
+      profile: _userProfile,
+      phase: phase,
+      latestBodyMetric: latestMetric,
+      weeklyTrainingDays: activeRoutine.days.length.clamp(1, 7),
+    );
+    return _calorieTrajectoryEngine.evaluate(
+      bodyMetrics: _bodyMetrics,
+      foodLogs: _foodLogs,
+      formulaPriorTdeeKcal: staticTargets.estimatedMaintenanceKcal.toDouble(),
+      phase: phase,
+      sex: _userProfile.sex,
+      seriesDays: seriesDays,
+      now: now,
+    );
+  }
+
+  // ===========================================================================
+  // DAILY & MULTI-SCHEDULE SUPPLEMENTS + CREATINE REMINDERS
+  // ===========================================================================
+
+  /// Adds or updates a [SupplementReminder] and syncs native OS notifications.
+  Future<SupplementReminder> upsertSupplementReminder(
+    SupplementReminder reminder,
+  ) async {
+    final safeId = AgentSafety.isValidId(reminder.id)
+        ? reminder.id
+        : 'supp_${_uuid.v4().replaceAll('-', '').substring(0, 10)}';
+    final effectiveAnchor = isValidDateKey(reminder.anchorDateKey)
+        ? reminder.anchorDateKey.trim()
+        : formatLocalDateKey(DateTime.now());
+    final sanitized = SupplementReminder.fromJson(
+      reminder.copyWith(id: safeId, anchorDateKey: effectiveAnchor).toJson(),
+    );
+    final idx = _supplementReminders.indexWhere((r) => r.id == safeId);
+    final next = [..._supplementReminders];
+    if (idx >= 0) {
+      next[idx] = sanitized;
+    } else if (next.length < AppStateSnapshot.maxImportedSupplementReminders) {
+      next.add(sanitized);
+    }
+    _supplementReminders = next;
+    notifyListeners();
+    await _persist();
+    await syncSupplementNotifications();
+    return sanitized;
+  }
+
+  /// Deletes a [SupplementReminder] by [id] and resyncs OS notifications.
+  Future<SupplementReminder?> deleteSupplementReminder(String id) async {
+    final idx = _supplementReminders.indexWhere((r) => r.id == id);
+    if (idx < 0) return null;
+    final removed = _supplementReminders[idx];
+    _supplementReminders = [..._supplementReminders]..removeAt(idx);
+    notifyListeners();
+    await _persist();
+    await syncSupplementNotifications();
+    return removed;
+  }
+
+  /// Marks a supplement as taken or untaken for [dateKey] (and optional hourly
+  /// [slotKey] `'YYYY-MM-DD-HH'`). Idempotent on duplicate taps.
+  Future<bool> setSupplementTaken(
+    String supplementId,
+    String dateKey,
+    bool taken, {
+    String source = 'app',
+    DateTime? takenAt,
+    String? slotKey,
+  }) async {
+    if (!AgentSafety.isValidId(supplementId) || !isValidDateKey(dateKey)) {
+      return false;
+    }
+    final cleanDateKey = dateKey.trim();
+    final safeSource =
+        validSupplementLogSources.contains(source.trim().toLowerCase())
+            ? source.trim().toLowerCase()
+            : 'app';
+    final reminder =
+        _supplementReminders.firstWhereOrNull((r) => r.id == supplementId);
+    final isHourly = reminder?.scheduleType == SupplementScheduleType.hourly;
+
+    String? effectiveSlotKey;
+    if (slotKey != null && slotKey.trim().isNotEmpty) {
+      final trimmedSlot = slotKey.trim();
+      if (!isValidHourlySlotKey(trimmedSlot) ||
+          !trimmedSlot.startsWith(cleanDateKey)) {
+        return false;
+      }
+      effectiveSlotKey = trimmedSlot;
+    } else if (isHourly && taken) {
+      final effectiveTime = takenAt ?? DateTime.now();
+      if (formatLocalDateKey(effectiveTime) == cleanDateKey) {
+        effectiveSlotKey = formatLocalHourlySlotKey(effectiveTime);
+      }
+    }
+
+    if (taken) {
+      final alreadyLogged = _supplementLogs.any((l) {
+        if (l.supplementId != supplementId || l.dateKey != cleanDateKey) {
+          return false;
+        }
+        if (effectiveSlotKey != null) {
+          return l.slotKey == effectiveSlotKey;
+        }
+        return true;
+      });
+      if (alreadyLogged) return false;
+
+      final entry = SupplementLogEntry(
+        supplementId: supplementId,
+        dateKey: cleanDateKey,
+        takenAt: takenAt ?? DateTime.now(),
+        source: safeSource,
+        slotKey: effectiveSlotKey,
+      );
+      final next = [..._supplementLogs, entry]
+        ..sort((a, b) => a.takenAt.compareTo(b.takenAt));
+      _supplementLogs =
+          _retainTail(next, AppStateSnapshot.maxImportedSupplementLogs);
+    } else {
+      final beforeLen = _supplementLogs.length;
+      if (effectiveSlotKey != null) {
+        _supplementLogs = _supplementLogs
+            .where(
+              (l) => !(l.supplementId == supplementId &&
+                  l.dateKey == cleanDateKey &&
+                  l.slotKey == effectiveSlotKey),
+            )
+            .toList();
+      } else {
+        _supplementLogs = _supplementLogs
+            .where(
+              (l) => !(l.supplementId == supplementId &&
+                  l.dateKey == cleanDateKey),
+            )
+            .toList();
+      }
+      if (_supplementLogs.length == beforeLen) return false;
+    }
+
+    notifyListeners();
+    await _persist();
+    try {
+      await _supplementNotificationBridge.markTakenLocal(
+        supplementId,
+        effectiveSlotKey ?? cleanDateKey,
+        taken,
+      );
+    } catch (_) {}
+    await syncSupplementNotifications();
+    return true;
+  }
+
+  /// Returns true if [supplementId] has been taken on [dateKey] (or in
+  /// [slotKey] when provided).
+  bool isSupplementTaken(
+    String supplementId,
+    String dateKey, {
+    String? slotKey,
+  }) {
+    return _supplementLogs.any((l) {
+      if (l.supplementId != supplementId || l.dateKey != dateKey) return false;
+      if (slotKey != null && slotKey.isNotEmpty) {
+        return l.slotKey == slotKey;
+      }
+      return true;
+    });
+  }
+
+  /// Returns how many doses of [supplementId] were logged on [dateKey]
+  /// (useful for hourly schedules).
+  int supplementDailyDoseCount(String supplementId, String dateKey) {
+    return _supplementLogs
+        .where((l) => l.supplementId == supplementId && l.dateKey == dateKey)
+        .length;
+  }
+
+  /// Computes the current consecutive streak of scheduled days for [supplementId].
+  /// If today is a due day and not yet taken, counts backward from the most
+  /// recent prior due day so the streak does not prematurely drop to 0 mid-day.
+  int supplementStreak(String supplementId, {DateTime? now}) {
+    final clock = now ?? DateTime.now();
+    final today = DateTime(clock.year, clock.month, clock.day);
+    final reminder =
+        _supplementReminders.firstWhereOrNull((r) => r.id == supplementId);
+    final takenDates = _supplementLogs
+        .where((l) => l.supplementId == supplementId)
+        .map((l) => l.dateKey)
+        .toSet();
+    if (takenDates.isEmpty) return 0;
+
+    int streak = 0;
+    bool checkedFirstDueDay = false;
+    for (int offset = 0; offset < 365; offset++) {
+      final day = addCalendarDays(today, -offset);
+      final dk = formatLocalDateKey(day);
+      final isDue = reminder == null || reminder.isDueOnDate(dk);
+      if (!isDue) continue;
+
+      if (takenDates.contains(dk)) {
+        streak++;
+        checkedFirstDueDay = true;
+      } else if (!checkedFirstDueDay && offset == 0) {
+        // Today is due and not yet logged — allow streak from previous due day.
+        checkedFirstDueDay = true;
+        continue;
+      } else {
+        break;
+      }
+    }
+    return streak;
+  }
+
+  /// Restores full supplement reminders list (used by 1-tap Revert).
+  Future<void> restoreSupplementReminders(
+    List<SupplementReminder> reminders,
+  ) async {
+    _supplementReminders = [...reminders];
+    notifyListeners();
+    await _persist();
+    await syncSupplementNotifications();
+  }
+
+  /// Restores full supplement logs list (used by 1-tap Revert).
+  Future<void> restoreSupplementLogs(List<SupplementLogEntry> logs) async {
+    _supplementLogs = _retainTail(
+      [...logs],
+      AppStateSnapshot.maxImportedSupplementLogs,
+    );
+    notifyListeners();
+    await _persist();
+    await syncSupplementNotifications();
+  }
+
+  /// Syncs all configured supplement reminders with the native OS scheduler.
+  Future<void> syncSupplementNotifications({DateTime? now}) async {
+    final todayKey = formatLocalDateKey(now ?? DateTime.now());
+    final takenToday = <String>{
+      for (final l in _supplementLogs)
+        if (l.dateKey == todayKey) l.supplementId,
+    };
+    try {
+      await _supplementNotificationBridge.syncReminders(
+        _supplementReminders,
+        takenTodayIds: takenToday,
+        todayDateKey: todayKey,
+      );
+    } catch (_) {
+      // Never crash store mutations if platform notification channel is unavailable.
+    }
+  }
+
+  /// Drains any background OS notification "Mark Taken" completions into
+  /// [_supplementLogs] idempotently. Returns the count of newly recorded items.
+  Future<int> syncPendingNotificationCompletions() async {
+    List<PendingSupplementCompletion> pending;
+    try {
+      pending = await _supplementNotificationBridge.drainPendingCompletions();
+    } catch (_) {
+      return 0;
+    }
+    if (pending.isEmpty) return 0;
+
+    int added = 0;
+    final nextLogs = [..._supplementLogs];
+    for (final item in pending) {
+      if (!AgentSafety.isValidId(item.supplementId)) continue;
+      final dateKey = item.normalizedDateKey;
+      final slotKey = item.normalizedSlotKey;
+      final duplicate = nextLogs.any((l) {
+        if (l.supplementId != item.supplementId || l.dateKey != dateKey) {
+          return false;
+        }
+        if (slotKey != null) return l.slotKey == slotKey;
+        return true;
+      });
+      if (duplicate) continue;
+      nextLogs.add(
+        SupplementLogEntry(
+          supplementId: item.supplementId,
+          dateKey: dateKey,
+          takenAt: item.takenAt,
+          source: 'notification',
+          slotKey: slotKey,
+        ),
+      );
+      added++;
+    }
+
+    if (added > 0) {
+      nextLogs.sort((a, b) => a.takenAt.compareTo(b.takenAt));
+      _supplementLogs =
+          _retainTail(nextLogs, AppStateSnapshot.maxImportedSupplementLogs);
+      notifyListeners();
+      await _persist();
+      await syncSupplementNotifications();
+    }
+    return added;
+  }
+
+  /// Requests Android 13+ notification permission (safe `true` on Web/older OS).
+  Future<bool> requestSupplementNotificationPermission() async {
+    try {
+      return await _supplementNotificationBridge.requestPermission();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Returns true when at least one enabled supplement reminder is due today
+  /// and has not yet been marked taken today (drives subtle top-bar indicator).
+  bool hasDueUntakenSupplementToday({DateTime? now}) {
+    final todayKey = formatLocalDateKey(now ?? DateTime.now());
+    return _supplementReminders.any(
+      (r) => r.enabled && r.isDueOnDate(todayKey) && !isSupplementTaken(r.id, todayKey),
+    );
+  }
+
+  /// Sends an immediate test push notification with the embedded "Mark Taken"
+  /// action for [supplementId].
+  Future<bool> sendTestSupplementNotification(String supplementId) async {
+    final reminder =
+        _supplementReminders.firstWhereOrNull((r) => r.id == supplementId);
+    if (reminder == null) return false;
+    try {
+      return await _supplementNotificationBridge.sendTestNotification(reminder);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  void dispose() {
+    final bridge = _supplementNotificationBridge;
+    if (bridge is NativeSupplementNotificationBridge) {
+      bridge.dispose();
+    }
+    super.dispose();
   }
 }

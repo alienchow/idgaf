@@ -506,6 +506,98 @@ class AgentController {
           mutatesState: true,
         ),
         AgentToolSchema(
+          name: 'get_nutrition_summary',
+          description:
+              'Read today and recent (1..30 days) food logs, daily totals, Coach calorie/macro targets, on-device ML adaptive TDEE & weight trajectory forecast, and daily supplements status.',
+          parameters: {
+            'dateKey': 'YYYY-MM-DD local date (optional, default today)',
+            'days': 'int 1..30 (optional, default 7)',
+          },
+          mutatesState: false,
+        ),
+        AgentToolSchema(
+          name: 'log_food_entry',
+          description:
+              'Log a food or meal entry with calories and macros (optionally saving to the user\'s Personal Food Library).',
+          parameters: {
+            'name': 'string (required)',
+            'calories': 'double 0..15000 (required)',
+            'proteinGrams': 'double 0..1500 (optional)',
+            'carbsGrams': 'double 0..1500 (optional)',
+            'fatGrams': 'double 0..1500 (optional)',
+            'dateKey': 'YYYY-MM-DD (optional, default today)',
+            'mealSlot': 'breakfast | lunch | dinner | snack (optional)',
+            'servings': 'double 0.05..50 (optional, default 1.0)',
+            'servingLabel': 'string (optional)',
+            'saveToLibrary': 'bool (optional, default false)',
+          },
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'delete_food_entry',
+          description: 'Delete a logged food entry by entryId (supports 1-tap revert).',
+          parameters: {'entryId': 'string (required)'},
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'save_custom_food',
+          description:
+              'Save or update a reusable food item in the Personal Food Library.',
+          parameters: {
+            'id': 'string (optional, updates existing when provided)',
+            'name': 'string (required)',
+            'calories': 'double 0..10000 (required)',
+            'proteinGrams': 'double 0..1000 (optional)',
+            'carbsGrams': 'double 0..1000 (optional)',
+            'fatGrams': 'double 0..1000 (optional)',
+            'servingLabel': 'string (optional)',
+            'servingGrams': 'double 1..5000 (optional)',
+            'category': 'string (optional)',
+            'brand': 'string (optional)',
+            'barcode': '8..14 digit numeric string (optional)',
+            'aliases': 'List<string> (optional)',
+          },
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'log_supplement',
+          description:
+              'Mark or unmark a daily/recurring supplement (e.g. Creatine Monohydrate) as taken for a date.',
+          parameters: {
+            'supplementId': 'string (optional, default supp_creatine)',
+            'dateKey': 'YYYY-MM-DD (optional, default today)',
+            'taken': 'bool (optional, default true)',
+            'slotKey': 'YYYY-MM-DD-HH (optional, for hourly schedules)',
+          },
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'update_supplement_reminder',
+          description:
+              'Create or update a supplement reminder with daily, hourly, every_n_days, or weekly schedule.',
+          parameters: {
+            'id': 'string (optional; omit to create new)',
+            'name': 'string (required for new)',
+            'doseLabel': 'string (optional, e.g. 5 g)',
+            'scheduleType': 'daily | hourly | every_n_days | weekly (optional)',
+            'reminderHour': 'int 0..23 (optional, default 20)',
+            'reminderMinute': 'int 0..59 (optional, default 0)',
+            'intervalHours': 'int 1..12 (optional, for hourly)',
+            'intervalDays': 'int 2..30 (optional, for every_n_days)',
+            'weekdays': 'List<int> 1..7 (optional, for weekly)',
+            'anchorDateKey': 'YYYY-MM-DD (optional, for every_n_days)',
+            'enabled': 'bool (optional, default true)',
+            'notes': 'string (optional)',
+          },
+          mutatesState: true,
+        ),
+        AgentToolSchema(
+          name: 'delete_supplement_reminder',
+          description: 'Delete a configured supplement reminder by id.',
+          parameters: {'id': 'string (required)'},
+          mutatesState: true,
+        ),
+        AgentToolSchema(
           name: 'batch',
           description:
               'Queue 1..25 mutating commands for 1-tap user confirmation in Coach AI Inbox (or execute read-only batches immediately).',
@@ -970,6 +1062,27 @@ class AgentController {
 
       case 'delete_workout_session':
         return _handleDeleteWorkoutSession(args, actor: cleanActor);
+
+      case 'get_nutrition_summary':
+        return _handleGetNutritionSummary(args);
+
+      case 'log_food_entry':
+        return _handleLogFoodEntry(args, actor: cleanActor);
+
+      case 'delete_food_entry':
+        return _handleDeleteFoodEntry(args, actor: cleanActor);
+
+      case 'save_custom_food':
+        return _handleSaveCustomFood(args, actor: cleanActor);
+
+      case 'log_supplement':
+        return _handleLogSupplement(args, actor: cleanActor);
+
+      case 'update_supplement_reminder':
+        return _handleUpdateSupplementReminder(args, actor: cleanActor);
+
+      case 'delete_supplement_reminder':
+        return _handleDeleteSupplementReminder(args, actor: cleanActor);
 
       case 'batch':
         return _handleBatch(args, actor: cleanActor);
@@ -1937,6 +2050,37 @@ class AgentController {
               .map(WorkoutSession.fromJson)
               .toList()
           : const <WorkoutSession>[];
+      final addedFoodLogIds = prev?['addedFoodLogIds'] is List
+          ? (prev!['addedFoodLogIds'] as List).whereType<String>().toList()
+          : const <String>[];
+      final deletedFoodLogs = prev?['deletedFoodLogs'] is List
+          ? (prev!['deletedFoodLogs'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(FoodLogEntry.fromJson)
+              .toList()
+          : const <FoodLogEntry>[];
+      final addedCustomFoodIds = prev?['addedCustomFoodIds'] is List
+          ? (prev!['addedCustomFoodIds'] as List).whereType<String>().toList()
+          : const <String>[];
+      final previousCustomFoods = prev?['previousCustomFoods'] is List
+          ? (prev!['previousCustomFoods'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(FoodItem.fromJson)
+              .toList()
+          : const <FoodItem>[];
+      final previousSupplementReminders =
+          prev?['previousSupplementReminders'] is List
+              ? (prev!['previousSupplementReminders'] as List)
+                  .whereType<Map<String, dynamic>>()
+                  .map(SupplementReminder.fromJson)
+                  .toList()
+              : null;
+      final previousSupplementLogs = prev?['previousSupplementLogs'] is List
+          ? (prev!['previousSupplementLogs'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(SupplementLogEntry.fromJson)
+              .toList()
+          : null;
       final childAuditIds = prev?['childAuditIds'] is List
           ? (prev!['childAuditIds'] as List).whereType<String>().toList()
           : const <String>[];
@@ -1983,8 +2127,58 @@ class AgentController {
         deletedBodyMetrics: deletedBodyMetrics,
         addedCustomExerciseIds: addedCustomExerciseIds,
         deletedSessions: deletedSessions,
+        addedFoodLogIds: addedFoodLogIds,
+        deletedFoodLogs: deletedFoodLogs,
+        addedCustomFoodIds: addedCustomFoodIds,
+        previousCustomFoods: previousCustomFoods,
+        previousSupplementReminders: previousSupplementReminders,
+        previousSupplementLogs: previousSupplementLogs,
         childAuditIds: childAuditIds,
       );
+    } else if (entry.action == 'log_food_entry') {
+      final entryId = prev?['entryId'] as String?;
+      if (entryId != null && entryId.isNotEmpty) {
+        await _store.deleteFoodEntry(entryId);
+      }
+      final rawPrevCustom = prev?['previousCustomFood'];
+      final savedFoodId = prev?['savedCustomFoodId'] as String?;
+      if (rawPrevCustom is Map<String, dynamic>) {
+        await _store.saveCustomFood(FoodItem.fromJson(rawPrevCustom));
+      } else if (savedFoodId != null && savedFoodId.isNotEmpty) {
+        await _store.deleteCustomFood(savedFoodId);
+      }
+    } else if (entry.action == 'delete_food_entry') {
+      final rawEntry = prev?['entry'];
+      if (rawEntry is Map<String, dynamic>) {
+        await _store.restoreFoodLogEntry(FoodLogEntry.fromJson(rawEntry));
+      }
+    } else if (entry.action == 'save_custom_food') {
+      final foodId = prev?['foodId'] as String?;
+      final rawPrevFood = prev?['previousFood'];
+      if (rawPrevFood is Map<String, dynamic>) {
+        await _store.saveCustomFood(FoodItem.fromJson(rawPrevFood));
+      } else if (foodId != null && foodId.isNotEmpty) {
+        await _store.deleteCustomFood(foodId);
+      }
+    } else if (entry.action == 'log_supplement') {
+      final rawLogs = prev?['supplementLogs'];
+      if (rawLogs is List) {
+        final restored = rawLogs
+            .whereType<Map<String, dynamic>>()
+            .map(SupplementLogEntry.fromJson)
+            .toList();
+        await _store.restoreSupplementLogs(restored);
+      }
+    } else if (entry.action == 'update_supplement_reminder' ||
+        entry.action == 'delete_supplement_reminder') {
+      final rawReminders = prev?['supplementReminders'];
+      if (rawReminders is List) {
+        final restored = rawReminders
+            .whereType<Map<String, dynamic>>()
+            .map(SupplementReminder.fromJson)
+            .toList();
+        await _store.restoreSupplementReminders(restored);
+      }
     }
 
     final reverted = entry.copyWith(status: AgentAuditStatus.reverted);
@@ -4025,6 +4219,22 @@ class AgentController {
             'Add custom exercise "${args['name'] ?? 'Custom'}" (${args['primaryMuscle'] ?? '?'} · ${args['equipment'] ?? '?'})';
       case 'delete_workout_session':
         raw = 'Delete workout session "${args['sessionId'] ?? 'unknown'}"';
+      case 'log_food_entry':
+        raw =
+            'Log food "${args['name'] ?? 'Meal'}" (${args['calories'] ?? '?'} kcal · ${args['mealSlot'] ?? 'lunch'})';
+      case 'delete_food_entry':
+        raw = 'Delete food log "${args['entryId'] ?? 'unknown'}"';
+      case 'save_custom_food':
+        raw =
+            'Save custom food "${args['name'] ?? 'Food'}" (${args['calories'] ?? '?'} kcal)';
+      case 'log_supplement':
+        raw =
+            '${args['taken'] == false ? 'Unmark' : 'Mark'} supplement "${args['supplementId'] ?? 'supp_creatine'}" taken';
+      case 'update_supplement_reminder':
+        raw =
+            'Update supplement reminder "${args['name'] ?? args['id'] ?? 'Supplement'}"';
+      case 'delete_supplement_reminder':
+        raw = 'Delete supplement reminder "${args['id'] ?? 'unknown'}"';
       case 'update_routine_exercise':
         final exId = args['exerciseId'];
         final ex = exId is String ? _store.exerciseById(exId) : null;
@@ -4345,6 +4555,13 @@ class AgentController {
     // customExercises, bodyMetrics, and auditLog) so revert never wipes
     // post-batch workouts or bloats storage.
     final preBatchDomainState = _store.exportPreBatchDomainState();
+    final preBatchSupplementReminders =
+        _store.supplementReminders.map((r) => r.toJson()).toList();
+    final preBatchSupplementLogs =
+        _store.supplementLogs.map((l) => l.toJson()).toList();
+    final preBatchCustomFoodsById = <String, Map<String, dynamic>>{
+      for (final f in _store.customFoods) f.id: f.toJson(),
+    };
 
     var succeeded = 0;
     var failed = 0;
@@ -4354,6 +4571,26 @@ class AgentController {
     final deletedBodyMetrics = <Map<String, dynamic>>[];
     final addedCustomExerciseIds = <String>[];
     final deletedSessions = <Map<String, dynamic>>[];
+    final addedFoodLogIds = <String>[];
+    final deletedFoodLogs = <Map<String, dynamic>>[];
+    final addedCustomFoodIds = <String>[];
+    final addedCustomFoodIdSet = <String>{};
+    final previousCustomFoods = <Map<String, dynamic>>[];
+    final recordedPrevCustomFoodIds = <String>{};
+    var mutatedSupplementReminders = false;
+    var mutatedSupplementLogs = false;
+
+    void trackCustomFoodTouch(String fid) {
+      if (preBatchCustomFoodsById.containsKey(fid)) {
+        if (recordedPrevCustomFoodIds.add(fid)) {
+          previousCustomFoods.add(preBatchCustomFoodsById[fid]!);
+        }
+      } else {
+        if (addedCustomFoodIdSet.add(fid)) {
+          addedCustomFoodIds.add(fid);
+        }
+      }
+    }
 
     for (var i = 0; i < validatedOps.length; i++) {
       final op = validatedOps[i];
@@ -4389,6 +4626,35 @@ class AgentController {
           if (deletedSession is Map<String, dynamic>) {
             deletedSessions.add(deletedSession);
           }
+        } else if (op.command == 'log_food_entry') {
+          final loggedEntry = res.data?['entry'];
+          if (loggedEntry is Map && loggedEntry['id'] is String) {
+            addedFoodLogIds.add(loggedEntry['id'] as String);
+          }
+          final savedFood = res.data?['savedCustomFood'];
+          if (savedFood is Map && savedFood['id'] is String) {
+            trackCustomFoodTouch(savedFood['id'] as String);
+          }
+        } else if (op.command == 'delete_food_entry') {
+          final deletedEntry = res.data?['deletedEntry'];
+          if (deletedEntry is Map<String, dynamic>) {
+            final delId = deletedEntry['id'] as String?;
+            if (delId != null && addedFoodLogIds.contains(delId)) {
+              addedFoodLogIds.remove(delId);
+            } else {
+              deletedFoodLogs.add(deletedEntry);
+            }
+          }
+        } else if (op.command == 'save_custom_food') {
+          final food = res.data?['food'];
+          if (food is Map && food['id'] is String) {
+            trackCustomFoodTouch(food['id'] as String);
+          }
+        } else if (op.command == 'log_supplement') {
+          mutatedSupplementLogs = true;
+        } else if (op.command == 'update_supplement_reminder' ||
+            op.command == 'delete_supplement_reminder') {
+          mutatedSupplementReminders = true;
         }
       } else {
         failed++;
@@ -4415,6 +4681,16 @@ class AgentController {
           if (addedCustomExerciseIds.isNotEmpty)
             'addedCustomExerciseIds': addedCustomExerciseIds,
           if (deletedSessions.isNotEmpty) 'deletedSessions': deletedSessions,
+          if (addedFoodLogIds.isNotEmpty) 'addedFoodLogIds': addedFoodLogIds,
+          if (deletedFoodLogs.isNotEmpty) 'deletedFoodLogs': deletedFoodLogs,
+          if (addedCustomFoodIds.isNotEmpty)
+            'addedCustomFoodIds': addedCustomFoodIds,
+          if (previousCustomFoods.isNotEmpty)
+            'previousCustomFoods': previousCustomFoods,
+          if (mutatedSupplementReminders)
+            'previousSupplementReminders': preBatchSupplementReminders,
+          if (mutatedSupplementLogs)
+            'previousSupplementLogs': preBatchSupplementLogs,
           if (childAuditIds.isNotEmpty) 'childAuditIds': childAuditIds,
         },
       );
@@ -4535,6 +4811,7 @@ class AgentController {
           'maxSessionMinutes': _store.maxSessionMinutes,
         },
         'activeWorkout': activeWorkoutSummary,
+        'nutritionSummary': _buildCompactNutritionSnapshot(),
         'pendingProposals': pendingProposals,
         'pendingSubgroupProposals': _store
             .activeSubgroupSuggestions()
@@ -5969,6 +6246,789 @@ class AgentController {
       data: {
         'deletedSessionId': existing.id,
         'deletedSession': existing.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  // ==================== NUTRITION & SUPPLEMENTS ====================
+
+  Map<String, dynamic> _buildSupplementsStatusPayload(String dateKey) {
+    final items = _store.supplementReminders.map((r) {
+      final taken = _store.isSupplementTaken(r.id, dateKey);
+      final doseCount = _store.supplementDailyDoseCount(r.id, dateKey);
+      final streak = _store.supplementStreak(r.id);
+      return {
+        ...r.toJson(),
+        'isDueToday': r.isDueOnDate(dateKey),
+        'takenOnDate': taken,
+        'doseCountOnDate': doseCount,
+        'streakDays': streak,
+      };
+    }).toList();
+    return {
+      'dateKey': dateKey,
+      'reminders': items,
+      'takenCount': items.where((i) => i['takenOnDate'] == true).length,
+      'dueCount': items.where((i) => i['isDueToday'] == true).length,
+    };
+  }
+
+  Map<String, dynamic> _buildCompactNutritionSnapshot({DateTime? now}) {
+    final clock = now ?? DateTime.now();
+    final todayKey = formatLocalDateKey(clock);
+    final todaySummary = _store.dailyNutritionSummary(todayKey);
+    final trajectory = _store.computeCalorieTrajectory(now: clock);
+    final science = _store.computeScienceInsights(now: clock);
+    return {
+      'dateKey': todayKey,
+      'today': {
+        'totalCalories': todaySummary.totalCalories,
+        'totalProteinGrams': todaySummary.totalProteinGrams,
+        'totalCarbsGrams': todaySummary.totalCarbsGrams,
+        'totalFatGrams': todaySummary.totalFatGrams,
+        'entryCount': todaySummary.entries.length,
+      },
+      'coachTarget': {
+        'targetCaloriesKcal': science.nutrition.targetCaloriesKcal,
+        'proteinTargetGrams': science.nutrition.proteinTargetGrams,
+        'carbsTargetGrams': science.nutrition.carbsTargetGrams,
+        'fatTargetGrams': science.nutrition.fatTargetGrams,
+        'usedAdaptiveTdee': science.nutrition.usedAdaptiveTdee,
+      },
+      'trajectory': {
+        'formulaPriorTdeeKcal': trajectory.formulaPriorTdeeKcal,
+        'learnedMaintenanceKcal': trajectory.learnedMaintenanceKcal,
+        'effectiveMaintenanceKcal': trajectory.effectiveMaintenanceKcal,
+        'reportingBiasKcal': trajectory.reportingBiasKcal,
+        'reportingBiasSummary': trajectory.reportingBiasSummary,
+        'isCalibrated': trajectory.isCalibrated,
+        'confidence': double.parse(trajectory.confidence.toStringAsFixed(2)),
+        'pairedLoggedDays': trajectory.pairedLoggedDays,
+        'recentAvgIntakeKcal': trajectory.recentAvgIntakeKcal,
+        'latestTrendWeightKg': trajectory.latestTrendWeightKg,
+        'predictedWeeklyDeltaKg': trajectory.predictedWeeklyDeltaKg,
+        'coachAdjustedTargetKcal': trajectory.coachAdjustedTargetKcal,
+      },
+      'supplements': _buildSupplementsStatusPayload(todayKey),
+    };
+  }
+
+  AgentCommandResult _handleGetNutritionSummary(Map<String, dynamic> args) {
+    final dateRes = _optString(args, 'dateKey');
+    final daysRes = _optInt(args, 'days');
+    final err = dateRes.error ?? daysRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'get_nutrition_summary',
+        error: err,
+      );
+    }
+
+    final now = DateTime.now();
+    final dateKey = (dateRes.value != null && dateRes.value!.trim().isNotEmpty)
+        ? dateRes.value!.trim()
+        : formatLocalDateKey(now);
+    final anchorDate = parseLocalDateKey(dateKey);
+    if (anchorDate == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'get_nutrition_summary',
+        error: 'Parameter "dateKey" must be a valid YYYY-MM-DD date.',
+      );
+    }
+
+    final days = daysRes.value ?? 7;
+    if (days < 1 || days > 30) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'get_nutrition_summary',
+        error: 'Parameter "days" must be between 1 and 30.',
+      );
+    }
+
+    final todaySummary = _store.dailyNutritionSummary(dateKey);
+    final dailyHistory = <Map<String, dynamic>>[];
+    for (int i = days - 1; i >= 0; i--) {
+      final dk = formatLocalDateKey(addCalendarDays(anchorDate, -i));
+      final sum = _store.dailyNutritionSummary(dk);
+      dailyHistory.add(sum.toJson());
+    }
+
+    final trajectory = _store.computeCalorieTrajectory(now: now);
+    final science = _store.computeScienceInsights(now: now);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'get_nutrition_summary',
+      data: {
+        'dateKey': dateKey,
+        'days': days,
+        'today': todaySummary.toJson(),
+        'dailyHistory': dailyHistory,
+        'coachTargets': science.nutrition.toJson(),
+        'trajectory': trajectory.toJson(),
+        'customFoodCount': _store.customFoods.length,
+        'supplements': _buildSupplementsStatusPayload(dateKey),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleLogFoodEntry(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final nameRes = _optString(args, 'name');
+    final dateRes = _optString(args, 'dateKey');
+    final slotRes = _optString(args, 'mealSlot');
+    final servingLabelRes = _optString(args, 'servingLabel');
+    final foodIdRes = _optString(args, 'foodId');
+    final servingsRes = _optDouble(args, 'servings');
+    final calRes = _optDouble(args, 'calories');
+    final protRes = _optDouble(args, 'proteinGrams');
+    final carbsRes = _optDouble(args, 'carbsGrams');
+    final fatRes = _optDouble(args, 'fatGrams');
+    final err = nameRes.error ??
+        dateRes.error ??
+        slotRes.error ??
+        servingLabelRes.error ??
+        foodIdRes.error ??
+        servingsRes.error ??
+        calRes.error ??
+        protRes.error ??
+        carbsRes.error ??
+        fatRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'log_food_entry',
+        error: err,
+      );
+    }
+
+    final rawSaveToLib = args['saveToLibrary'];
+    if (rawSaveToLib != null && rawSaveToLib is! bool) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'log_food_entry',
+        error: 'Parameter "saveToLibrary" must be a boolean.',
+      );
+    }
+    if (foodIdRes.value != null && !AgentSafety.isValidId(foodIdRes.value)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'log_food_entry',
+        error: 'Parameter "foodId" must be a valid ID.',
+      );
+    }
+
+    final cleanName = AgentSafety.sanitizeText(nameRes.value, maxLength: 120);
+    if (cleanName.isEmpty) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'log_food_entry',
+        error: 'Parameter "name" is required.',
+      );
+    }
+    if (calRes.value == null || calRes.value! < 0 || calRes.value! > 15000) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'log_food_entry',
+        error: 'Parameter "calories" must be a finite number between 0 and 15000.',
+      );
+    }
+    if (dateRes.value != null && !isValidDateKey(dateRes.value)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'log_food_entry',
+        error: 'Parameter "dateKey" must be a valid YYYY-MM-DD date.',
+      );
+    }
+
+    final servings = (servingsRes.value ?? 1.0).clamp(0.05, 50.0);
+    final servingLabel = AgentSafety.sanitizeText(
+      servingLabelRes.value,
+      fallback: '1 serving',
+      maxLength: 64,
+    );
+    final mealSlot = MealSlot.fromName(slotRes.value);
+    final calories = calRes.value!;
+    final protein = (protRes.value ?? 0.0).clamp(0.0, 1500.0);
+    final carbs = (carbsRes.value ?? 0.0).clamp(0.0, 1500.0);
+    final fat = (fatRes.value ?? 0.0).clamp(0.0, 1500.0);
+    final saveToLibrary = rawSaveToLib == true;
+
+    String? savedFoodId = foodIdRes.value;
+    FoodItem? previousCustomFood;
+    FoodItem? savedCustomFood;
+    if (saveToLibrary) {
+      final targetId =
+          savedFoodId ?? 'cf_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
+      previousCustomFood =
+          _store.customFoods.firstWhereOrNull((f) => f.id == targetId);
+      savedCustomFood = await _store.saveCustomFood(
+        FoodItem(
+          id: targetId,
+          name: cleanName,
+          servingLabel: servingLabel,
+          servingGrams: 100.0,
+          calories: double.parse((calories / servings).toStringAsFixed(1)),
+          proteinGrams: double.parse((protein / servings).toStringAsFixed(1)),
+          carbsGrams: double.parse((carbs / servings).toStringAsFixed(1)),
+          fatGrams: double.parse((fat / servings).toStringAsFixed(1)),
+          category: 'Custom',
+          isCustom: true,
+        ),
+      );
+      savedFoodId = savedCustomFood.id;
+    }
+
+    final logged = await _store.logFoodEntry(
+      dateKey: dateRes.value,
+      mealSlot: mealSlot,
+      foodId: savedFoodId,
+      name: cleanName,
+      servings: servings,
+      servingLabel: servingLabel,
+      calories: calories,
+      proteinGrams: protein,
+      carbsGrams: carbs,
+      fatGrams: fat,
+      source: 'agent',
+    );
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'log_food_entry',
+      summary:
+          'Logged "$cleanName" (${logged.calories.round()} kcal · ${mealSlot.label})',
+      payload: logged.toJson(),
+      previousState: {
+        'entryId': logged.id,
+        if (savedCustomFood != null) 'savedCustomFoodId': savedCustomFood.id,
+        if (previousCustomFood != null)
+          'previousCustomFood': previousCustomFood.toJson(),
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'log_food_entry',
+      auditId: auditId,
+      data: {
+        'entry': logged.toJson(),
+        if (savedCustomFood != null) 'savedCustomFood': savedCustomFood.toJson(),
+        if (previousCustomFood != null)
+          'previousCustomFood': previousCustomFood.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleDeleteFoodEntry(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final idRes = _optString(args, 'entryId');
+    if (idRes.error != null || !AgentSafety.isValidId(idRes.value)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_food_entry',
+        error: idRes.error ?? 'Parameter "entryId" must be a valid ID.',
+      );
+    }
+    final removed = await _store.deleteFoodEntry(idRes.value!);
+    if (removed == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_food_entry',
+        error: 'Food log entry "${idRes.value}" not found.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'delete_food_entry',
+      summary: 'Deleted food log "${removed.name}" (${removed.calories.round()} kcal)',
+      payload: {'entryId': removed.id},
+      previousState: {'entry': removed.toJson()},
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'delete_food_entry',
+      auditId: auditId,
+      data: {
+        'deletedEntryId': removed.id,
+        'deletedEntry': removed.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleSaveCustomFood(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final idRes = _optString(args, 'id');
+    final nameRes = _optString(args, 'name');
+    final brandRes = _optString(args, 'brand');
+    final barcodeRes = _optString(args, 'barcode');
+    final servingLabelRes = _optString(args, 'servingLabel');
+    final categoryRes = _optString(args, 'category');
+    final gramsRes = _optDouble(args, 'servingGrams');
+    final calRes = _optDouble(args, 'calories');
+    final protRes = _optDouble(args, 'proteinGrams');
+    final carbsRes = _optDouble(args, 'carbsGrams');
+    final fatRes = _optDouble(args, 'fatGrams');
+    final err = idRes.error ??
+        nameRes.error ??
+        brandRes.error ??
+        barcodeRes.error ??
+        servingLabelRes.error ??
+        categoryRes.error ??
+        gramsRes.error ??
+        calRes.error ??
+        protRes.error ??
+        carbsRes.error ??
+        fatRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'save_custom_food',
+        error: err,
+      );
+    }
+
+    if (idRes.value != null && !AgentSafety.isValidId(idRes.value)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'save_custom_food',
+        error: 'Parameter "id" must be a valid ID.',
+      );
+    }
+    if (barcodeRes.value != null &&
+        !RegExp(r'^\d{8,14}$').hasMatch(barcodeRes.value!.trim())) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'save_custom_food',
+        error: 'Parameter "barcode" must be an 8..14 digit numeric string.',
+      );
+    }
+
+    final cleanName = AgentSafety.sanitizeText(nameRes.value, maxLength: 120);
+    if (cleanName.isEmpty) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'save_custom_food',
+        error: 'Parameter "name" is required.',
+      );
+    }
+    if (calRes.value == null || calRes.value! < 0 || calRes.value! > 10000) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'save_custom_food',
+        error: 'Parameter "calories" must be between 0 and 10000.',
+      );
+    }
+    final rawAliases = args['aliases'];
+    final aliases = rawAliases is List
+        ? rawAliases
+            .whereType<String>()
+            .map((a) => AgentSafety.sanitizeText(a, maxLength: 80))
+            .where((a) => a.isNotEmpty)
+            .take(12)
+            .toList()
+        : const <String>[];
+
+    final foodId =
+        idRes.value ?? 'cf_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
+    final previous =
+        _store.customFoods.firstWhereOrNull((f) => f.id == foodId);
+
+    final saved = await _store.saveCustomFood(
+      FoodItem(
+        id: foodId,
+        name: cleanName,
+        brand: brandRes.value,
+        barcode: barcodeRes.value?.trim(),
+        servingLabel: AgentSafety.sanitizeText(
+          servingLabelRes.value,
+          fallback: '1 serving',
+          maxLength: 64,
+        ),
+        servingGrams: (gramsRes.value ?? 100.0).clamp(1.0, 5000.0),
+        calories: calRes.value!,
+        proteinGrams: (protRes.value ?? 0.0).clamp(0.0, 1000.0),
+        carbsGrams: (carbsRes.value ?? 0.0).clamp(0.0, 1000.0),
+        fatGrams: (fatRes.value ?? 0.0).clamp(0.0, 1000.0),
+        category: AgentSafety.sanitizeText(
+          categoryRes.value,
+          fallback: 'Custom',
+          maxLength: 48,
+        ),
+        isCustom: true,
+        aliases: aliases,
+      ),
+    );
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'save_custom_food',
+      summary:
+          'Saved custom food "${saved.name}" (${saved.calories.round()} kcal / ${saved.servingLabel})',
+      payload: saved.toJson(),
+      previousState: {
+        'foodId': saved.id,
+        'previousFood': previous?.toJson(),
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'save_custom_food',
+      auditId: auditId,
+      data: {
+        'food': saved.toJson(),
+        'wasUpdate': previous != null,
+        if (previous != null) 'previousFood': previous.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleLogSupplement(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final idRes = _optString(args, 'supplementId');
+    final dateRes = _optString(args, 'dateKey');
+    final slotRes = _optString(args, 'slotKey');
+    final err = idRes.error ?? dateRes.error ?? slotRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'log_supplement',
+        error: err,
+      );
+    }
+
+    final rawTaken = args['taken'];
+    if (rawTaken != null && rawTaken is! bool) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'log_supplement',
+        error: 'Parameter "taken" must be a boolean.',
+      );
+    }
+
+    final suppId = (idRes.value != null && idRes.value!.trim().isNotEmpty)
+        ? idRes.value!.trim()
+        : SupplementReminder.defaultCreatineId;
+    if (!AgentSafety.isValidId(suppId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'log_supplement',
+        error: 'Invalid supplementId "$suppId".',
+      );
+    }
+    final dateKey = (dateRes.value != null && dateRes.value!.trim().isNotEmpty)
+        ? dateRes.value!.trim()
+        : formatLocalDateKey(DateTime.now());
+    if (!isValidDateKey(dateKey)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'log_supplement',
+        error: 'Parameter "dateKey" must be a valid YYYY-MM-DD date.',
+      );
+    }
+    final cleanSlotKey = slotRes.value?.trim();
+    if (cleanSlotKey != null && cleanSlotKey.isNotEmpty) {
+      if (!isValidHourlySlotKey(cleanSlotKey) ||
+          !cleanSlotKey.startsWith(dateKey)) {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'log_supplement',
+          error:
+              'Parameter "slotKey" must be a valid YYYY-MM-DD-HH slot matching dateKey.',
+        );
+      }
+    }
+
+    final taken = rawTaken is bool ? rawTaken : true;
+    final previousLogs = _store.supplementLogs.map((l) => l.toJson()).toList();
+
+    await _store.setSupplementTaken(
+      suppId,
+      dateKey,
+      taken,
+      source: 'agent',
+      slotKey: cleanSlotKey,
+    );
+
+    final reminder =
+        _store.supplementReminders.firstWhereOrNull((r) => r.id == suppId);
+    final label = reminder?.name ?? suppId;
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'log_supplement',
+      summary: '${taken ? 'Marked' : 'Unmarked'} $label taken for $dateKey',
+      payload: {
+        'supplementId': suppId,
+        'dateKey': dateKey,
+        'taken': taken,
+        if (cleanSlotKey != null && cleanSlotKey.isNotEmpty)
+          'slotKey': cleanSlotKey,
+      },
+      previousState: {'supplementLogs': previousLogs},
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'log_supplement',
+      auditId: auditId,
+      data: {
+        'supplementId': suppId,
+        'dateKey': dateKey,
+        'taken': _store.isSupplementTaken(suppId, dateKey),
+        'streakDays': _store.supplementStreak(suppId),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  static const Set<String> _validScheduleNames = {
+    'daily',
+    'hourly',
+    'every_n_days',
+    'everyndays',
+    'weekly',
+  };
+
+  Future<AgentCommandResult> _handleUpdateSupplementReminder(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final idRes = _optString(args, 'id');
+    final nameRes = _optString(args, 'name');
+    final doseRes = _optString(args, 'doseLabel');
+    final notesRes = _optString(args, 'notes');
+    final scheduleRes = _optString(args, 'scheduleType');
+    final anchorRes = _optString(args, 'anchorDateKey');
+    final hourRes = _optInt(args, 'reminderHour');
+    final minRes = _optInt(args, 'reminderMinute');
+    final intervalHoursRes = _optInt(args, 'intervalHours');
+    final intervalDaysRes = _optInt(args, 'intervalDays');
+    final err = idRes.error ??
+        nameRes.error ??
+        doseRes.error ??
+        notesRes.error ??
+        scheduleRes.error ??
+        anchorRes.error ??
+        hourRes.error ??
+        minRes.error ??
+        intervalHoursRes.error ??
+        intervalDaysRes.error;
+    if (err != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'update_supplement_reminder',
+        error: err,
+      );
+    }
+
+    if (args['enabled'] != null && args['enabled'] is! bool) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_supplement_reminder',
+        error: 'Parameter "enabled" must be a boolean.',
+      );
+    }
+    if (idRes.value != null && !AgentSafety.isValidId(idRes.value)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_supplement_reminder',
+        error: 'Parameter "id" must be a valid supplement ID.',
+      );
+    }
+    if (scheduleRes.value != null &&
+        !_validScheduleNames.contains(scheduleRes.value!.trim().toLowerCase())) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_supplement_reminder',
+        error:
+            'Parameter "scheduleType" must be one of: daily, hourly, every_n_days, weekly.',
+      );
+    }
+    if (anchorRes.value != null && !isValidDateKey(anchorRes.value)) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_supplement_reminder',
+        error: 'Parameter "anchorDateKey" must be a valid YYYY-MM-DD date.',
+      );
+    }
+
+    final existingId =
+        idRes.value ?? 'supp_${_uuid.v4().replaceAll('-', '').substring(0, 10)}';
+    final existing =
+        _store.supplementReminders.firstWhereOrNull((r) => r.id == existingId);
+    if (existing == null &&
+        _store.supplementReminders.length >=
+            AppStateSnapshot.maxImportedSupplementReminders) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_supplement_reminder',
+        error:
+            'Maximum supplement reminder limit (${AppStateSnapshot.maxImportedSupplementReminders}) reached.',
+      );
+    }
+
+    final name = AgentSafety.sanitizeText(
+      nameRes.value ?? existing?.name,
+      maxLength: 80,
+    );
+    if (name.isEmpty) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'update_supplement_reminder',
+        error: 'Parameter "name" is required for a new supplement reminder.',
+      );
+    }
+
+    List<int>? parsedWeekdays;
+    if (args['weekdays'] is List) {
+      parsedWeekdays = (args['weekdays'] as List)
+          .whereType<num>()
+          .where((n) => n.isFinite)
+          .map((n) => n.toInt())
+          .where((d) => d >= 1 && d <= 7)
+          .toList();
+    }
+
+    final previousReminders =
+        _store.supplementReminders.map((r) => r.toJson()).toList();
+    final updated = SupplementReminder(
+      id: existingId,
+      name: name,
+      doseLabel: AgentSafety.sanitizeText(
+        doseRes.value ?? existing?.doseLabel,
+        fallback: '1 serving',
+        maxLength: 48,
+      ),
+      reminderHour:
+          (hourRes.value ?? existing?.reminderHour ?? 20).clamp(0, 23),
+      reminderMinute:
+          (minRes.value ?? existing?.reminderMinute ?? 0).clamp(0, 59),
+      enabled: args['enabled'] is bool
+          ? args['enabled'] as bool
+          : (existing?.enabled ?? true),
+      notes: notesRes.value ?? existing?.notes,
+      scheduleType: scheduleRes.value != null
+          ? SupplementScheduleType.fromName(scheduleRes.value)
+          : (existing?.scheduleType ?? SupplementScheduleType.daily),
+      intervalHours:
+          (intervalHoursRes.value ?? existing?.intervalHours ?? 4).clamp(1, 12),
+      intervalDays:
+          (intervalDaysRes.value ?? existing?.intervalDays ?? 2).clamp(2, 30),
+      weekdays: parsedWeekdays ?? existing?.weekdays ?? const [1, 3, 5],
+      anchorDateKey: anchorRes.value?.trim() ??
+          (existing != null && isValidDateKey(existing.anchorDateKey)
+              ? existing.anchorDateKey
+              : formatLocalDateKey(DateTime.now())),
+    );
+
+    final saved = await _store.upsertSupplementReminder(updated);
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'update_supplement_reminder',
+      summary:
+          '${existing != null ? 'Updated' : 'Added'} supplement "${saved.name}" (${saved.doseLabel} · ${saved.scheduleSummary})',
+      payload: saved.toJson(),
+      previousState: {'supplementReminders': previousReminders},
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'update_supplement_reminder',
+      auditId: auditId,
+      data: {
+        'reminder': saved.toJson(),
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleDeleteSupplementReminder(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final idRes = _optString(args, 'id');
+    if (idRes.error != null || !AgentSafety.isValidId(idRes.value)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_supplement_reminder',
+        error: idRes.error ?? 'Parameter "id" must be a valid supplement ID.',
+      );
+    }
+
+    final previousReminders =
+        _store.supplementReminders.map((r) => r.toJson()).toList();
+    final removed = await _store.deleteSupplementReminder(idRes.value!);
+    if (removed == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'delete_supplement_reminder',
+        error: 'Supplement reminder "${idRes.value}" not found.',
+      );
+    }
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'delete_supplement_reminder',
+      summary: 'Deleted supplement reminder "${removed.name}"',
+      payload: {'id': removed.id},
+      previousState: {'supplementReminders': previousReminders},
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'delete_supplement_reminder',
+      auditId: auditId,
+      data: {
+        'deletedId': removed.id,
+        'deletedReminder': removed.toJson(),
         'auditEntry': entry.toJson(),
       },
     );
