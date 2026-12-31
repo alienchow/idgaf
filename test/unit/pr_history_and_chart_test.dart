@@ -594,5 +594,108 @@ void main() {
       expect(indices.contains(0), isTrue);
       expect(indices.contains(11), isTrue);
     });
+
+    test(
+        'buildLiftProgressionSeries distinguishes 247kgx1 vs 247kgx9 across Load, Reps, Weight, and e1RM while ignoring warm-ups',
+        () {
+      final sessions = [
+        makeSession(
+          id: 'lp1',
+          startedAt: DateTime(2026, 12, 1),
+          exerciseId: 'ex_leg_press',
+          sets: const [
+            SetEntry(
+              id: 'lp1_w',
+              setNumber: 1,
+              weightKg: 97,
+              targetReps: 8,
+              actualReps: 8,
+              completed: true,
+              isWarmup: true,
+            ),
+            SetEntry(
+              id: 'lp1_1',
+              setNumber: 2,
+              weightKg: 247,
+              targetReps: 1,
+              actualReps: 1,
+              completed: true,
+            ),
+          ],
+        ),
+        makeSession(
+          id: 'lp2',
+          startedAt: DateTime(2026, 12, 8),
+          exerciseId: 'ex_leg_press',
+          sets: const [
+            SetEntry(
+              id: 'lp2_w',
+              setNumber: 1,
+              weightKg: 97,
+              targetReps: 8,
+              actualReps: 8,
+              completed: true,
+              isWarmup: true,
+            ),
+            SetEntry(
+              id: 'lp2_1',
+              setNumber: 2,
+              weightKg: 247,
+              targetReps: 9,
+              actualReps: 9,
+              completed: true,
+            ),
+            SetEntry(
+              id: 'lp2_2',
+              setNumber: 3,
+              weightKg: 247,
+              targetReps: 8,
+              actualReps: 8,
+              completed: true,
+            ),
+          ],
+        ),
+      ];
+
+      final loadPts = buildLiftProgressionSeries(
+        sessions,
+        'ex_leg_press',
+        metric: LiftChartMetric.totalLoad,
+      );
+      expect(loadPts.length, 2);
+      expect(loadPts[0].valueDisplay, 247.0); // 247 * 1 (warm-up excluded)
+      expect(loadPts[1].valueDisplay, 4199.0); // 247 * (9 + 8)
+
+      final repsPts = buildLiftProgressionSeries(
+        sessions,
+        'ex_leg_press',
+        metric: LiftChartMetric.totalReps,
+      );
+      expect(repsPts[0].valueDisplay, 1.0);
+      expect(repsPts[1].valueDisplay, 17.0);
+
+      final weightPts = buildLiftProgressionSeries(
+        sessions,
+        'ex_leg_press',
+        metric: LiftChartMetric.topWeight,
+      );
+      expect(weightPts[0].valueDisplay, 247.0);
+      expect(weightPts[0].topSetReps, 1);
+      expect(weightPts[1].valueDisplay, 247.0);
+      expect(weightPts[1].topSetReps, 9);
+
+      final e1rmPts = buildLiftProgressionSeries(
+        sessions,
+        'ex_leg_press',
+        metric: LiftChartMetric.estimated1Rm,
+      );
+      expect(e1rmPts[0].valueDisplay, 247.0);
+      expect(e1rmPts[1].valueDisplay, closeTo(321.1, 0.2));
+
+      expect(formatCompactLoadLabel(247), '247');
+      expect(formatCompactLoadLabel(1000), '1k');
+      expect(formatCompactLoadLabel(4199), '4.2k');
+      expect(formatCompactLoadLabel(12400), '12k');
+    });
   });
 }

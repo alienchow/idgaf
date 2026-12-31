@@ -291,3 +291,138 @@ Set<int> selectChartAxisIndices(int count, {int maxLabels = 4}) {
   }
   return result;
 }
+
+/// Chart metric modes for the Lift Progression chart.
+enum LiftChartMetric {
+  totalLoad('Load', 'lift-metric-total-load'),
+  totalReps('Reps', 'lift-metric-total-reps'),
+  topWeight('Weight', 'lift-metric-top-weight'),
+  estimated1Rm('e1RM', 'lift-metric-e1rm');
+
+  const LiftChartMetric(this.label, this.keyName);
+
+  final String label;
+  final String keyName;
+}
+
+/// A single session data point for the Lift Progression chart.
+@immutable
+class LiftProgressionPoint {
+  const LiftProgressionPoint({
+    required this.date,
+    required this.valueDisplay,
+    required this.totalLoadDisplay,
+    required this.totalReps,
+    required this.estimated1RmDisplay,
+    required this.topWeightDisplay,
+    required this.topSetReps,
+    required this.workingSetCount,
+  });
+
+  final DateTime date;
+  final double valueDisplay;
+  final double totalLoadDisplay;
+  final int totalReps;
+  final double estimated1RmDisplay;
+  final double topWeightDisplay;
+  final int topSetReps;
+  final int workingSetCount;
+}
+
+/// Builds chronological [LiftProgressionPoint] entries for [exerciseId] across
+/// [sessions], computing Total Load (`Σ weight × reps`), Total Reps (`Σ reps`),
+/// Top Weight, and best working-set Epley `e1RM` (excluding warm-ups/incomplete).
+List<LiftProgressionPoint> buildLiftProgressionSeries(
+  List<WorkoutSession> sessions,
+  String exerciseId, {
+  required LiftChartMetric metric,
+  double Function(double kg)? convertKg,
+}) {
+  final toDisplay = convertKg ?? (double kg) => kg;
+  final points = <LiftProgressionPoint>[];
+  for (final session in sessions) {
+    double totalLoadKg = 0.0;
+    int totalReps = 0;
+    double bestE1rmKg = 0.0;
+    double? topWeightKg;
+    int topSetReps = 0;
+    int workingSetCount = 0;
+
+    for (final log in session.exercises) {
+      if (log.exerciseId != exerciseId) continue;
+      for (final set in log.sets) {
+        if (!set.completed || set.isWarmup) continue;
+        final reps = set.actualReps ?? set.targetReps;
+        if (reps <= 0) continue;
+        if (!set.weightKg.isFinite || set.weightKg < 0) continue;
+
+        workingSetCount++;
+        totalReps += reps;
+        totalLoadKg += set.weightKg * reps;
+
+        final e1rm = computeEpley1Rm(set.weightKg, reps);
+        if (e1rm.isFinite && e1rm > bestE1rmKg) {
+          bestE1rmKg = e1rm;
+        }
+
+        if (topWeightKg == null ||
+            set.weightKg > topWeightKg + 1e-6 ||
+            ((set.weightKg - topWeightKg).abs() <= 1e-6 && reps > topSetReps)) {
+          topWeightKg = set.weightKg;
+          topSetReps = reps;
+        }
+      }
+    }
+
+    if (workingSetCount == 0 || topWeightKg == null) continue;
+
+    final totalLoadDisplay =
+        double.parse(toDisplay(totalLoadKg).toStringAsFixed(1));
+    final e1rmDisplay =
+        double.parse(toDisplay(bestE1rmKg).toStringAsFixed(1));
+    final topWeightDisplay =
+        double.parse(toDisplay(topWeightKg).toStringAsFixed(1));
+
+    final valueDisplay = switch (metric) {
+      LiftChartMetric.totalLoad => totalLoadDisplay,
+      LiftChartMetric.totalReps => totalReps.toDouble(),
+      LiftChartMetric.topWeight => topWeightDisplay,
+      LiftChartMetric.estimated1Rm => e1rmDisplay,
+    };
+
+    if (!valueDisplay.isFinite || valueDisplay < 0) continue;
+
+    points.add(
+      LiftProgressionPoint(
+        date: session.startedAt,
+        valueDisplay: valueDisplay,
+        totalLoadDisplay: totalLoadDisplay,
+        totalReps: totalReps,
+        estimated1RmDisplay: e1rmDisplay,
+        topWeightDisplay: topWeightDisplay,
+        topSetReps: topSetReps,
+        workingSetCount: workingSetCount,
+      ),
+    );
+  }
+  return points;
+}
+
+/// Formats numeric Y-axis labels concisely so large Total Load values (e.g.
+/// `4,500 kg` -> `4.5k`) never clip on compact mobile viewports.
+String formatCompactLoadLabel(double value) {
+  if (!value.isFinite) return '0';
+  final rounded = value.round();
+  if (rounded >= 10000) {
+    return '${(value / 1000).round()}k';
+  }
+  if (rounded >= 1000) {
+    final k = value / 1000;
+    final formatted = k.toStringAsFixed(k % 1 == 0 ? 0 : 1);
+    return formatted.endsWith('.0')
+        ? '${formatted.substring(0, formatted.length - 2)}k'
+        : '${formatted}k';
+  }
+  return rounded.toString();
+}
+

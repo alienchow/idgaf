@@ -47,6 +47,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
   _BodyChartMetric _selectedMetric = _BodyChartMetric.weight;
   _TimeRange _timeRange = _TimeRange.all;
   LiftTimeRange _liftTimeRange = LiftTimeRange.all;
+  LiftChartMetric _liftMetric = LiftChartMetric.totalLoad;
   String? _selectedLiftId;
 
   Future<void> _showProfileEditorSheet(
@@ -964,32 +965,16 @@ class _ProgressScreenState extends State<ProgressScreen> {
       now: now,
     );
 
-    final chartPoints = <({DateTime date, double topWeightDisplay})>[];
-    for (final session in filteredHistory) {
-      double? sessionTopWeightKg;
-      for (final log in session.exercises) {
-        if (log.exerciseId != activeLiftId) continue;
-        for (final set in log.sets) {
-          if (!set.completed || set.isWarmup) continue;
-          if ((set.actualReps ?? set.targetReps) <= 0) continue;
-          if (!set.weightKg.isFinite || set.weightKg < 0) continue;
-          if (sessionTopWeightKg == null || set.weightKg > sessionTopWeightKg) {
-            sessionTopWeightKg = set.weightKg;
-          }
-        }
-      }
-      if (sessionTopWeightKg == null) continue;
-      final converted = unit.fromKg(sessionTopWeightKg);
-      if (!converted.isFinite || converted < 0) continue;
-      chartPoints.add((
-        date: session.startedAt,
-        topWeightDisplay: double.parse(converted.toStringAsFixed(1)),
-      ));
-    }
+    final chartPoints = buildLiftProgressionSeries(
+      filteredHistory,
+      activeLiftId,
+      metric: _liftMetric,
+      convertKg: unit.fromKg,
+    );
 
     final spots = <FlSpot>[
       for (var i = 0; i < chartPoints.length; i++)
-        FlSpot(i.toDouble(), chartPoints[i].topWeightDisplay),
+        FlSpot(i.toDouble(), chartPoints[i].valueDisplay),
     ];
 
     final multiYear = chartPoints.length >= 2 &&
@@ -1006,8 +991,15 @@ class _ProgressScreenState extends State<ProgressScreen> {
     double liftInterval = 20;
     if (spots.isNotEmpty) {
       final ys = spots.map((s) => s.y);
-      final rawMin = math.max(0.0, ys.reduce(math.min) - 4.0);
-      final rawMax = ys.reduce(math.max) + 4.0;
+      final minVal = ys.reduce(math.min);
+      final maxVal = ys.reduce(math.max);
+      final span = maxVal - minVal;
+      final pad = math.max(
+        4.0,
+        span > 0 ? span * 0.12 : math.max(4.0, maxVal * 0.12),
+      );
+      final rawMin = math.max(0.0, minVal - pad);
+      final rawMax = maxVal + pad;
       liftInterval = _niceYInterval(math.max(4.0, rawMax - rawMin));
       liftMinY =
           math.max(0.0, (rawMin / liftInterval).floorToDouble() * liftInterval);
@@ -1021,6 +1013,8 @@ class _ProgressScreenState extends State<ProgressScreen> {
     final emptyMessage = _liftTimeRange == LiftTimeRange.all
         ? 'Complete working sets to chart progression.'
         : 'No sessions in the last ${_liftTimeRange.label}';
+
+    String formatNum(double v) => v.toStringAsFixed(v % 1 == 0 ? 0 : 1);
 
     return Container(
       key: const Key('lift-progression-card'),
@@ -1116,6 +1110,48 @@ class _ProgressScreenState extends State<ProgressScreen> {
           ),
           const SizedBox(height: 10),
 
+          // 3-pill Metric Selector (Total Load, Est. 1RM, Top Weight)
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: p.surfaceSubtle,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: LiftChartMetric.values.map((metric) {
+                final selected = _liftMetric == metric;
+                return Expanded(
+                  child: InkWell(
+                    key: Key(metric.keyName),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => setState(() => _liftMetric = metric),
+                    child: Container(
+                      height: 30,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? p.selectedPillBg
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        metric.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: selected ? p.selectedPillFg : p.inkSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 8),
+
           // Compact 5-pill Time Range Selector (1M, 3M, 6M, 1Y, All)
           Container(
             padding: const EdgeInsets.all(3),
@@ -1187,14 +1223,30 @@ class _ProgressScreenState extends State<ProgressScreen> {
                           getTooltipItems: (touchedSpots) {
                             return touchedSpots.map((spot) {
                               final idx = spot.x.round();
-                              final dateLabel =
-                                  (idx >= 0 && idx < chartPoints.length)
-                                      ? formatLiftTooltipDate(
-                                          chartPoints[idx].date,
-                                        )
-                                      : '';
+                              final pt = (idx >= 0 && idx < chartPoints.length)
+                                  ? chartPoints[idx]
+                                  : null;
+                              final dateLabel = pt != null
+                                  ? formatLiftTooltipDate(pt.date)
+                                  : '';
+                              final headline = switch (_liftMetric) {
+                                LiftChartMetric.totalLoad =>
+                                  '${formatNum(spot.y)} ${unit.label} load\n',
+                                LiftChartMetric.totalReps =>
+                                  '${spot.y.round()} ${spot.y.round() == 1 ? 'rep' : 'reps'}\n',
+                                LiftChartMetric.topWeight => pt != null
+                                    ? '${formatNum(pt.topWeightDisplay)} ${unit.label} × ${pt.topSetReps}\n'
+                                    : '${formatNum(spot.y)} ${unit.label}\n',
+                                LiftChartMetric.estimated1Rm =>
+                                  '${formatNum(spot.y)} ${unit.label} e1RM\n',
+                              };
+                              final detail = pt != null
+                                  ? (_liftMetric == LiftChartMetric.topWeight
+                                      ? 'Total: ${formatNum(pt.totalLoadDisplay)} ${unit.label} · $dateLabel'
+                                      : 'Top: ${formatNum(pt.topWeightDisplay)} × ${pt.topSetReps} · $dateLabel')
+                                  : dateLabel;
                               return LineTooltipItem(
-                                '${spot.y.toStringAsFixed(spot.y % 1 == 0 ? 0 : 1)} ${unit.label}\n',
+                                headline,
                                 IronIQTheme.tabularNumeric.copyWith(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
@@ -1202,7 +1254,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                                 ),
                                 children: [
                                   TextSpan(
-                                    text: dateLabel,
+                                    text: detail,
                                     style: TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w500,
@@ -1273,7 +1325,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                         leftTitles: AxisTitles(
                           sideTitles: SideTitles(
                             showTitles: true,
-                            reservedSize: 38,
+                            reservedSize: 44,
                             interval: liftInterval,
                             getTitlesWidget: (val, meta) {
                               final remainder = (val - liftMinY) % liftInterval;
@@ -1282,9 +1334,10 @@ class _ProgressScreenState extends State<ProgressScreen> {
                                 return const SizedBox.shrink();
                               }
                               return Text(
-                                val.round().toString(),
+                                formatCompactLoadLabel(val),
+                                maxLines: 1,
                                 style: IronIQTheme.tabularNumeric.copyWith(
-                                  fontSize: 11.5,
+                                  fontSize: 11,
                                   fontWeight: FontWeight.w500,
                                   color: p.inkMuted,
                                 ),

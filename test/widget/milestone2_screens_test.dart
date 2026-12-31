@@ -1017,6 +1017,21 @@ void main() {
         '${months[oldLegPressDate.month - 1]} ${oldLegPressDate.day}';
     expect(find.text(expectedOldAxisDate), findsOneWidget);
 
+    // Switch across all 4 metric modes (Load, Reps, Weight, e1RM) at 360x800 with zero overflow
+    for (final keyName in const [
+      'lift-metric-total-load',
+      'lift-metric-total-reps',
+      'lift-metric-top-weight',
+      'lift-metric-e1rm',
+      'lift-metric-total-load',
+    ]) {
+      final pill = find.byKey(Key(keyName));
+      expect(pill, findsOneWidget);
+      await tester.tap(pill);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+
     // Tapping 1M filters out the 45-day-old session and shows clean empty state
     await tester.tap(find.byKey(const Key('lift-range-1m')));
     await tester.pumpAndSettle();
