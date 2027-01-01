@@ -4422,6 +4422,17 @@ class GymStore extends ChangeNotifier {
     return saveCustomFood(fetched);
   }
 
+  /// Searches Open Food Facts' global database (3.5M+ branded & generic foods)
+  /// for [rawQuery]. Selected items can be cached permanently via [saveCustomFood].
+  Future<List<FoodItem>> searchOnlineFoods(
+    String rawQuery, {
+    int pageSize = 15,
+  }) async {
+    final query = rawQuery.trim();
+    if (query.length < 2) return const <FoodItem>[];
+    return _openFoodFactsService.searchFoods(query, pageSize: pageSize);
+  }
+
   /// Returns aggregated daily nutrition totals and entries for [dateKey].
   DailyNutritionSummary dailyNutritionSummary(String dateKey) {
     final entries = _foodLogs

@@ -1371,6 +1371,12 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
   FoodItem? _selectedFood;
   double _servings = 1.0;
 
+  bool _isSearchingOnline = false;
+  String? _lastOnlineQuery;
+  List<FoodItem> _onlineResults = const [];
+  String? _onlineNotice;
+  int _onlineSearchSeq = 0;
+
   @override
   void initState() {
     super.initState();
@@ -1383,6 +1389,26 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
     _servingsCtrl.dispose();
     _gramsCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _searchOnline(String rawQuery) async {
+    final query = rawQuery.trim();
+    if (query.length < 2) return;
+    final seq = ++_onlineSearchSeq;
+    setState(() {
+      _isSearchingOnline = true;
+      _onlineNotice = null;
+    });
+    final fetched = await widget.store.searchOnlineFoods(query, pageSize: 15);
+    if (!mounted || seq != _onlineSearchSeq) return;
+    setState(() {
+      _isSearchingOnline = false;
+      _lastOnlineQuery = query;
+      _onlineResults = fetched;
+      _onlineNotice = fetched.isEmpty
+          ? 'No online matches for "$query" (or device is offline). Try a shorter term or tap + Custom Food.'
+          : null;
+    });
   }
 
   void _selectFood(FoodItem item) {
@@ -1437,6 +1463,12 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
       category: _selectedCategory == 'All' ? null : _selectedCategory,
       limit: 50,
     );
+    final localIds = results.map((r) => r.item.id).toSet();
+    final showOnlineMatches =
+        query.length >= 2 && _lastOnlineQuery == query && _onlineResults.isNotEmpty;
+    final filteredOnline = showOnlineMatches
+        ? _onlineResults.where((item) => !localIds.contains(item.id)).toList()
+        : const <FoodItem>[];
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
@@ -1482,15 +1514,27 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                   child: TextField(
                     key: const Key('food-search-input'),
                     controller: _searchCtrl,
-                    onChanged: (_) => setState(() {}),
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: _searchOnline,
+                    onChanged: (_) => setState(() {
+                      if (_searchCtrl.text.trim() != _lastOnlineQuery) {
+                        _onlineNotice = null;
+                      }
+                    }),
                     decoration: InputDecoration(
-                      hintText: 'Chicken Rice, Whey, Egg, Oats…',
+                      hintText: 'Latte, Nutella, Chicken Rice, Oats…',
                       prefixIcon: const Icon(Icons.search_rounded, size: 20),
                       suffixIcon: query.isNotEmpty
                           ? IconButton(
                               onPressed: () {
                                 _searchCtrl.clear();
-                                setState(() {});
+                                _onlineSearchSeq++;
+                                setState(() {
+                                  _isSearchingOnline = false;
+                                  _lastOnlineQuery = null;
+                                  _onlineResults = const [];
+                                  _onlineNotice = null;
+                                });
                               },
                               icon: const Icon(Icons.close_rounded, size: 18),
                             )
@@ -1545,8 +1589,8 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Text(
                           query.isEmpty
-                              ? 'GYM & SG HAWKER BANK (${results.length})'
-                              : 'MATCHES (${results.length})',
+                              ? 'OFFLINE FOOD BANK (${results.length})'
+                              : 'OFFLINE MATCHES (${results.length})',
                           style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w700,
@@ -1555,17 +1599,85 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                           ),
                         ),
                       ),
-                      if (results.isEmpty)
+                      if (results.isEmpty && query.isNotEmpty)
                         Container(
-                          padding: const EdgeInsets.all(16),
+                          margin: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.all(14),
                           decoration: p.cardDecoration(),
                           child: Text(
-                            'No foods matched "$query". Tap + Custom Food to save your own.',
-                            style: TextStyle(color: p.inkSecondary),
+                            'No offline foods matched "$query". Search the global online food bank below or tap + Custom Food.',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: p.inkSecondary,
+                            ),
                           ),
                         )
                       else
                         ...results.map((r) => _buildFoodTile(p, r.item)),
+                      if (query.length >= 2) ...[
+                        const SizedBox(height: 6),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 46,
+                          child: OutlinedButton.icon(
+                            key: const Key('food-search-online-btn'),
+                            onPressed: _isSearchingOnline
+                                ? null
+                                : () => _searchOnline(query),
+                            icon: _isSearchingOnline
+                                ? SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: p.accentSignal,
+                                    ),
+                                  )
+                                : const Icon(Icons.public_rounded, size: 18),
+                            label: Text(
+                              _isSearchingOnline
+                                  ? 'Searching Open Food Facts…'
+                                  : 'Search 3.5M+ Online Foods for "$query"',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (_onlineNotice != null &&
+                          _lastOnlineQuery == query) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          key: const Key('food-online-notice'),
+                          padding: const EdgeInsets.all(14),
+                          decoration: p.cardDecoration(),
+                          child: Text(
+                            _onlineNotice!,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: p.inkSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (filteredOnline.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            'ONLINE · OPEN FOOD FACTS (${filteredOnline.length})',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.8,
+                              color: p.inkMuted,
+                            ),
+                          ),
+                        ),
+                        ...filteredOnline.map(
+                          (item) => _buildFoodTile(p, item, isOnline: true),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1577,12 +1689,20 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
     );
   }
 
-  Widget _buildFoodTile(IronIQPalette p, FoodItem item) {
+  Widget _buildFoodTile(
+    IronIQPalette p,
+    FoodItem item, {
+    bool isOnline = false,
+  }) {
+    final brandPrefix =
+        (item.brand != null && item.brand!.trim().isNotEmpty)
+            ? '${item.brand!.trim()} · '
+            : '';
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       decoration: p.cardDecoration(),
       child: InkWell(
-        key: Key('food-result-${item.id}'),
+        key: Key(isOnline ? 'food-online-result-${item.id}' : 'food-result-${item.id}'),
         borderRadius: BorderRadius.circular(16),
         onTap: () => _selectFood(item),
         child: Padding(
@@ -1605,7 +1725,9 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${item.servingLabel} · P ${item.proteinGrams.round()}g · C ${item.carbsGrams.round()}g · F ${item.fatGrams.round()}g',
+                      '$brandPrefix${item.servingLabel} · P ${item.proteinGrams.round()}g · C ${item.carbsGrams.round()}g · F ${item.fatGrams.round()}g',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: IronIQTheme.tabularNumeric.copyWith(
                         fontSize: 11.5,
                         color: p.inkSecondary,
@@ -1781,6 +1903,9 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
               child: FilledButton(
                 key: const Key('confirm-log-food-btn'),
                 onPressed: () async {
+                  if (food.id.startsWith('off_')) {
+                    await widget.store.saveCustomFood(food);
+                  }
                   await widget.store.logFoodItem(
                     food,
                     servings: _servings,
