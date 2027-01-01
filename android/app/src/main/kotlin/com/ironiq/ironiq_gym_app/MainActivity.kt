@@ -9,12 +9,17 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.system.Os
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -25,6 +30,8 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_CODE_PICK_IMAGE_FILE = 41022
         private const val REQUEST_CODE_POST_NOTIFICATIONS = 41023
         private const val REQUEST_CODE_SAVE_TEXT_FILE = 41024
+        private const val STATE_PENDING_SAVE_CACHE_NAME = "pending_save_cache_name"
+        private const val STATE_PENDING_SAVE_FILE_NAME = "pending_save_file_name"
     }
 
     private data class DocumentMetadata(
@@ -39,7 +46,59 @@ class MainActivity : FlutterActivity() {
     private var pendingMaxBytes: Int = TextFileReader.DEFAULT_MAX_BYTES
     private var pendingSaveContent: String? = null
     private var pendingSaveFileName: String = "idgaf-export.json"
+    private var stagedPendingSaveCacheName: String? = null
+    private var restoredPendingSaveCacheName: String? = null
+    private var restoredPendingSaveFileName: String? = null
     private val fileIoExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            val rawCache = savedInstanceState.getString(STATE_PENDING_SAVE_CACHE_NAME)
+            if (rawCache != null && rawCache.startsWith(TextFileReader.SAVE_PENDING_PREFIX)) {
+                restoredPendingSaveCacheName = TextFileReader.sanitizeDisplayName(rawCache, fallback = "")
+                    .ifEmpty { null }
+            }
+            restoredPendingSaveFileName = savedInstanceState.getString(STATE_PENDING_SAVE_FILE_NAME)
+        }
+        val cacheDir = applicationContext.cacheDir
+        val keepName = restoredPendingSaveCacheName
+        runCacheCleanupAsync { TextFileReader.sweepPendingSaveFiles(cacheDir, keepFileName = keepName) }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val contentToStage = pendingSaveContent
+        if (contentToStage != null && contentToStage.trim().isNotEmpty()) {
+            try {
+                val cacheDir = applicationContext.cacheDir
+                stagedPendingSaveCacheName?.let { prev ->
+                    val prevFile = File(cacheDir, prev)
+                    if (prevFile.isFile && prevFile.canonicalFile.parentFile == cacheDir.canonicalFile) {
+                        prevFile.delete()
+                    }
+                }
+                stagedPendingSaveCacheName = null
+                val stagedFile = File.createTempFile(
+                    TextFileReader.SAVE_PENDING_PREFIX,
+                    ".tmp",
+                    cacheDir,
+                )
+                if (stagedFile.canonicalFile.parentFile == cacheDir.canonicalFile) {
+                    FileOutputStream(stagedFile).use { out ->
+                        TextFileReader.writeUtf8Bounded(out, contentToStage)
+                    }
+                    stagedPendingSaveCacheName = stagedFile.name
+                    outState.putString(STATE_PENDING_SAVE_CACHE_NAME, stagedFile.name)
+                    outState.putString(STATE_PENDING_SAVE_FILE_NAME, pendingSaveFileName)
+                } else {
+                    stagedFile.delete()
+                }
+            } catch (_: Exception) {
+                // Best-effort staging; never crash or blow Binder transaction limits.
+            }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -169,7 +228,15 @@ class MainActivity : FlutterActivity() {
         SupplementReminderManager.setLiveMarkTakenListener(null)
         fileIoExecutor.shutdownNow()
         val cacheDir = applicationContext.cacheDir
-        runCacheCleanupAsync { TextFileReader.sweepQrCacheFiles(cacheDir) }
+        val keepStagedName = if (isFinishing) {
+            null
+        } else {
+            stagedPendingSaveCacheName ?: restoredPendingSaveCacheName
+        }
+        runCacheCleanupAsync {
+            TextFileReader.sweepQrCacheFiles(cacheDir)
+            TextFileReader.sweepPendingSaveFiles(cacheDir, keepFileName = keepStagedName)
+        }
         super.onDestroy()
     }
 
@@ -287,6 +354,10 @@ class MainActivity : FlutterActivity() {
             result.error("PICKER_BUSY", "A file picker request is already in progress.", null)
             return
         }
+        if (content.trim().isEmpty()) {
+            result.error("EMPTY_CONTENT", "Cannot save an empty file.", null)
+            return
+        }
         val byteLen = content.toByteArray(Charsets.UTF_8).size
         if (byteLen > TextFileReader.MAX_ALLOWED_BYTES) {
             result.error(
@@ -355,9 +426,77 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        val callback = pendingFileResult ?: return
-
         val uri = data?.data
+        val callback = pendingFileResult
+        if (callback == null) {
+            if (requestCode == REQUEST_CODE_SAVE_TEXT_FILE) {
+                val stagedName = restoredPendingSaveCacheName
+                restoredPendingSaveCacheName = null
+                restoredPendingSaveFileName = null
+                val cacheDir = applicationContext.cacheDir
+                if (resultCode != Activity.RESULT_OK ||
+                    uri == null ||
+                    !ContentResolver.SCHEME_CONTENT.equals(uri.scheme, ignoreCase = true)
+                ) {
+                    if (stagedName != null) {
+                        runCacheCleanupAsync {
+                            val stagedFile = File(cacheDir, stagedName)
+                            if (stagedFile.isFile &&
+                                stagedFile.canonicalFile.parentFile == cacheDir.canonicalFile
+                            ) {
+                                stagedFile.delete()
+                            }
+                        }
+                    }
+                    return
+                }
+                val resolver = applicationContext.contentResolver
+                val appDataDir = applicationContext.applicationInfo.dataDir
+                if (stagedName != null) {
+                    try {
+                        fileIoExecutor.execute {
+                            val stagedFile = File(cacheDir, stagedName)
+                            try {
+                                if (stagedFile.isFile &&
+                                    stagedFile.canonicalFile.parentFile == cacheDir.canonicalFile
+                                ) {
+                                    val restoredContent = stagedFile.inputStream().use {
+                                        TextFileReader.readUtf8Bounded(
+                                            it,
+                                            TextFileReader.MAX_ALLOWED_BYTES,
+                                        )
+                                    }
+                                    if (restoredContent.trim().isNotEmpty()) {
+                                        writeSafTextDocument(
+                                            resolver = resolver,
+                                            uri = uri,
+                                            content = restoredContent,
+                                            appDataDir = appDataDir,
+                                        )
+                                    } else {
+                                        deleteSafDocumentQuietly(resolver, uri)
+                                    }
+                                } else {
+                                    deleteSafDocumentQuietly(resolver, uri)
+                                }
+                            } catch (_: SecurityException) {
+                                // Never delete a blocked private-app target.
+                            } catch (_: Exception) {
+                                deleteSafDocumentQuietly(resolver, uri)
+                            } finally {
+                                stagedFile.delete()
+                            }
+                        }
+                    } catch (_: RejectedExecutionException) {
+                        deleteSafDocumentQuietly(resolver, uri)
+                    }
+                } else {
+                    deleteSafDocumentQuietly(resolver, uri)
+                }
+            }
+            return
+        }
+
         if (resultCode != Activity.RESULT_OK || uri == null) {
             resolvePendingFileResult(callback) { it.success(null) }
             return
@@ -373,7 +512,7 @@ class MainActivity : FlutterActivity() {
         if (requestCode == REQUEST_CODE_SAVE_TEXT_FILE) {
             val contentToSave = pendingSaveContent
             val fallbackName = pendingSaveFileName
-            if (contentToSave == null) {
+            if (contentToSave == null || contentToSave.trim().isEmpty()) {
                 resolvePendingFileResult(callback) {
                     it.error("WRITE_ERROR", "Missing file content to save.", null)
                 }
@@ -384,30 +523,28 @@ class MainActivity : FlutterActivity() {
             try {
                 fileIoExecutor.execute {
                     try {
-                        val afd = try {
-                            resolver.openAssetFileDescriptor(uri, "wt")
-                        } catch (_: Exception) {
-                            resolver.openAssetFileDescriptor(uri, "w")
-                        }
-                        val wrote = afd?.use { descriptor ->
-                            verifySafeExternalFd(descriptor.parcelFileDescriptor.fd, appDataDir)
-                            descriptor.createOutputStream().use { out ->
-                                TextFileReader.writeUtf8Bounded(out, contentToSave)
-                            }
-                            true
-                        } ?: false
-                        if (!wrote) {
-                            resolvePendingFileResult(callback) {
-                                it.error("WRITE_ERROR", "Unable to open destination file for writing.", null)
-                            }
-                            return@execute
-                        }
+                        val bytesWritten = writeSafTextDocument(
+                            resolver = resolver,
+                            uri = uri,
+                            content = contentToSave,
+                            appDataDir = appDataDir,
+                        )
                         val savedName = queryDocumentMetadata(resolver, uri).displayName
                             .ifBlank { fallbackName }
                         resolvePendingFileResult(callback) {
-                            it.success(mapOf("fileName" to savedName))
+                            it.success(
+                                mapOf(
+                                    "fileName" to savedName,
+                                    "bytesWritten" to bytesWritten,
+                                ),
+                            )
+                        }
+                    } catch (e: SecurityException) {
+                        resolvePendingFileResult(callback) {
+                            it.error("WRITE_ERROR", "Blocked unsafe destination file.", null)
                         }
                     } catch (e: TextFileReader.FileTooLargeException) {
+                        deleteSafDocumentQuietly(resolver, uri)
                         resolvePendingFileResult(callback) {
                             it.error(
                                 "FILE_TOO_LARGE",
@@ -415,13 +552,24 @@ class MainActivity : FlutterActivity() {
                                 null,
                             )
                         }
+                    } catch (e: TextFileReader.EmptyWriteException) {
+                        deleteSafDocumentQuietly(resolver, uri)
+                        resolvePendingFileResult(callback) {
+                            it.error(
+                                "WRITE_ERROR",
+                                e.message ?: "File write produced 0 bytes.",
+                                null,
+                            )
+                        }
                     } catch (_: Exception) {
+                        deleteSafDocumentQuietly(resolver, uri)
                         resolvePendingFileResult(callback) {
                             it.error("WRITE_ERROR", "Failed to save the JSON file.", null)
                         }
                     }
                 }
             } catch (_: RejectedExecutionException) {
+                deleteSafDocumentQuietly(resolver, uri)
                 resolvePendingFileResult(callback) {
                     it.error("PICKER_CANCELLED", "File save was interrupted.", null)
                 }
@@ -600,6 +748,159 @@ class MainActivity : FlutterActivity() {
         }.start()
     }
 
+    /**
+     * Writes UTF-8 [content] to a SAF `ACTION_CREATE_DOCUMENT` [uri] without
+     * double-closing file descriptors or hitting AOSP's
+     * `AssetFileDescriptor.AutoCloseOutputStream` `mRemaining == 0` 0-byte trap,
+     * syncing the underlying fd to storage before closing, and verifying the
+     * persisted byte count so a 0-byte file is never silently reported as saved.
+     */
+    @Throws(IOException::class)
+    private fun writeSafTextDocument(
+        resolver: ContentResolver,
+        uri: Uri,
+        content: String,
+        appDataDir: String?,
+    ): Int {
+        val expectedBytes = content.toByteArray(Charsets.UTF_8).size
+        val writeModes = listOf("wt", "rwt", "w")
+        var lastError: Exception? = null
+
+        // Tier 1: ParcelFileDescriptor directly via openFileDescriptor.
+        for (mode in writeModes) {
+            val pfd = try {
+                resolver.openFileDescriptor(uri, mode)
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                null
+            }
+            if (pfd != null) {
+                return pfd.use { descriptor ->
+                    writeToParcelFileDescriptor(
+                        descriptor = descriptor,
+                        mode = mode,
+                        content = content,
+                        expectedBytes = expectedBytes,
+                        appDataDir = appDataDir,
+                    )
+                }
+            }
+        }
+
+        // Tier 2: Some SAF providers return AssetFileDescriptor(pfd, 0, 0) for a
+        // newly-created 0-byte document, causing openFileDescriptor() to throw
+        // "Not a whole file" and openOutputStream()/afd.createOutputStream() to
+        // silently no-op (mRemaining == 0). Writing directly to the underlying
+        // parcelFileDescriptor.fileDescriptor when startOffset == 0L bypasses
+        // AutoCloseOutputStream completely.
+        for (mode in writeModes) {
+            val afd = try {
+                resolver.openAssetFileDescriptor(uri, mode)
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                null
+            }
+            if (afd != null) {
+                var written: Int? = null
+                afd.use { assetDescriptor ->
+                    if (assetDescriptor.startOffset == 0L) {
+                        written = writeToParcelFileDescriptor(
+                            descriptor = assetDescriptor.parcelFileDescriptor,
+                            mode = mode,
+                            content = content,
+                            expectedBytes = expectedBytes,
+                            appDataDir = appDataDir,
+                        )
+                    }
+                }
+                written?.let { return it }
+            }
+        }
+
+        // Tier 3: Fallback strictly for non-zero offset or virtual/cloud SAF
+        // providers that do not expose a whole-file ParcelFileDescriptor.
+        for (mode in writeModes) {
+            val stream = try {
+                resolver.openOutputStream(uri, mode)
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                null
+            }
+            if (stream != null) {
+                val written = stream.use { out ->
+                    TextFileReader.writeUtf8Bounded(out, content)
+                }
+                TextFileReader.verifyWrittenByteCount(
+                    expectedBytes = expectedBytes,
+                    writtenBytes = written,
+                )
+                return written
+            }
+        }
+
+        throw IOException(
+            "Unable to open destination file for writing.",
+            lastError,
+        )
+    }
+
+    @Throws(IOException::class)
+    private fun writeToParcelFileDescriptor(
+        descriptor: ParcelFileDescriptor,
+        mode: String,
+        content: String,
+        expectedBytes: Int,
+        appDataDir: String?,
+    ): Int {
+        verifySafeExternalFd(descriptor.fd, appDataDir)
+        if (mode == "w") {
+            try {
+                Os.ftruncate(descriptor.fileDescriptor, 0L)
+            } catch (_: Exception) {
+                // Pipes or non-seekable providers may reject ftruncate.
+            }
+        }
+        var written = 0
+        var observedStatSize: Long? = null
+        FileOutputStream(descriptor.fileDescriptor).use { out ->
+            written = TextFileReader.writeUtf8Bounded(out, content)
+            if (mode == "w") {
+                try {
+                    out.channel.truncate(written.toLong())
+                } catch (_: Exception) {
+                    // Non-seekable channels may reject truncate.
+                }
+            }
+            out.flush()
+            try {
+                descriptor.fileDescriptor.sync()
+            } catch (_: Exception) {
+                // Pipes and virtual cloud providers may not support fsync.
+            }
+            observedStatSize = descriptor.statSize
+        }
+        TextFileReader.verifyWrittenByteCount(
+            expectedBytes = expectedBytes,
+            writtenBytes = written,
+            observedStatSize = observedStatSize,
+        )
+        return written
+    }
+
+    private fun deleteSafDocumentQuietly(resolver: ContentResolver, uri: Uri) {
+        try {
+            DocumentsContract.deleteDocument(resolver, uri)
+        } catch (_: Exception) {
+            // Best-effort cleanup so failed writes do not leave 0-byte orphan files.
+        }
+    }
+
     private fun verifySafeExternalFd(fd: Int, appDataDir: String?) {
         val target = try {
             Os.readlink("/proc/self/fd/$fd")
@@ -623,6 +924,19 @@ class MainActivity : FlutterActivity() {
             }
             pendingFileResult = null
             pendingSaveContent = null
+            val stagedToDelete = stagedPendingSaveCacheName
+            stagedPendingSaveCacheName = null
+            if (stagedToDelete != null) {
+                val cacheDir = applicationContext.cacheDir
+                runCacheCleanupAsync {
+                    val stagedFile = File(cacheDir, stagedToDelete)
+                    if (stagedFile.isFile &&
+                        stagedFile.canonicalFile.parentFile == cacheDir.canonicalFile
+                    ) {
+                        stagedFile.delete()
+                    }
+                }
+            }
             if (!isDestroyed && !isFinishing && filesChannel != null) {
                 block(expected)
             } else {

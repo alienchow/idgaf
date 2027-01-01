@@ -52,11 +52,18 @@ Future<PickedTextFile?> pickTextFile({
   }
 }
 
-Future<String?> saveTextFile({
+Future<SavedTextFile?> saveTextFile({
   required String suggestedFileName,
   required String content,
   required String mimeType,
 }) async {
+  final expectedBytes = TextFilePicker.utf8ByteLength(content);
+  if (content.trim().isEmpty || expectedBytes <= 0) {
+    throw const TextFilePickerException(
+      'EMPTY_CONTENT',
+      'Cannot save an empty JSON file.',
+    );
+  }
   try {
     final result = await _filesChannel.invokeMapMethod<String, dynamic>(
       'saveTextFile',
@@ -67,10 +74,21 @@ Future<String?> saveTextFile({
       },
     );
     if (result == null) return null;
+    final rawBytes = result['bytesWritten'];
+    final bytesWritten = rawBytes is int ? rawBytes : null;
+    if (bytesWritten == null ||
+        bytesWritten <= 0 ||
+        bytesWritten != expectedBytes) {
+      throw const TextFilePickerException(
+        'WRITE_ERROR',
+        'Saved file verification failed (0 or incomplete bytes written). Please try saving to another folder.',
+      );
+    }
     final rawName = result['fileName'];
-    return (rawName is String && rawName.trim().isNotEmpty)
+    final fileName = (rawName is String && rawName.trim().isNotEmpty)
         ? rawName.trim()
         : suggestedFileName;
+    return SavedTextFile(fileName: fileName, bytesWritten: bytesWritten);
   } on MissingPluginException {
     throw const TextFilePickerException(
       'UNSUPPORTED',

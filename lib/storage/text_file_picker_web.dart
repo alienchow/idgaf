@@ -99,17 +99,31 @@ Future<PickedTextFile?> pickTextFile({
   return completer.future;
 }
 
-Future<String?> saveTextFile({
+Future<SavedTextFile?> saveTextFile({
   required String suggestedFileName,
   required String content,
   required String mimeType,
 }) async {
+  final expectedBytes = TextFilePicker.utf8ByteLength(content);
+  if (content.trim().isEmpty || expectedBytes <= 0) {
+    throw const TextFilePickerException(
+      'EMPTY_CONTENT',
+      'Cannot save an empty JSON file.',
+    );
+  }
   try {
     final parts = <JSAny>[content.toJS].toJS;
     final blob = web.Blob(
       parts,
       web.BlobPropertyBag(type: '$mimeType;charset=utf-8'),
     );
+    final blobSize = blob.size;
+    if (blobSize <= 0 || blobSize != expectedBytes) {
+      throw const TextFilePickerException(
+        'WRITE_ERROR',
+        'Unable to verify downloaded JSON file size.',
+      );
+    }
     final url = web.URL.createObjectURL(blob);
     final anchor = web.HTMLAnchorElement()
       ..href = url
@@ -121,7 +135,12 @@ Future<String?> saveTextFile({
     Future<void>.delayed(const Duration(seconds: 2), () {
       web.URL.revokeObjectURL(url);
     });
-    return suggestedFileName;
+    return SavedTextFile(
+      fileName: suggestedFileName,
+      bytesWritten: blobSize,
+    );
+  } on TextFilePickerException {
+    rethrow;
   } catch (_) {
     throw const TextFilePickerException(
       'WRITE_ERROR',

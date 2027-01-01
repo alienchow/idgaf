@@ -37,11 +37,21 @@ class NativeSupplementNotificationBridge extends SupplementNotificationBridge {
             );
 
   static bool _isTestOrHeadlessBinding() {
+    return isTestOrHeadlessBindingForTest(
+      isDebugMode: kDebugMode,
+      bindingType: BindingBase.debugBindingType(),
+    );
+  }
+
+  @visibleForTesting
+  static bool isTestOrHeadlessBindingForTest({
+    required bool isDebugMode,
+    required Type? bindingType,
+  }) {
     // BindingBase.debugBindingType() is only populated inside assert() in debug
     // builds; in release/profile APKs it is always null. Never treat release
     // builds as headless tests.
-    if (!kDebugMode) return false;
-    final bindingType = BindingBase.debugBindingType();
+    if (!isDebugMode) return false;
     if (bindingType == null) return true;
     return bindingType.toString().contains('Test');
   }
@@ -360,7 +370,7 @@ class GymStore extends ChangeNotifier {
     final routine = activeRoutine;
     final proposals = <SafetySwapProposal>[];
     for (final day in routine.days) {
-      final dayExerciseIds = day.exercises.map((e) => e.exerciseId).toSet();
+      final reservedExerciseIds = day.exercises.map((e) => e.exerciseId).toSet();
       for (final slot in day.exercises) {
         final ex = exerciseById(slot.exerciseId);
         if (ex == null) continue;
@@ -374,9 +384,10 @@ class GymStore extends ChangeNotifier {
         final injuryAvoid = injuryAdj.isAffected && injuryAdj.avoidRecommended;
         if (!contraindicated && !injuryAvoid) continue;
 
-        // Pick the highest-ranked safe same-muscle backup not already in this day.
-        final backups = getBusyGymAlternatives(ex.id)
-            .where((b) => !dayExerciseIds.contains(b.exercise.id))
+        // Pick the highest-ranked safe same-muscle backup not already in this
+        // day or already proposed for another flagged slot on the same day.
+        final backups = getBusyGymAlternatives(ex.id, limit: 12)
+            .where((b) => !reservedExerciseIds.contains(b.exercise.id))
             .toList();
         final replacement = backups.isNotEmpty ? backups.first.exercise : null;
 
@@ -391,6 +402,9 @@ class GymStore extends ChangeNotifier {
         final key =
             'safety:${routine.id}:${day.id}:${ex.id}:${replacement?.id ?? 'remove'}:$reasonTag';
         if (_dismissedSubgroupSuggestionKeys.contains(key)) continue;
+        if (replacement != null) {
+          reservedExerciseIds.add(replacement.id);
+        }
 
         final triggerLabel = contraindicated
             ? 'Excluded Guardrail'
@@ -434,11 +448,19 @@ class GymStore extends ChangeNotifier {
         if (overSets || overMins) {
           // Pick the highest-set exercise (preferring isolations on tie) to trim.
           TrainingDayExercise? trimCandidate;
+          bool trimCandidateIsCompound = true;
           for (final slot in day.exercises) {
             if (slot.targetSets <= 1) continue;
+            final slotEx = exerciseById(slot.exerciseId);
+            final slotIsCompound =
+                slotEx == null || isCompoundExercise(slotEx);
             if (trimCandidate == null ||
-                slot.targetSets > trimCandidate.targetSets) {
+                slot.targetSets > trimCandidate.targetSets ||
+                (slot.targetSets == trimCandidate.targetSets &&
+                    trimCandidateIsCompound &&
+                    !slotIsCompound)) {
               trimCandidate = slot;
+              trimCandidateIsCompound = slotIsCompound;
             }
           }
           if (trimCandidate != null) {
@@ -4130,14 +4152,16 @@ class GymStore extends ChangeNotifier {
       ..add(key);
     _dismissedSubgroupSuggestionKeys =
         _boundedDismissedSubgroupKeys(nextDismissed);
-    _agentAuditLog = [
+    _agentAuditLog = _boundedAuditLog([
       AgentAuditEntry(
         id: 'audit_${DateTime.now().microsecondsSinceEpoch}_safety_rej',
         timestamp: DateTime.now(),
         actor: 'coach-ai',
-        action: proposal.actionType == 'swap'
-            ? 'apply_routine_swap'
-            : 'remove_routine_exercise',
+        action: switch (proposal.actionType) {
+          'swap' => 'apply_routine_swap',
+          'trim_budget' => 'update_routine_exercise',
+          _ => 'remove_routine_exercise',
+        },
         summary: 'Rejected safety adjustment: ${proposal.headline}',
         status: AgentAuditStatus.rejected,
         payload: {
@@ -4146,10 +4170,12 @@ class GymStore extends ChangeNotifier {
           'exerciseId': proposal.exerciseId,
           if (proposal.recommendedExerciseId != null)
             'recommendedExerciseId': proposal.recommendedExerciseId,
+          if (proposal.recommendedTargetSets != null)
+            'recommendedTargetSets': proposal.recommendedTargetSets,
         },
       ),
       ..._agentAuditLog,
-    ].take(200).toList();
+    ]);
     notifyListeners();
     await _persist();
     return true;

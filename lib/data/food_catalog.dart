@@ -2032,14 +2032,14 @@ class FoodCatalog {
       double bestScore = -1.0;
       Set<int> matchedIndices = const {};
 
-      final nameMatch = FuzzySearch.match(trimmed, item.name);
+      final nameMatch = _matchFoodField(trimmed, item.name);
       if (nameMatch != null) {
         bestScore = nameMatch.score + 40.0;
         matchedIndices = nameMatch.matchedIndices;
       }
 
       if (item.brand != null && item.brand!.isNotEmpty) {
-        final brandMatch = FuzzySearch.match(trimmed, item.brand!);
+        final brandMatch = _matchFoodField(trimmed, item.brand!);
         if (brandMatch != null && brandMatch.score + 20.0 > bestScore) {
           bestScore = brandMatch.score + 20.0;
         }
@@ -2050,13 +2050,13 @@ class FoodCatalog {
       }
 
       for (final alias in item.aliases) {
-        final aliasMatch = FuzzySearch.match(trimmed, alias);
+        final aliasMatch = _matchFoodField(trimmed, alias);
         if (aliasMatch != null && aliasMatch.score + 30.0 > bestScore) {
           bestScore = aliasMatch.score + 30.0;
         }
       }
 
-      final catMatch = FuzzySearch.match(trimmed, item.category);
+      final catMatch = _matchFoodField(trimmed, item.category);
       if (catMatch != null && catMatch.score > bestScore) {
         bestScore = catMatch.score;
       }
@@ -2079,4 +2079,67 @@ class FoodCatalog {
     });
     return results.take(limit).toList();
   }
+
+  /// Wraps [FuzzySearch.match] with tight subsequence constraints for food
+  /// search so scattered cross-word coincidences (e.g. `latte` matching
+  /// `P[la]n[t] / Pea Pro[te]in Blend`) are rejected, while exact substrings,
+  /// multi-word queries, and genuine compact abbreviations (e.g. `chkn`,
+  /// `chk brst`) still match cleanly.
+  static FuzzyMatchResult? _matchFoodField(String query, String target) {
+    final match = FuzzySearch.match(query, target);
+    if (match == null) return null;
+
+    final lowerQuery = query.toLowerCase();
+    final lowerTarget = target.toLowerCase();
+
+    // 1. Direct contiguous substring match is always valid.
+    if (lowerTarget.contains(lowerQuery)) return match;
+
+    // 2. Multi-token query: every token must be a direct substring or tight
+    // word-boundary abbreviation.
+    final tokens = lowerQuery
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    if (tokens.length > 1) {
+      for (final token in tokens) {
+        if (lowerTarget.contains(token)) continue;
+        final tokenMatch = FuzzySearch.match(token, target);
+        if (tokenMatch == null ||
+            !_isTightSubsequence(token, lowerTarget, tokenMatch.matchedIndices)) {
+          return null;
+        }
+      }
+      return match;
+    }
+
+    // 3. Single-token non-substring match: require tight word-boundary match.
+    if (!_isTightSubsequence(lowerQuery, lowerTarget, match.matchedIndices)) {
+      return null;
+    }
+    return match;
+  }
+
+  static bool _isTightSubsequence(
+    String token,
+    String lowerTarget,
+    Set<int> indices,
+  ) {
+    if (token.length < 3 || indices.length != token.length) return false;
+    final sorted = indices.toList()..sort();
+    final first = sorted.first;
+    final last = sorted.last;
+    if (first > 0 && !_isWordBoundary(lowerTarget[first - 1])) {
+      return false;
+    }
+    final span = last - first + 1;
+    if (span > token.length * 2 + 2) return false;
+    for (var i = 1; i < sorted.length; i++) {
+      if (sorted[i] - sorted[i - 1] - 1 > 4) return false;
+    }
+    return true;
+  }
+
+  static bool _isWordBoundary(String ch) =>
+      ch == ' ' || ch == '-' || ch == '/' || ch == '(' || ch == '_';
 }

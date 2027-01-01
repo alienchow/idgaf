@@ -13,6 +13,17 @@ class PickedTextFile {
   final String content;
 }
 
+/// Metadata returned after a verified non-empty UTF-8 file save.
+class SavedTextFile {
+  const SavedTextFile({
+    required this.fileName,
+    required this.bytesWritten,
+  });
+
+  final String fileName;
+  final int bytesWritten;
+}
+
 /// Typed exception thrown when a selected file cannot be read or exceeds the
 /// configured byte cap.
 class TextFilePickerException implements Exception {
@@ -107,17 +118,49 @@ abstract final class TextFilePicker {
 
   /// Saves a UTF-8 JSON file using Android SAF (`ACTION_CREATE_DOCUMENT`) or a
   /// browser download on Web. Returns the saved file name, or `null` if the
-  /// user cancels.
+  /// user cancels. Throws [TextFilePickerException] if [content] is empty,
+  /// exceeds [maxAllowedBytes], or fails byte-count verification.
   static Future<String?> saveJson({
     required String suggestedFileName,
     required String content,
-  }) {
+  }) async {
+    final saved = await saveJsonDetailed(
+      suggestedFileName: suggestedFileName,
+      content: content,
+    );
+    return saved?.fileName;
+  }
+
+  /// Saves a UTF-8 JSON file and returns both [SavedTextFile.fileName] and the
+  /// verified [SavedTextFile.bytesWritten], or `null` if the user cancels.
+  static Future<SavedTextFile?> saveJsonDetailed({
+    required String suggestedFileName,
+    required String content,
+  }) async {
+    if (content.trim().isEmpty) {
+      throw const TextFilePickerException(
+        'EMPTY_CONTENT',
+        'Cannot save an empty JSON file.',
+      );
+    }
+    final byteLen = utf8ByteLength(content);
+    if (byteLen > maxAllowedBytes) {
+      throw TextFilePickerException(
+        'FILE_TOO_LARGE',
+        'File content exceeds the ${formatByteLimit(maxAllowedBytes)} limit.',
+      );
+    }
     final safeName = suggestedFileName.trim().isNotEmpty
         ? suggestedFileName.trim()
         : 'idgaf-export.json';
     final override = debugSaveJsonOverride;
     if (override != null) {
-      return override(suggestedFileName: safeName, content: content);
+      final savedName = await override(
+        suggestedFileName: safeName,
+        content: content,
+      );
+      if (savedName == null) return null;
+      return SavedTextFile(fileName: savedName, bytesWritten: byteLen);
     }
     return impl.saveTextFile(
       suggestedFileName: safeName,

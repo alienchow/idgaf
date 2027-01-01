@@ -289,4 +289,157 @@ class TextFileReaderTest {
         }
         assertEquals(0, oversizedOut.size())
     }
+
+    @Test
+    fun writeUtf8BoundedRealFileSyncAndReadBackNonAsciiAnd500KbJson() {
+        val tempDir = Files.createTempDirectory("ironiq_json_save_test").toFile()
+        try {
+            // 1. Non-ASCII UTF-8 (accents, CJK, emoji) real FileOutputStream + fd.sync() + read-back
+            val unicodePayload = "{\"name\":\"Caffè Latte ☕ 拿铁\",\"kcal\":140,\"emoji\":\"🏋️‍♂️\"}"
+            val unicodeFile = File(tempDir, "idgaf-state-unicode.json")
+            val unicodeWritten = java.io.FileOutputStream(unicodeFile).use { fos ->
+                val count = TextFileReader.writeUtf8Bounded(fos, unicodePayload)
+                fos.flush()
+                fos.fd.sync()
+                count
+            }
+            val expectedUnicodeBytes = unicodePayload.toByteArray(Charsets.UTF_8).size
+            assertEquals(expectedUnicodeBytes, unicodeWritten)
+            assertEquals(expectedUnicodeBytes.toLong(), unicodeFile.length())
+            TextFileReader.verifyWrittenByteCount(
+                expectedBytes = expectedUnicodeBytes,
+                writtenBytes = unicodeWritten,
+                observedStatSize = unicodeFile.length(),
+            )
+            val unicodeReadBack = unicodeFile.inputStream().use {
+                TextFileReader.readUtf8Bounded(it, TextFileReader.DEFAULT_MAX_BYTES)
+            }
+            assertEquals(unicodePayload, unicodeReadBack)
+
+            // 2. Large ~500 KB JSON payload round-trip across multiple 16 KB chunks
+            val entry = "{\"exercise\":\"Incline Dumbbell Press\",\"weightKg\":32.5,\"reps\":10},"
+            val sb = StringBuilder(520_000)
+            sb.append("{\"sessions\":[")
+            while (sb.length < 500_000) {
+                sb.append(entry)
+            }
+            sb.append("{\"done\":true}]}")
+            val largePayload = sb.toString()
+            val expectedLargeBytes = largePayload.toByteArray(Charsets.UTF_8).size
+            assertTrue("Payload must exceed 500 KB", expectedLargeBytes > 500_000)
+
+            val largeFile = File(tempDir, "idgaf-state-large.json")
+            val largeWritten = java.io.FileOutputStream(largeFile).use { fos ->
+                val count = TextFileReader.writeUtf8Bounded(fos, largePayload)
+                fos.flush()
+                fos.fd.sync()
+                count
+            }
+            assertEquals(expectedLargeBytes, largeWritten)
+            assertEquals(expectedLargeBytes.toLong(), largeFile.length())
+            TextFileReader.verifyWrittenByteCount(
+                expectedBytes = expectedLargeBytes,
+                writtenBytes = largeWritten,
+                observedStatSize = largeFile.length(),
+            )
+            val largeReadBack = largeFile.inputStream().use {
+                TextFileReader.readUtf8Bounded(it, TextFileReader.DEFAULT_MAX_BYTES)
+            }
+            assertEquals(largePayload, largeReadBack)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun writeUtf8BoundedThrowsOnThreadInterrupt() {
+        val out = java.io.ByteArrayOutputStream()
+        Thread.currentThread().interrupt()
+        try {
+            assertThrows(InterruptedIOException::class.java) {
+                TextFileReader.writeUtf8Bounded(out, "{\"a\":1}")
+            }
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
+    @Test
+    fun verifyWrittenByteCountAcceptsValidAndPipeAndRejectsZeroOrPartialWrites() {
+        // Valid regular file
+        TextFileReader.verifyWrittenByteCount(expectedBytes = 256, writtenBytes = 256, observedStatSize = 256L)
+        // Valid pipe/virtual stream (statSize == -1L)
+        TextFileReader.verifyWrittenByteCount(expectedBytes = 256, writtenBytes = 256, observedStatSize = -1L)
+        // Valid fallback stream (observedStatSize == null)
+        TextFileReader.verifyWrittenByteCount(expectedBytes = 256, writtenBytes = 256, observedStatSize = null)
+
+        // Empty expected bytes rejected
+        assertThrows(TextFileReader.EmptyWriteException::class.java) {
+            TextFileReader.verifyWrittenByteCount(expectedBytes = 0, writtenBytes = 0)
+        }
+        // 0 bytes written rejected
+        assertThrows(TextFileReader.EmptyWriteException::class.java) {
+            TextFileReader.verifyWrittenByteCount(expectedBytes = 128, writtenBytes = 0)
+        }
+        // Partial write rejected
+        assertThrows(TextFileReader.EmptyWriteException::class.java) {
+            TextFileReader.verifyWrittenByteCount(expectedBytes = 128, writtenBytes = 64)
+        }
+        // Regular file reporting 0 statSize after write rejected
+        assertThrows(TextFileReader.EmptyWriteException::class.java) {
+            TextFileReader.verifyWrittenByteCount(expectedBytes = 128, writtenBytes = 128, observedStatSize = 0L)
+        }
+        // Truncated regular file (0 < statSize < expectedBytes, e.g. ENOSPC/quota) rejected
+        assertThrows(TextFileReader.EmptyWriteException::class.java) {
+            TextFileReader.verifyWrittenByteCount(expectedBytes = 128, writtenBytes = 128, observedStatSize = 64L)
+        }
+    }
+
+    @Test
+    fun overwriteLargerFileWithSmallerJsonTruncatesTrailingBytes() {
+        val tempDir = Files.createTempDirectory("ironiq_overwrite_test").toFile()
+        try {
+            val target = File(tempDir, "export.json")
+            val initialLarger = "{\"data\":\"" + "A".repeat(2048) + "\"}"
+            target.writeText(initialLarger, Charsets.UTF_8)
+            assertTrue(target.length() > 2000L)
+
+            val smallerReplacement = "{\"ok\":true}"
+            val expectedBytes = smallerReplacement.toByteArray(Charsets.UTF_8).size
+            java.io.RandomAccessFile(target, "rw").use { raf ->
+                val out = java.io.FileOutputStream(raf.fd)
+                val written = TextFileReader.writeUtf8Bounded(out, smallerReplacement)
+                out.channel.truncate(written.toLong())
+                out.flush()
+                raf.fd.sync()
+                assertEquals(expectedBytes, written)
+            }
+            assertEquals(expectedBytes.toLong(), target.length())
+            assertEquals(smallerReplacement, target.readText(Charsets.UTF_8))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sweepPendingSaveFilesRemovesStaleAndPreservesActiveAndUnrelated() {
+        val tempDir = Files.createTempDirectory("ironiq_pending_save_sweep").toFile()
+        try {
+            val stale = File(tempDir, "${TextFileReader.SAVE_PENDING_PREFIX}old.tmp").apply { writeText("old") }
+            val active = File(tempDir, "${TextFileReader.SAVE_PENDING_PREFIX}active.tmp").apply { writeText("keep") }
+            val unrelated = File(tempDir, "other.tmp").apply { writeText("other") }
+
+            TextFileReader.sweepPendingSaveFiles(tempDir, keepFileName = active.name)
+
+            assertFalse(stale.exists())
+            assertTrue(active.exists())
+            assertTrue(unrelated.exists())
+
+            TextFileReader.sweepPendingSaveFiles(tempDir)
+            assertFalse(active.exists())
+            assertTrue(unrelated.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

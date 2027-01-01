@@ -19,6 +19,7 @@ object TextFileReader {
     const val METHOD_PICK_IMAGE_FILE = "pickImageFile"
     const val METHOD_SAVE_TEXT_FILE = "saveTextFile"
     const val QR_CACHE_PREFIX = "qr_import_"
+    const val SAVE_PENDING_PREFIX = "save_pending_"
     const val MIN_MAX_BYTES = 1
     const val DEFAULT_MAX_BYTES = 5 * 1024 * 1024 // 5 MiB (matches AppStateSnapshot.maxImportBytes)
     const val MAX_ALLOWED_BYTES = 10 * 1024 * 1024 // 10 MiB
@@ -39,6 +40,8 @@ object TextFileReader {
         IOException("Selected file exceeds the ${formatByteLimit(maxBytes)} limit.")
 
     class InvalidImageException(message: String) : IOException(message)
+
+    class EmptyWriteException(message: String) : IOException(message)
 
     fun clampMaxBytes(raw: Any?): Int {
         val parsed = when (raw) {
@@ -144,6 +147,18 @@ object TextFileReader {
     fun sweepQrCacheFiles(cacheDir: File) {
         cacheDir.listFiles { f ->
             f.isFile && f.name.startsWith(QR_CACHE_PREFIX)
+        }?.forEach { it.delete() }
+    }
+
+    /**
+     * Removes stale `save_pending_*` staged save files in [cacheDir],
+     * optionally preserving [keepFileName] for an in-flight Activity recreation.
+     */
+    fun sweepPendingSaveFiles(cacheDir: File, keepFileName: String? = null) {
+        cacheDir.listFiles { f ->
+            f.isFile &&
+                f.name.startsWith(SAVE_PENDING_PREFIX) &&
+                (keepFileName == null || f.name != keepFileName)
         }?.forEach { it.delete() }
     }
 
@@ -264,9 +279,11 @@ object TextFileReader {
         return if (MIME_TYPE_REGEX.matches(candidate)) candidate else fallback
     }
 
+    private const val WRITE_CHUNK_SIZE = 16 * 1024
+
     /**
-     * Writes [text] as UTF-8 bytes into [output], enforcing [maxBytes] so
-     * oversized exports fail fast with [FileTooLargeException].
+     * Writes [text] as UTF-8 bytes into [output] in bounded chunks, enforcing
+     * [maxBytes] so oversized exports fail fast with [FileTooLargeException].
      */
     @Throws(IOException::class)
     fun writeUtf8Bounded(
@@ -279,8 +296,46 @@ object TextFileReader {
         if (bytes.size > cap) {
             throw FileTooLargeException(cap)
         }
-        output.write(bytes)
+        var offset = 0
+        while (offset < bytes.size) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedIOException("File write cancelled.")
+            }
+            val len = minOf(WRITE_CHUNK_SIZE, bytes.size - offset)
+            output.write(bytes, offset, len)
+            offset += len
+        }
         output.flush()
         return bytes.size
+    }
+
+    /**
+     * Verifies that a completed SAF write actually persisted the expected
+     * non-zero byte count and did not silently leave a 0-byte file on disk.
+     * [observedStatSize] is optional (`ParcelFileDescriptor.statSize`, which is
+     * `-1L` for pipes/virtual streams and `>= 0L` for regular seekable files).
+     */
+    @Throws(EmptyWriteException::class)
+    fun verifyWrittenByteCount(
+        expectedBytes: Int,
+        writtenBytes: Int,
+        observedStatSize: Long? = null,
+    ) {
+        if (expectedBytes <= 0) {
+            throw EmptyWriteException("Cannot save an empty file.")
+        }
+        if (writtenBytes <= 0 || writtenBytes != expectedBytes) {
+            throw EmptyWriteException(
+                "Incomplete file write ($writtenBytes of $expectedBytes bytes written).",
+            )
+        }
+        if (observedStatSize != null &&
+            observedStatSize >= 0L &&
+            observedStatSize < expectedBytes.toLong()
+        ) {
+            throw EmptyWriteException(
+                "Destination file size ($observedStatSize bytes) is smaller than expected ($expectedBytes bytes). Please try saving to another folder.",
+            )
+        }
     }
 }

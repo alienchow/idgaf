@@ -451,7 +451,7 @@ class _AgentScreenState extends State<AgentScreen> {
                               : 'Coach AI · Injury & Guardrail Guard · ${sp.dayName}';
                           return Container(
                             key: Key(
-                              'inbox-safety-${sp.dayId}-${sp.exerciseId}',
+                              'inbox-safety-${sp.dayId}-${sp.exerciseId}-${sp.actionType}',
                             ),
                             width: double.infinity,
                             margin: const EdgeInsets.only(bottom: 10),
@@ -517,7 +517,7 @@ class _AgentScreenState extends State<AgentScreen> {
                                     Expanded(
                                       child: FilledButton(
                                         key: Key(
-                                          'inbox-safety-approve-${sp.dayId}-${sp.exerciseId}',
+                                          'inbox-safety-approve-${sp.dayId}-${sp.exerciseId}-${sp.actionType}',
                                         ),
                                         onPressed: () async {
                                           final res = isSwap
@@ -604,7 +604,7 @@ class _AgentScreenState extends State<AgentScreen> {
                                     Expanded(
                                       child: OutlinedButton(
                                         key: Key(
-                                          'inbox-safety-reject-${sp.dayId}-${sp.exerciseId}',
+                                          'inbox-safety-reject-${sp.dayId}-${sp.exerciseId}-${sp.actionType}',
                                         ),
                                         onPressed: () async {
                                           await store
@@ -641,7 +641,7 @@ class _AgentScreenState extends State<AgentScreen> {
                                     Expanded(
                                       child: TextButton(
                                         key: Key(
-                                          'inbox-safety-ignore-${sp.dayId}-${sp.exerciseId}',
+                                          'inbox-safety-ignore-${sp.dayId}-${sp.exerciseId}-${sp.actionType}',
                                         ),
                                         onPressed: () async {
                                           await store

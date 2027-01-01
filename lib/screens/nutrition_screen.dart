@@ -1399,16 +1399,27 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
       _isSearchingOnline = true;
       _onlineNotice = null;
     });
-    final fetched = await widget.store.searchOnlineFoods(query, pageSize: 15);
-    if (!mounted || seq != _onlineSearchSeq) return;
-    setState(() {
-      _isSearchingOnline = false;
-      _lastOnlineQuery = query;
-      _onlineResults = fetched;
-      _onlineNotice = fetched.isEmpty
-          ? 'No online matches for "$query" (or device is offline). Try a shorter term or tap + Custom Food.'
-          : null;
-    });
+    try {
+      final fetched = await widget.store.searchOnlineFoods(query, pageSize: 15);
+      if (!mounted || seq != _onlineSearchSeq) return;
+      setState(() {
+        _isSearchingOnline = false;
+        _lastOnlineQuery = query;
+        _onlineResults = fetched;
+        _onlineNotice = fetched.isEmpty
+            ? 'No online matches for "$query" (or device is offline). Try a shorter term or tap + Custom Food.'
+            : null;
+      });
+    } catch (_) {
+      if (!mounted || seq != _onlineSearchSeq) return;
+      setState(() {
+        _isSearchingOnline = false;
+        _lastOnlineQuery = query;
+        _onlineResults = const [];
+        _onlineNotice =
+            'Online food search is temporarily unavailable. Try again or tap + Custom Food.';
+      });
+    }
   }
 
   void _selectFood(FoodItem item) {
@@ -1489,24 +1500,29 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                 const _SheetDragHandle(),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 2, 12, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        Text(
                           'Search Foods',
                           style: IronIQTheme.cardTitle.copyWith(
                             fontSize: 17,
                             color: p.inkPrimary,
                           ),
                         ),
-                      ),
-                      TextButton.icon(
-                        key: const Key('create-custom-food-btn'),
-                        onPressed: _openCreateCustomFood,
-                        icon: const Icon(Icons.add_rounded, size: 17),
-                        label: const Text('Custom Food'),
-                      ),
-                    ],
+                        TextButton.icon(
+                          key: const Key('create-custom-food-btn'),
+                          onPressed: _openCreateCustomFood,
+                          icon: const Icon(Icons.add_rounded, size: 17),
+                          label: const Text('Custom Food'),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 Padding(
@@ -1517,6 +1533,10 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                     textInputAction: TextInputAction.search,
                     onSubmitted: _searchOnline,
                     onChanged: (_) => setState(() {
+                      if (_isSearchingOnline) {
+                        _onlineSearchSeq++;
+                        _isSearchingOnline = false;
+                      }
                       if (_searchCtrl.text.trim() != _lastOnlineQuery) {
                         _onlineNotice = null;
                       }
@@ -1543,24 +1563,32 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                SizedBox(
-                  height: 36,
-                  child: ListView.separated(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    scrollDirection: Axis.horizontal,
-                    itemCount: FoodCatalog.categories.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 6),
-                    itemBuilder: (_, idx) {
-                      final cat = FoodCatalog.categories[idx];
-                      final selected = _selectedCategory == cat;
-                      return ChoiceChip(
-                        key: Key('food-cat-${cat.toLowerCase().replaceAll(' ', '-')}'),
-                        label: Text(cat),
-                        selected: selected,
-                        onSelected: (_) =>
-                            setState(() => _selectedCategory = cat),
-                      );
-                    },
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      for (var idx = 0;
+                          idx < FoodCatalog.categories.length;
+                          idx++) ...[
+                        if (idx > 0) const SizedBox(width: 6),
+                        Builder(
+                          builder: (context) {
+                            final cat = FoodCatalog.categories[idx];
+                            final selected = _selectedCategory == cat;
+                            return ChoiceChip(
+                              key: Key(
+                                'food-cat-${cat.toLowerCase().replaceAll(' ', '-')}',
+                              ),
+                              label: Text(cat),
+                              selected: selected,
+                              onSelected: (_) =>
+                                  setState(() => _selectedCategory = cat),
+                            );
+                          },
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -1582,7 +1610,9 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                             ),
                           ),
                         ),
-                        ...recent.map((item) => _buildFoodTile(p, item)),
+                        ...recent.map(
+                          (item) => _buildFoodTile(p, item, isRecent: true),
+                        ),
                         const SizedBox(height: 10),
                       ],
                       Padding(
@@ -1618,28 +1648,36 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                         const SizedBox(height: 6),
                         SizedBox(
                           width: double.infinity,
-                          height: 46,
-                          child: OutlinedButton.icon(
-                            key: const Key('food-search-online-btn'),
-                            onPressed: _isSearchingOnline
-                                ? null
-                                : () => _searchOnline(query),
-                            icon: _isSearchingOnline
-                                ? SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: p.accentSignal,
-                                    ),
-                                  )
-                                : const Icon(Icons.public_rounded, size: 18),
-                            label: Text(
-                              _isSearchingOnline
-                                  ? 'Searching Open Food Facts…'
-                                  : 'Search 3.5M+ Online Foods for "$query"',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 46),
+                            child: OutlinedButton.icon(
+                              key: const Key('food-search-online-btn'),
+                              onPressed: _isSearchingOnline
+                                  ? null
+                                  : () => _searchOnline(query),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                              ),
+                              icon: _isSearchingOnline
+                                  ? SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: p.accentSignal,
+                                      ),
+                                    )
+                                  : const Icon(Icons.public_rounded, size: 18),
+                              label: Text(
+                                _isSearchingOnline
+                                    ? 'Searching Open Food Facts…'
+                                    : 'Search 3.5M+ Online Foods for "$query"',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ),
                         ),
@@ -1693,16 +1731,48 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
     IronIQPalette p,
     FoodItem item, {
     bool isOnline = false,
+    bool isRecent = false,
   }) {
     final brandPrefix =
         (item.brand != null && item.brand!.trim().isNotEmpty)
             ? '${item.brand!.trim()} · '
             : '';
+    final String? sourceLabel;
+    final Color? sourceBg;
+    final Color? sourceFg;
+    if (isOnline) {
+      sourceLabel = 'Online';
+      sourceBg = p.accentSignalTint;
+      sourceFg = p.accentSignal;
+    } else if (item.id.startsWith('off_')) {
+      sourceLabel = 'Cached';
+      sourceBg = p.semanticSuccessTint;
+      sourceFg = p.semanticSuccess;
+    } else if (item.id.startsWith('custom_')) {
+      sourceLabel = 'Custom';
+      sourceBg = p.surfaceSubtle;
+      sourceFg = p.inkSecondary;
+    } else {
+      sourceLabel = null;
+      sourceBg = null;
+      sourceFg = null;
+    }
+    final tileKey = isRecent
+        ? 'food-recent-result-${item.id}'
+        : (isOnline
+            ? 'food-online-result-${item.id}'
+            : 'food-result-${item.id}');
+    final badgeKey = isRecent
+        ? 'food-recent-source-badge-${item.id}'
+        : (isOnline
+            ? 'food-online-source-badge-${item.id}'
+            : 'food-source-badge-${item.id}');
+
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       decoration: p.cardDecoration(),
       child: InkWell(
-        key: Key(isOnline ? 'food-online-result-${item.id}' : 'food-result-${item.id}'),
+        key: Key(tileKey),
         borderRadius: BorderRadius.circular(16),
         onTap: () => _selectFood(item),
         child: Padding(
@@ -1713,15 +1783,42 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      item.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: p.inkPrimary,
-                      ),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          item.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: p.inkPrimary,
+                          ),
+                        ),
+                        if (sourceLabel != null)
+                          Container(
+                            key: Key(badgeKey),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: sourceBg,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              sourceLabel,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: sourceFg,
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -1761,6 +1858,9 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
     final scaledP = (food.proteinGrams * _servings).round();
     final scaledC = (food.carbsGrams * _servings).round();
     final scaledF = (food.fatGrams * _servings).round();
+    final isOffFood = food.id.startsWith('off_');
+    final alreadyCached =
+        isOffFood && widget.store.customFoods.any((f) => f.id == food.id);
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
@@ -1779,18 +1879,70 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
                   icon: Icon(Icons.arrow_back_rounded, color: p.inkPrimary),
                 ),
                 Expanded(
-                  child: Text(
-                    food.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: IronIQTheme.cardTitle.copyWith(
-                      fontSize: 16.5,
-                      color: p.inkPrimary,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        food.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: IronIQTheme.cardTitle.copyWith(
+                          fontSize: 16.5,
+                          color: p.inkPrimary,
+                        ),
+                      ),
+                      if (food.brand != null && food.brand!.trim().isNotEmpty)
+                        Text(
+                          food.brand!.trim(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: p.inkSecondary,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ],
             ),
+            if (isOffFood) ...[
+              const SizedBox(height: 6),
+              Container(
+                key: const Key('food-online-cache-note'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: alreadyCached
+                      ? p.semanticSuccessTint
+                      : p.accentSignalTint,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      alreadyCached
+                          ? Icons.offline_pin_rounded
+                          : Icons.public_rounded,
+                      size: 15,
+                      color: alreadyCached ? p.semanticSuccess : p.accentSignal,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        alreadyCached
+                            ? 'Saved offline from Open Food Facts'
+                            : 'Open Food Facts · auto-saves offline when logged',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: p.inkPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
             // Live scaled macro preview
             Container(
@@ -1899,23 +2051,32 @@ class _FoodSearchSheetState extends State<_FoodSearchSheet> {
             const SizedBox(height: 16),
             SizedBox(
               width: double.infinity,
-              height: 48,
-              child: FilledButton(
-                key: const Key('confirm-log-food-btn'),
-                onPressed: () async {
-                  if (food.id.startsWith('off_')) {
-                    await widget.store.saveCustomFood(food);
-                  }
-                  await widget.store.logFoodItem(
-                    food,
-                    servings: _servings,
-                    mealSlot: _mealSlot,
-                    dateKey: widget.dateKey,
-                  );
-                  if (!mounted) return;
-                  Navigator.of(context).pop();
-                },
-                child: Text('Log $scaledKcal kcal to ${_mealSlot.label}'),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: FilledButton(
+                  key: const Key('confirm-log-food-btn'),
+                  onPressed: () async {
+                    if (isOffFood && !alreadyCached) {
+                      await widget.store.saveCustomFood(food);
+                    }
+                    await widget.store.logFoodItem(
+                      food,
+                      servings: _servings,
+                      mealSlot: _mealSlot,
+                      dateKey: widget.dateKey,
+                    );
+                    if (!mounted) return;
+                    Navigator.of(context).pop();
+                  },
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'Log $scaledKcal kcal to ${_mealSlot.label}',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
+                  ),
+                ),
               ),
             ),
           ],

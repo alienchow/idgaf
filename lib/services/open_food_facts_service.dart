@@ -1,7 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
-
 import '../agent/agent_safety.dart';
 import '../models/nutrition.dart';
 import 'open_food_facts_http_io.dart'
@@ -15,23 +13,29 @@ typedef OpenFoodFactsFetcher = Future<String?> Function(
   required String userAgent,
 });
 
-/// Free, API-keyless Open Food Facts v2 barcode lookup service.
+/// Free, API-keyless Open Food Facts v2 barcode lookup and Search-a-licious
+/// 3.5M+ food text search service (Android, iOS, Desktop, and Flutter Web).
 ///
 /// Security & reliability invariants:
 /// - Strict barcode validation (`^\d{8,14}$` — EAN-8, UPC-A, EAN-13, ITF-14).
-/// - HTTPS only to `world.openfoodfacts.org`.
-/// - Strict 8-second timeout, `User-Agent: IDGAF-App/1.0`, `<= 256 KB` body cap.
-/// - Safe `null` fallback on Web (`kIsWeb`) unless a mock [fetcher] is injected.
+/// - HTTPS only to `search.openfoodfacts.org` and `world.openfoodfacts.org`.
+/// - Strict timeouts, response byte caps, and safe `null`/empty fallback offline.
 /// - Guards against NaN, Infinity, negative values, and control characters.
 class OpenFoodFactsService {
   const OpenFoodFactsService({this.fetcher});
 
   static const Duration requestTimeout = Duration(seconds: 8);
-  static const Duration searchTimeout = Duration(seconds: 10);
+  static const Duration searchTimeout = Duration(seconds: 12);
   static const int maxResponseBytes = 256 * 1024; // 256 KB
-  static const int maxSearchResponseBytes = 512 * 1024; // 512 KB
+  static const int maxSearchResponseBytes = 1024 * 1024; // 1 MB
   static const String userAgent = 'IDGAF-App/1.0';
   static final RegExp barcodePattern = RegExp(r'^\d{8,14}$');
+  static final RegExp _brandTagPrefixPattern = RegExp(r'^[a-z]{2,3}:');
+
+  static const String _productFields =
+      'product_name,product_name_en,brands,serving_size,serving_quantity,nutriments';
+  static const String _searchFields =
+      'code,product_name,product_name_en,brands,serving_size,serving_quantity,nutriments';
 
   final OpenFoodFactsFetcher? fetcher;
 
@@ -47,13 +51,29 @@ class OpenFoodFactsService {
       'world.openfoodfacts.org',
       '/api/v2/product/$barcode.json',
       const {
-        'fields': 'product_name,brands,serving_size,serving_quantity,nutriments',
+        'fields': _productFields,
       },
     );
   }
 
-  /// Builds the locked HTTPS Open Food Facts full-text search URI for [query].
+  /// Builds the locked HTTPS Open Food Facts Search-a-licious full-text search
+  /// URI for [query] (sub-second responses, ~2–6 KB payloads, ranked relevance).
   static Uri buildSearchUri(String query, {int pageSize = 15}) {
+    final safeQuery = AgentSafety.sanitizeText(query, maxLength: 80);
+    final clampedSize = pageSize.clamp(1, 25);
+    return Uri.https(
+      'search.openfoodfacts.org',
+      '/search',
+      {
+        'q': safeQuery,
+        'page_size': '$clampedSize',
+        'fields': _searchFields,
+      },
+    );
+  }
+
+  /// Legacy `/cgi/search.pl` fallback URI when Search-a-licious is unreachable.
+  static Uri buildLegacySearchUri(String query, {int pageSize = 15}) {
     final safeQuery = AgentSafety.sanitizeText(query, maxLength: 80);
     final clampedSize = pageSize.clamp(1, 25);
     return Uri.https(
@@ -65,8 +85,7 @@ class OpenFoodFactsService {
         'action': 'process',
         'json': '1',
         'page_size': '$clampedSize',
-        'fields':
-            'code,product_name,brands,serving_size,serving_quantity,nutriments',
+        'fields': _searchFields,
       },
     );
   }
@@ -76,10 +95,6 @@ class OpenFoodFactsService {
   Future<FoodItem?> lookupBarcode(String rawBarcode) async {
     final barcode = rawBarcode.trim();
     if (!isValidBarcode(barcode)) return null;
-
-    if (kIsWeb && fetcher == null) {
-      return null;
-    }
 
     final uri = buildProductUri(barcode);
     String? rawJson;
@@ -108,6 +123,9 @@ class OpenFoodFactsService {
   }
 
   /// Searches Open Food Facts' global database (3.5M+ foods) by text query.
+  /// Queries the fast Search-a-licious endpoint first and only falls back to
+  /// `world.openfoodfacts.org/cgi/search.pl` if the primary endpoint fails or
+  /// returns a malformed envelope (never on a valid 0-hit `{"hits": []}`).
   /// Returns an empty list if offline, query is < 2 chars, or on error.
   Future<List<FoodItem>> searchFoods(
     String rawQuery, {
@@ -116,11 +134,22 @@ class OpenFoodFactsService {
     final query = AgentSafety.sanitizeText(rawQuery, maxLength: 80);
     if (query.length < 2) return const <FoodItem>[];
 
-    if (kIsWeb && fetcher == null) {
-      return const <FoodItem>[];
+    final primaryUri = buildSearchUri(query, pageSize: pageSize);
+    final primaryRaw = await _fetchSearchRaw(primaryUri);
+    if (primaryRaw != null) {
+      final parsed = _parseSearchJsonEnvelope(primaryRaw);
+      if (parsed != null) return parsed;
     }
 
-    final uri = buildSearchUri(query, pageSize: pageSize);
+    // Fall back to legacy cgi/search.pl only when primary failed or returned
+    // an invalid/non-JSON envelope.
+    final legacyUri = buildLegacySearchUri(query, pageSize: pageSize);
+    final legacyRaw = await _fetchSearchRaw(legacyUri);
+    if (legacyRaw == null) return const <FoodItem>[];
+    return _parseSearchJsonEnvelope(legacyRaw) ?? const <FoodItem>[];
+  }
+
+  Future<String?> _fetchSearchRaw(Uri uri) async {
     String? rawJson;
     try {
       rawJson = fetcher != null
@@ -137,15 +166,13 @@ class OpenFoodFactsService {
               userAgent: userAgent,
             );
     } catch (_) {
-      return const <FoodItem>[];
+      return null;
     }
-
-    if (rawJson == null || rawJson.isEmpty) return const <FoodItem>[];
+    if (rawJson == null || rawJson.isEmpty) return null;
     if (utf8.encode(rawJson).length > maxSearchResponseBytes) {
-      return const <FoodItem>[];
+      return null;
     }
-
-    return parseSearchJson(rawJson);
+    return rawJson;
   }
 
   /// Parses an Open Food Facts v2 JSON payload into a [FoodItem].
@@ -170,18 +197,25 @@ class OpenFoodFactsService {
     }
   }
 
-  /// Parses an Open Food Facts `/cgi/search.pl` JSON response into deduplicated
-  /// sanitized [FoodItem]s.
+  /// Parses an Open Food Facts search JSON response (supports both
+  /// Search-a-licious `hits` and legacy `/cgi/search.pl` `products`) into
+  /// deduplicated sanitized [FoodItem]s.
   static List<FoodItem> parseSearchJson(String rawJson) {
+    return _parseSearchJsonEnvelope(rawJson) ?? const <FoodItem>[];
+  }
+
+  /// Returns `null` when [rawJson] is not valid JSON or lacks a `hits`/`products`
+  /// list, distinguishing transport/gateway errors from a valid empty result set.
+  static List<FoodItem>? _parseSearchJsonEnvelope(String rawJson) {
     try {
       final decoded = jsonDecode(rawJson);
-      if (decoded is! Map<String, dynamic>) return const <FoodItem>[];
-      final products = decoded['products'];
-      if (products is! List) return const <FoodItem>[];
+      if (decoded is! Map<String, dynamic>) return null;
+      final rawList = decoded['hits'] ?? decoded['products'];
+      if (rawList is! List) return null;
 
       final results = <FoodItem>[];
       final seen = <String>{};
-      for (final raw in products) {
+      for (final raw in rawList) {
         if (raw is! Map<String, dynamic>) continue;
         final item = _parseProductMap(raw, category: 'Online');
         if (item == null) continue;
@@ -193,8 +227,33 @@ class OpenFoodFactsService {
       }
       return results;
     } catch (_) {
-      return const <FoodItem>[];
+      return null;
     }
+  }
+
+  static String _extractBrand(dynamic rawBrands) {
+    if (rawBrands is String) {
+      return AgentSafety.sanitizeText(
+        rawBrands.replaceFirst(_brandTagPrefixPattern, ''),
+        maxLength: 100,
+      );
+    }
+    if (rawBrands is List) {
+      final parts = <String>[];
+      for (final entry in rawBrands) {
+        if (entry is! String) continue;
+        final cleaned = AgentSafety.sanitizeText(
+          entry.trim().replaceFirst(_brandTagPrefixPattern, ''),
+          maxLength: 60,
+        );
+        if (cleaned.isNotEmpty) {
+          parts.add(cleaned);
+        }
+        if (parts.length >= 3) break;
+      }
+      return AgentSafety.sanitizeText(parts.join(', '), maxLength: 100);
+    }
+    return '';
   }
 
   static FoodItem? _parseProductMap(
@@ -202,21 +261,27 @@ class OpenFoodFactsService {
     String? explicitBarcode,
     required String category,
   }) {
-    final name = AgentSafety.sanitizeText(
-      product['product_name'] as String?,
+    final rawName = product['product_name'];
+    final rawNameEn = product['product_name_en'];
+    var name = AgentSafety.sanitizeText(
+      rawName is String ? rawName : null,
       maxLength: 120,
     );
+    if (name.isEmpty) {
+      name = AgentSafety.sanitizeText(
+        rawNameEn is String ? rawNameEn : null,
+        maxLength: 120,
+      );
+    }
     if (name.isEmpty) return null;
 
     final rawCode = explicitBarcode ?? (product['code']?.toString().trim() ?? '');
     final validBarcode = isValidBarcode(rawCode) ? rawCode : null;
 
-    final brand = AgentSafety.sanitizeText(
-      product['brands'] as String?,
-      maxLength: 100,
-    );
+    final brand = _extractBrand(product['brands']);
+    final rawServing = product['serving_size'];
     final rawServingSize = AgentSafety.sanitizeText(
-      product['serving_size'] as String?,
+      rawServing is String ? rawServing : null,
       maxLength: 64,
     );
     final servingQty = _parseNonNegativeDouble(product['serving_quantity']);
