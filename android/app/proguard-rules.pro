@@ -3,6 +3,10 @@
 # Keep IronIQ native Android entry points & MethodChannel bridge
 -keep class com.ironiq.ironiq_gym_app.MainActivity { *; }
 -keep class com.ironiq.ironiq_gym_app.TextFileReader { *; }
+-keep class com.ironiq.ironiq_gym_app.SupplementReminderManager { *; }
+-keep class com.ironiq.ironiq_gym_app.SupplementReminderLogic { *; }
+-keep class com.ironiq.ironiq_gym_app.SupplementReminderReceiver { *; }
+-keep class com.ironiq.ironiq_gym_app.SupplementBootReceiver { *; }
 
 # Keep Flutter engine & plugin channel classes
 -keep class io.flutter.app.** { *; }

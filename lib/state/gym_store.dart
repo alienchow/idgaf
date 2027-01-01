@@ -37,6 +37,10 @@ class NativeSupplementNotificationBridge extends SupplementNotificationBridge {
             );
 
   static bool _isTestOrHeadlessBinding() {
+    // BindingBase.debugBindingType() is only populated inside assert() in debug
+    // builds; in release/profile APKs it is always null. Never treat release
+    // builds as headless tests.
+    if (!kDebugMode) return false;
     final bindingType = BindingBase.debugBindingType();
     if (bindingType == null) return true;
     return bindingType.toString().contains('Test');
