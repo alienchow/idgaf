@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -1012,6 +1013,35 @@ class _NutritionScreenState extends State<NutritionScreen> {
               final testPushBtn = TextButton.icon(
                 key: Key('supp-test-push-btn-${s.id}'),
                 onPressed: () async {
+                  if (kIsWeb) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Push preview is available on Android devices.',
+                          ),
+                        ),
+                      );
+                    return;
+                  }
+                  final granted =
+                      await store.requestSupplementNotificationPermission();
+                  if (!granted) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Notification permission denied — enable Notifications for IDGAF in Android Settings.',
+                          ),
+                        ),
+                      );
+                    return;
+                  }
+                  await store.syncSupplementNotifications();
                   final sent = await store.sendTestSupplementNotification(s.id);
                   if (!context.mounted) return;
                   ScaffoldMessenger.of(context)
@@ -1021,7 +1051,7 @@ class _NutritionScreenState extends State<NutritionScreen> {
                         content: Text(
                           sent
                               ? 'Test reminder sent for ${s.name} — tap Mark Taken in shade!'
-                              : 'Push preview is available on Android devices.',
+                              : 'Enable Notifications for IDGAF in Android Settings to receive reminders.',
                         ),
                       ),
                     );
