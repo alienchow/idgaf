@@ -4734,6 +4734,65 @@ class GymStore extends ChangeNotifier {
     return true;
   }
 
+  /// Retroactively updates an existing body measurement / weigh-in entry.
+  /// Passing `null` for optional fields clears them; [sourceDevice] is preserved.
+  Future<BodyMetricEntry?> updateBodyMetric({
+    required String entryId,
+    required double weightKg,
+    double? bodyFatPercent,
+    double? skeletalMuscleMassKg,
+    int? visceralFatLevel,
+    DateTime? recordedAt,
+    String? notes,
+  }) async {
+    final idx = _bodyMetrics.indexWhere((m) => m.id == entryId);
+    if (idx == -1) return null;
+    if (!weightKg.isFinite || weightKg < 20.0 || weightKg > 350.0) {
+      throw ArgumentError('weightKg must be between 20 and 350 kg.');
+    }
+    if (bodyFatPercent != null &&
+        (!bodyFatPercent.isFinite ||
+            bodyFatPercent < 2.0 ||
+            bodyFatPercent > 70.0)) {
+      throw ArgumentError('bodyFatPercent must be between 2% and 70%.');
+    }
+    if (skeletalMuscleMassKg != null &&
+        (!skeletalMuscleMassKg.isFinite ||
+            skeletalMuscleMassKg < 5.0 ||
+            skeletalMuscleMassKg > 150.0 ||
+            skeletalMuscleMassKg > weightKg * 0.75)) {
+      throw ArgumentError(
+        'skeletalMuscleMassKg must be 5–150 kg and at most 75% of body weight.',
+      );
+    }
+
+    final existing = _bodyMetrics[idx];
+    final cleanNotes = notes?.trim();
+    final updated = BodyMetricEntry(
+      id: existing.id,
+      recordedAt: recordedAt ?? existing.recordedAt,
+      weightKg: double.parse(weightKg.toStringAsFixed(2)),
+      bodyFatPercent: bodyFatPercent != null
+          ? double.parse(bodyFatPercent.clamp(2.0, 70.0).toStringAsFixed(2))
+          : null,
+      skeletalMuscleMassKg: skeletalMuscleMassKg != null
+          ? double.parse(
+              skeletalMuscleMassKg.clamp(5.0, 150.0).toStringAsFixed(2),
+            )
+          : null,
+      visceralFatLevel: visceralFatLevel?.clamp(1, 30),
+      sourceDevice: existing.sourceDevice,
+      notes: cleanNotes != null && cleanNotes.isNotEmpty ? cleanNotes : null,
+    );
+
+    final next = [..._bodyMetrics]..[idx] = updated;
+    next.sort((a, b) => a.recordedAt.compareTo(b.recordedAt));
+    _bodyMetrics = _retainTail(next, AppStateSnapshot.maxImportedBodyMetrics);
+    notifyListeners();
+    await _persist();
+    return updated;
+  }
+
   /// Restores a previously deleted body metric entry (if not already present).
   Future<bool> restoreBodyMetric(BodyMetricEntry entry) async {
     if (entry.id.isEmpty || _bodyMetrics.any((m) => m.id == entry.id)) {
@@ -4758,6 +4817,85 @@ class GymStore extends ChangeNotifier {
     notifyListeners();
     await _persist();
     return true;
+  }
+
+  /// Retroactively updates a completed workout session (date, duration, title,
+  /// notes, exercises, sets/weights/reps/RPE) and persists.
+  Future<WorkoutSession?> updateWorkoutSession(WorkoutSession updated) async {
+    final idx = _sessions.indexWhere((s) => s.id == updated.id);
+    if (idx == -1) return null;
+    final existing = _sessions[idx];
+
+    final cleanDayName = updated.dayName.trim();
+    final cleanNotes = updated.notes?.trim();
+    final start = updated.startedAt;
+    DateTime? completed = updated.completedAt ?? existing.completedAt;
+    if (completed != null && completed.isBefore(start)) {
+      completed = start;
+    }
+
+    final sanitizedExercises = <WorkoutExerciseLog>[];
+    for (final exLog in updated.exercises) {
+      if (exLog.exerciseId.trim().isEmpty) continue;
+      final sanitizedSets = <SetEntry>[];
+      for (int i = 0; i < exLog.sets.length; i++) {
+        final s = exLog.sets[i];
+        final w = s.weightKg.isFinite ? s.weightKg.clamp(0.0, 1000.0) : 0.0;
+        final rpe = s.rpe != null && s.rpe!.isFinite
+            ? s.rpe!.clamp(1.0, 10.0)
+            : null;
+        sanitizedSets.add(
+          SetEntry(
+            id: s.id.isNotEmpty ? s.id : _uuid.v4(),
+            setNumber: i + 1,
+            weightKg: double.parse(w.toStringAsFixed(2)),
+            targetReps: s.targetReps.clamp(1, 100),
+            actualReps: s.actualReps?.clamp(0, 100),
+            rpe: rpe,
+            completed: s.completed,
+            isWarmup: s.isWarmup,
+            predictedWeightKg: s.predictedWeightKg,
+            predictedReps: s.predictedReps,
+            restSeconds: s.restSeconds?.clamp(0, 600),
+            comment: s.comment?.trim().isEmpty == true ? null : s.comment?.trim(),
+          ),
+        );
+      }
+      sanitizedExercises.add(
+        WorkoutExerciseLog(
+          id: exLog.id.isNotEmpty ? exLog.id : _uuid.v4(),
+          exerciseId: exLog.exerciseId,
+          sets: sanitizedSets,
+          desiredReps: exLog.desiredReps.clamp(1, 50),
+          notes: exLog.notes?.trim().isEmpty == true ? null : exLog.notes?.trim(),
+          swappedFromExerciseId: exLog.swappedFromExerciseId,
+        ),
+      );
+    }
+
+    final nextSession = WorkoutSession(
+      id: existing.id,
+      routineId: updated.routineId.isNotEmpty
+          ? updated.routineId
+          : existing.routineId,
+      trainingDayId: updated.trainingDayId.isNotEmpty
+          ? updated.trainingDayId
+          : existing.trainingDayId,
+      dayName: cleanDayName.isNotEmpty ? cleanDayName : existing.dayName,
+      startedAt: start,
+      completedAt: completed,
+      warmupCardio: updated.warmupCardio,
+      postCardio: updated.postCardio,
+      exercises: sanitizedExercises,
+      notes: cleanNotes != null && cleanNotes.isNotEmpty ? cleanNotes : null,
+    );
+
+    final next = [..._sessions]..[idx] = nextSession;
+    next.sort((a, b) => a.startedAt.compareTo(b.startedAt));
+    _sessions = _retainTail(next, AppStateSnapshot.maxImportedSessions);
+    notifyListeners();
+    await _persist();
+    return nextSession;
   }
 
   /// Restores a previously deleted workout session (if not already present).

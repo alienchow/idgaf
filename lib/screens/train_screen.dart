@@ -12,6 +12,7 @@ import '../theme/ironiq_theme.dart';
 import '../widgets/active_exercise_card.dart';
 import '../widgets/cardio_timer_card.dart';
 import '../widgets/exercise_picker_sheet.dart';
+import '../widgets/history_editor_sheets.dart';
 import '../widgets/qr_body_scanner_sheet.dart';
 import '../widgets/rest_timer_bar.dart';
 import '../widgets/store_scope.dart';
@@ -547,6 +548,8 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
       IconData icon,
       Color badgeBg,
       Color badgeFg,
+      WorkoutSession? session,
+      BodyMetricEntry? metric,
     })>[];
 
     for (final s in store.sessions.reversed.take(3)) {
@@ -562,6 +565,8 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
         icon: Icons.fitness_center_rounded,
         badgeBg: IronIQPalette.of(context).semanticSuccessTint,
         badgeFg: IronIQPalette.of(context).semanticSuccess,
+        session: s,
+        metric: null,
       ));
     }
     for (final m in store.bodyMetrics.reversed.take(2)) {
@@ -580,6 +585,8 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
         icon: Icons.qr_code_2_rounded,
         badgeBg: IronIQPalette.of(context).iconContainer,
         badgeFg: IronIQPalette.of(context).inkPrimary,
+        session: null,
+        metric: m,
       ));
     }
     activities.sort((a, b) => b.date.compareTo(a.date));
@@ -1001,15 +1008,30 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
                 // 4. Recent Activity Ledger (Apple Card transaction-list style)
                 if (topActivities.isNotEmpty) ...[
                   const SizedBox(height: 16),
-                  Text(
-                    'Recent Activity',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: IronIQPalette.of(context).inkSecondary,
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Recent Activity',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: IronIQPalette.of(context).inkSecondary,
+                          ),
+                        ),
+                      ),
+                      if (widget.onNavigateToTab != null)
+                        TextButton(
+                          onPressed: () => widget.onNavigateToTab!.call(3),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(44, 32),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          child: const Text('History'),
+                        ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 4),
                   Container(
                     key: const Key('recent-activity-ledger'),
                     decoration: IronIQPalette.of(context).cardDecoration(),
@@ -1023,64 +1045,97 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
                         final isLast = entry.key == topActivities.length - 1;
                         return Column(
                           children: [
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 11),
-                              child: Row(
-                                children: [
-                                  IronIQPalette.of(context).iconBadge(
-                                    item.icon,
-                                    size: 36,
-                                    iconSize: 18,
-                                    backgroundColor: item.badgeBg,
-                                    iconColor: item.badgeFg,
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
+                            InkWell(
+                              key: Key(
+                                item.session != null
+                                    ? 'recent-workout-${item.session!.id}'
+                                    : 'recent-metric-${item.metric!.id}',
+                              ),
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () {
+                                if (item.session != null) {
+                                  showWorkoutSessionEditorSheet(
+                                    context,
+                                    store,
+                                    item.session!,
+                                  );
+                                } else if (item.metric != null) {
+                                  showBodyMetricEditorSheet(
+                                    context,
+                                    store,
+                                    existing: item.metric!,
+                                  );
+                                }
+                              },
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 11),
+                                child: Row(
+                                  children: [
+                                    IronIQPalette.of(context).iconBadge(
+                                      item.icon,
+                                      size: 36,
+                                      iconSize: 18,
+                                      backgroundColor: item.badgeBg,
+                                      iconColor: item.badgeFg,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            item.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 14.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: IronIQPalette.of(context)
+                                                  .inkPrimary,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 1),
+                                          Text(
+                                            item.subtitle,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: IronIQTheme.bodySecondary
+                                                .copyWith(fontSize: 12),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Column(
                                       crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                                          CrossAxisAlignment.end,
                                       children: [
                                         Text(
-                                          item.title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 14.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: IronIQPalette.of(context).inkPrimary,
+                                          item.trailing,
+                                          style: IronIQTheme.tabularNumeric
+                                              .copyWith(fontSize: 14),
+                                        ),
+                                        if (item.trailingSub != null)
+                                          Text(
+                                            item.trailingSub!,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: IronIQPalette.of(context)
+                                                  .inkMuted,
+                                            ),
                                           ),
-                                        ),
-                                        const SizedBox(height: 1),
-                                        Text(
-                                          item.subtitle,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: IronIQTheme.bodySecondary
-                                              .copyWith(fontSize: 12),
-                                        ),
                                       ],
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.end,
-                                    children: [
-                                      Text(
-                                        item.trailing,
-                                        style: IronIQTheme.tabularNumeric
-                                            .copyWith(fontSize: 14),
-                                      ),
-                                      if (item.trailingSub != null)
-                                        Text(
-                                          item.trailingSub!,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            color: IronIQPalette.of(context).inkMuted,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ],
+                                    const SizedBox(width: 4),
+                                    Icon(
+                                      Icons.chevron_right_rounded,
+                                      size: 18,
+                                      color: IronIQPalette.of(context).inkMuted,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                             if (!isLast) const Divider(),
