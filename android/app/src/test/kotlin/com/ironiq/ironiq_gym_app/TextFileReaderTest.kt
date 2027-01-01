@@ -264,4 +264,29 @@ class TextFileReaderTest {
             TextFileReader.readUtf8Bounded(ByteArrayInputStream(oversized), 128)
         }
     }
+
+    @Test
+    fun sanitizeMimeTypeAcceptsConcreteTypesAndFallsBackOnWildcardsOrInvalid() {
+        assertEquals("application/json", TextFileReader.sanitizeMimeType("application/json"))
+        assertEquals("text/plain", TextFileReader.sanitizeMimeType("text/plain"))
+        assertEquals("application/json", TextFileReader.sanitizeMimeType("*/*"))
+        assertEquals("application/json", TextFileReader.sanitizeMimeType("text/*"))
+        assertEquals("application/json", TextFileReader.sanitizeMimeType("bad mime"))
+        assertEquals("application/json", TextFileReader.sanitizeMimeType(null))
+    }
+
+    @Test
+    fun writeUtf8BoundedWritesUtf8AndEnforcesCap() {
+        val out = java.io.ByteArrayOutputStream()
+        val payload = "{\"ok\":true,\"note\":\"café\"}"
+        val written = TextFileReader.writeUtf8Bounded(out, payload, 1024)
+        assertEquals(payload.toByteArray(Charsets.UTF_8).size, written)
+        assertEquals(payload, out.toString(Charsets.UTF_8.name()))
+
+        val oversizedOut = java.io.ByteArrayOutputStream()
+        assertThrows(TextFileReader.FileTooLargeException::class.java) {
+            TextFileReader.writeUtf8Bounded(oversizedOut, "x".repeat(129), 128)
+        }
+        assertEquals(0, oversizedOut.size())
+    }
 }

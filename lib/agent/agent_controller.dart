@@ -600,15 +600,15 @@ class AgentController {
         AgentToolSchema(
           name: 'batch',
           description:
-              'Queue 1..25 mutating commands for 1-tap user confirmation in Coach AI Inbox (or execute read-only batches immediately).',
+              'Queue 1..100 mutating commands for 1-tap user confirmation in Coach AI Inbox (or execute read-only batches immediately).',
           parameters: {
             'ops':
-                'List<{command, args?}> or JSON-encoded array string (required, 1..25 ops)',
+                'List<{command, args?}> or JSON-encoded array string (required, 1..100 ops)',
             'stopOnError': 'bool (optional, default false)',
           },
           mutatesState: true,
           safetyBounds:
-              '1..25 operations per batch; mutating batches require Inbox approval and support 1-tap revert; nested batch calls, governance commands (approve/reject/ignore/revert), unknown op keys, and forbidden keys are rejected fail-fast',
+              '1..100 operations per batch; mutating batches require Inbox approval and support 1-tap revert; nested batch calls, governance commands (approve/reject/ignore/revert), unknown op keys, and forbidden keys are rejected fail-fast',
         ),
       ];
 

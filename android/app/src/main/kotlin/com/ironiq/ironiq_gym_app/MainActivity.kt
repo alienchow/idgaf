@@ -24,6 +24,7 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_CODE_PICK_TEXT_FILE = 41021
         private const val REQUEST_CODE_PICK_IMAGE_FILE = 41022
         private const val REQUEST_CODE_POST_NOTIFICATIONS = 41023
+        private const val REQUEST_CODE_SAVE_TEXT_FILE = 41024
     }
 
     private data class DocumentMetadata(
@@ -36,6 +37,8 @@ class MainActivity : FlutterActivity() {
     private var pendingFileResult: MethodChannel.Result? = null
     private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private var pendingMaxBytes: Int = TextFileReader.DEFAULT_MAX_BYTES
+    private var pendingSaveContent: String? = null
+    private var pendingSaveFileName: String = "idgaf-export.json"
     private val fileIoExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -56,6 +59,22 @@ class MainActivity : FlutterActivity() {
                 TextFileReader.METHOD_PICK_IMAGE_FILE -> {
                     val maxBytes = TextFileReader.clampImageMaxBytes(call.argument<Any?>("maxBytes"))
                     launchImageFilePicker(maxBytes, result)
+                }
+                TextFileReader.METHOD_SAVE_TEXT_FILE -> {
+                    val fileName = TextFileReader.sanitizeDisplayName(
+                        call.argument<Any?>("fileName") as? String,
+                        fallback = "idgaf-export.json",
+                    )
+                    val content = call.argument<Any?>("content") as? String
+                    val mimeType = TextFileReader.sanitizeMimeType(
+                        call.argument<Any?>("mimeType") as? String,
+                        fallback = "application/json",
+                    )
+                    if (content == null) {
+                        result.error("INVALID_ARGS", "Missing file content to save.", null)
+                    } else {
+                        launchTextFileSaver(fileName, content, mimeType, result)
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -136,6 +155,7 @@ class MainActivity : FlutterActivity() {
         supplementsChannel = null
         SupplementReminderManager.setLiveMarkTakenListener(null)
         pendingFileResult = null
+        pendingSaveContent = null
         pendingNotificationPermissionResult = null
         val cacheDir = applicationContext.cacheDir
         runCacheCleanupAsync { TextFileReader.sweepQrCacheFiles(cacheDir) }
@@ -144,6 +164,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         pendingFileResult = null
+        pendingSaveContent = null
         pendingNotificationPermissionResult = null
         SupplementReminderManager.setLiveMarkTakenListener(null)
         fileIoExecutor.shutdownNow()
@@ -256,6 +277,38 @@ class MainActivity : FlutterActivity() {
         launchPickerIntent(intent, REQUEST_CODE_PICK_IMAGE_FILE, result)
     }
 
+    private fun launchTextFileSaver(
+        fileName: String,
+        content: String,
+        mimeType: String,
+        result: MethodChannel.Result,
+    ) {
+        if (pendingFileResult != null) {
+            result.error("PICKER_BUSY", "A file picker request is already in progress.", null)
+            return
+        }
+        val byteLen = content.toByteArray(Charsets.UTF_8).size
+        if (byteLen > TextFileReader.MAX_ALLOWED_BYTES) {
+            result.error(
+                "FILE_TOO_LARGE",
+                "File content exceeds the ${TextFileReader.formatByteLimit(TextFileReader.MAX_ALLOWED_BYTES)} limit.",
+                null,
+            )
+            return
+        }
+
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mimeType
+            putExtra(Intent.EXTRA_TITLE, fileName)
+        }
+
+        pendingFileResult = result
+        pendingSaveContent = content
+        pendingSaveFileName = fileName
+        launchPickerIntent(intent, REQUEST_CODE_SAVE_TEXT_FILE, result)
+    }
+
     private fun launchPickerIntent(
         intent: Intent,
         requestCode: Int,
@@ -294,7 +347,8 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Android API; FlutterActivity still routes SAF results here")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != REQUEST_CODE_PICK_TEXT_FILE &&
-            requestCode != REQUEST_CODE_PICK_IMAGE_FILE
+            requestCode != REQUEST_CODE_PICK_IMAGE_FILE &&
+            requestCode != REQUEST_CODE_SAVE_TEXT_FILE
         ) {
             @Suppress("DEPRECATION")
             super.onActivityResult(requestCode, resultCode, data)
@@ -312,6 +366,65 @@ class MainActivity : FlutterActivity() {
         if (!ContentResolver.SCHEME_CONTENT.equals(uri.scheme, ignoreCase = true)) {
             resolvePendingFileResult(callback) {
                 it.error("READ_ERROR", "Unsupported file source.", null)
+            }
+            return
+        }
+
+        if (requestCode == REQUEST_CODE_SAVE_TEXT_FILE) {
+            val contentToSave = pendingSaveContent
+            val fallbackName = pendingSaveFileName
+            if (contentToSave == null) {
+                resolvePendingFileResult(callback) {
+                    it.error("WRITE_ERROR", "Missing file content to save.", null)
+                }
+                return
+            }
+            val resolver = applicationContext.contentResolver
+            val appDataDir = applicationContext.applicationInfo.dataDir
+            try {
+                fileIoExecutor.execute {
+                    try {
+                        val afd = try {
+                            resolver.openAssetFileDescriptor(uri, "wt")
+                        } catch (_: Exception) {
+                            resolver.openAssetFileDescriptor(uri, "w")
+                        }
+                        val wrote = afd?.use { descriptor ->
+                            verifySafeExternalFd(descriptor.parcelFileDescriptor.fd, appDataDir)
+                            descriptor.createOutputStream().use { out ->
+                                TextFileReader.writeUtf8Bounded(out, contentToSave)
+                            }
+                            true
+                        } ?: false
+                        if (!wrote) {
+                            resolvePendingFileResult(callback) {
+                                it.error("WRITE_ERROR", "Unable to open destination file for writing.", null)
+                            }
+                            return@execute
+                        }
+                        val savedName = queryDocumentMetadata(resolver, uri).displayName
+                            .ifBlank { fallbackName }
+                        resolvePendingFileResult(callback) {
+                            it.success(mapOf("fileName" to savedName))
+                        }
+                    } catch (e: TextFileReader.FileTooLargeException) {
+                        resolvePendingFileResult(callback) {
+                            it.error(
+                                "FILE_TOO_LARGE",
+                                e.message ?: "File content exceeds the maximum allowed size.",
+                                null,
+                            )
+                        }
+                    } catch (_: Exception) {
+                        resolvePendingFileResult(callback) {
+                            it.error("WRITE_ERROR", "Failed to save the JSON file.", null)
+                        }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                resolvePendingFileResult(callback) {
+                    it.error("PICKER_CANCELLED", "File save was interrupted.", null)
+                }
             }
             return
         }
@@ -509,6 +622,7 @@ class MainActivity : FlutterActivity() {
                 return@runOnUiThread
             }
             pendingFileResult = null
+            pendingSaveContent = null
             if (!isDestroyed && !isFinishing && filesChannel != null) {
                 block(expected)
             } else {

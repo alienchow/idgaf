@@ -6,16 +6,18 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.io.OutputStream
 
 /**
- * Pure-Kotlin helper for bounded UTF-8 text file reading, bounded QR image
- * copying, and argument sanitization for the native Android Storage Access
- * Framework file picker.
+ * Pure-Kotlin helper for bounded UTF-8 text file reading/writing, bounded QR
+ * image copying, and argument sanitization for the native Android Storage
+ * Access Framework file picker.
  */
 object TextFileReader {
     const val CHANNEL_NAME = "com.ironiq.ironiq_gym_app/files"
     const val METHOD_PICK_TEXT_FILE = "pickTextFile"
     const val METHOD_PICK_IMAGE_FILE = "pickImageFile"
+    const val METHOD_SAVE_TEXT_FILE = "saveTextFile"
     const val QR_CACHE_PREFIX = "qr_import_"
     const val MIN_MAX_BYTES = 1
     const val DEFAULT_MAX_BYTES = 5 * 1024 * 1024 // 5 MiB (matches AppStateSnapshot.maxImportBytes)
@@ -253,5 +255,32 @@ object TextFileReader {
         }
 
         return stripUtf8Bom(out.toString(Charsets.UTF_8.name()))
+    }
+
+    fun sanitizeMimeType(raw: String?, fallback: String = "application/json"): String {
+        val candidate = raw?.trim() ?: return fallback
+        if (candidate.isEmpty() || candidate.length > 128) return fallback
+        if (candidate.contains('*')) return fallback
+        return if (MIME_TYPE_REGEX.matches(candidate)) candidate else fallback
+    }
+
+    /**
+     * Writes [text] as UTF-8 bytes into [output], enforcing [maxBytes] so
+     * oversized exports fail fast with [FileTooLargeException].
+     */
+    @Throws(IOException::class)
+    fun writeUtf8Bounded(
+        output: OutputStream,
+        text: String,
+        maxBytes: Int = MAX_ALLOWED_BYTES,
+    ): Int {
+        val cap = maxBytes.coerceIn(MIN_MAX_BYTES, MAX_ALLOWED_BYTES)
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        if (bytes.size > cap) {
+            throw FileTooLargeException(cap)
+        }
+        output.write(bytes)
+        output.flush()
+        return bytes.size
     }
 }

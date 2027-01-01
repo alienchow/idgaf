@@ -51,3 +51,37 @@ Future<PickedTextFile?> pickTextFile({
     );
   }
 }
+
+Future<String?> saveTextFile({
+  required String suggestedFileName,
+  required String content,
+  required String mimeType,
+}) async {
+  try {
+    final result = await _filesChannel.invokeMapMethod<String, dynamic>(
+      'saveTextFile',
+      <String, Object>{
+        'fileName': suggestedFileName,
+        'content': content,
+        'mimeType': mimeType,
+      },
+    );
+    if (result == null) return null;
+    final rawName = result['fileName'];
+    return (rawName is String && rawName.trim().isNotEmpty)
+        ? rawName.trim()
+        : suggestedFileName;
+  } on MissingPluginException {
+    throw const TextFilePickerException(
+      'UNSUPPORTED',
+      'File saving is unavailable on this platform. Use Copy instead.',
+    );
+  } on PlatformException catch (e) {
+    throw TextFilePickerException(
+      e.code,
+      (e.message != null && e.message!.trim().isNotEmpty)
+          ? e.message!.trim()
+          : 'Could not save the file.',
+    );
+  }
+}

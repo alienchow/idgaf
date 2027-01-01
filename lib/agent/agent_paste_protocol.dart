@@ -71,12 +71,12 @@ class AgentPasteExecutionResult {
 ///   pending approval card in the Coach AI Inbox — nothing mutates silently
 ///   on paste.
 /// - Forbidden keys (`__proto__`, `constructor`, `prototype`), nested `batch`,
-///   `approve_proposal`, unknown keys, and >25 ops are rejected fail-fast.
+///   `approve_proposal`, unknown keys, and >100 ops are rejected fail-fast.
 class AgentPasteProtocol {
   AgentPasteProtocol._();
 
   static const String protocolVersion = 'idgaf-agent-v2';
-  static const int maxInputLength = 131072; // 128 KiB
+  static const int maxInputLength = 2 * 1024 * 1024; // 2 MiB
   static const int _maxNestingDepth = 32;
   static const Set<String> _allowedOpKeys = {'command', 'args'};
   static const Set<String> _allowedEnvelopeKeys = {
@@ -111,7 +111,7 @@ class AgentPasteProtocol {
     if (rawText.length > maxInputLength) {
       return const AgentPasteExecutionResult(
         ok: false,
-        error: 'Pasted input exceeds maximum allowed size (128 KiB).',
+        error: 'Input exceeds maximum allowed size (2 MB).',
       );
     }
     final trimmed = rawText.trim();

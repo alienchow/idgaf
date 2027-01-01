@@ -1,16 +1,21 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../agent/agent_paste_protocol.dart';
 import '../state/gym_store.dart';
+import '../storage/text_file_picker.dart';
 import '../theme/ironiq_theme.dart';
 import '../widgets/store_scope.dart';
 
-/// Dedicated full-screen workspace for the universal Copy-Paste Agent Bridge.
+/// Dedicated full-screen workspace for the universal Copy-Paste & JSON File
+/// Agent Bridge.
 ///
-/// Users copy a live app state snapshot into any external AI chat (Gemini,
-/// Claude, ChatGPT), paste back JSON queries or action batches, copy query
-/// outputs in 1 tap, and review any queued mutations inside the Coach Inbox.
+/// Users copy or save a live app state snapshot into any external AI chat
+/// (Gemini, Claude, ChatGPT), paste or import a `.json` file of queries or
+/// action batches, copy or save query outputs as `.json`, and review any queued
+/// mutations inside the Coach Inbox.
 class AgentBridgeScreen extends StatefulWidget {
   const AgentBridgeScreen({
     super.key,
@@ -26,9 +31,16 @@ class AgentBridgeScreen extends StatefulWidget {
 }
 
 class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
+  static const int _maxPreviewChars = 65536;
+
   final TextEditingController _inputCtrl = TextEditingController();
   bool _isCopyingState = false;
+  bool _isSavingState = false;
+  bool _isImportingJson = false;
+  bool _isSavingOutput = false;
   bool _isRunning = false;
+  String? _importedFileName;
+  String? _importedFileContent;
   String? _error;
   AgentPasteExecutionResult? _lastResult;
 
@@ -40,6 +52,10 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
 
   void _onInputChanged() {
     if (!mounted) return;
+    if (_inputCtrl.text.isNotEmpty && _importedFileContent != null) {
+      _importedFileName = null;
+      _importedFileContent = null;
+    }
     setState(() {});
   }
 
@@ -48,6 +64,14 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
     _inputCtrl.removeListener(_onInputChanged);
     _inputCtrl.dispose();
     super.dispose();
+  }
+
+  String _todayStamp() {
+    final now = DateTime.now();
+    final y = now.year.toString().padLeft(4, '0');
+    final m = now.month.toString().padLeft(2, '0');
+    final d = now.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
   }
 
   Future<void> _copyAppState(GymStore store) async {
@@ -83,8 +107,48 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
     }
   }
 
+  Future<void> _saveAppStateJson(GymStore store) async {
+    if (_isSavingState) return;
+    setState(() => _isSavingState = true);
+    try {
+      final snapshotRes = await store.agentController.executeCommand(
+        'get_full_snapshot',
+        const {},
+      );
+      final jsonStr = const JsonEncoder.withIndent('  ').convert(
+        snapshotRes.data ?? snapshotRes.toJson(),
+      );
+      final savedName = await TextFilePicker.saveJson(
+        suggestedFileName: 'idgaf-state-${_todayStamp()}.json',
+        content: jsonStr,
+      );
+      if (!mounted || savedName == null) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('Saved app state to $savedName')),
+        );
+    } on TextFilePickerException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Could not save app state JSON.')),
+        );
+    } finally {
+      if (mounted) {
+        setState(() => _isSavingState = false);
+      }
+    }
+  }
+
   Future<void> _pasteFromClipboard() async {
-    if (_isRunning) return;
+    if (_isRunning || _isImportingJson) return;
     String? text;
     try {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
@@ -101,8 +165,65 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
         );
       return;
     }
+    _importedFileName = null;
+    _importedFileContent = null;
     _inputCtrl.text = text;
     setState(() {
+      _error = null;
+    });
+  }
+
+  Future<void> _importJsonFile() async {
+    if (_isRunning || _isImportingJson) return;
+    setState(() {
+      _isImportingJson = true;
+      _error = null;
+    });
+    try {
+      final picked = await TextFilePicker.pickJson(
+        maxBytes: AgentPasteProtocol.maxInputLength,
+      );
+      if (!mounted || picked == null) return;
+      if (picked.content.trim().isEmpty) {
+        setState(() {
+          _error = 'Selected JSON file is empty.';
+        });
+        return;
+      }
+      _inputCtrl.clear();
+      setState(() {
+        _importedFileName = picked.fileName;
+        _importedFileContent = picked.content;
+        _error = null;
+      });
+      final sizeLabel = TextFilePicker.formatByteLimit(
+        TextFilePicker.utf8ByteLength(picked.content),
+      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Loaded ${picked.fileName} ($sizeLabel) — tap Run to execute.'),
+          ),
+        );
+    } on TextFilePickerException catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Failed to import JSON file.');
+    } finally {
+      if (mounted) {
+        setState(() => _isImportingJson = false);
+      }
+    }
+  }
+
+  void _clearImportedFile() {
+    if (_isRunning) return;
+    setState(() {
+      _importedFileName = null;
+      _importedFileContent = null;
       _error = null;
     });
   }
@@ -111,6 +232,8 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
     if (_isRunning) return;
     _inputCtrl.clear();
     setState(() {
+      _importedFileName = null;
+      _importedFileContent = null;
       _error = null;
       _lastResult = null;
     });
@@ -123,9 +246,10 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
       _error = null;
     });
     try {
+      final rawPayload = _importedFileContent ?? _inputCtrl.text;
       final result = await AgentPasteProtocol.executePastedInput(
         store.agentController,
-        _inputCtrl.text,
+        rawPayload,
       );
       if (!mounted) return;
       setState(() {
@@ -161,6 +285,39 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
       );
   }
 
+  Future<void> _saveOutputJson(String output) async {
+    if (_isSavingOutput) return;
+    setState(() => _isSavingOutput = true);
+    try {
+      final savedName = await TextFilePicker.saveJson(
+        suggestedFileName: 'idgaf-output-${_todayStamp()}.json',
+        content: output,
+      );
+      if (!mounted || savedName == null) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('Saved output to $savedName')),
+        );
+    } on TextFilePickerException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Could not save output JSON.')),
+        );
+    } finally {
+      if (mounted) {
+        setState(() => _isSavingOutput = false);
+      }
+    }
+  }
+
   void _openCoachInbox() {
     if (widget.onOpenCoachInbox != null) {
       widget.onOpenCoachInbox!();
@@ -173,7 +330,9 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
   Widget build(BuildContext context) {
     final store = GymStoreScope.of(context);
     final p = IronIQPalette.of(context);
-    final hasInput = _inputCtrl.text.trim().isNotEmpty;
+    final hasInput = _inputCtrl.text.trim().isNotEmpty ||
+        (_importedFileContent != null &&
+            _importedFileContent!.trim().isNotEmpty);
     final result = _lastResult;
 
     return Scaffold(
@@ -304,37 +463,93 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
                       ),
                     ),
                     const SizedBox(height: 14),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 48,
-                      child: OutlinedButton.icon(
-                        key: const Key('agent-copy-state-btn'),
-                        onPressed:
-                            _isCopyingState ? null : () => _copyAppState(store),
-                        style: OutlinedButton.styleFrom(
-                          backgroundColor: p.surfaceCard,
-                          foregroundColor: p.inkPrimary,
-                          side: BorderSide(color: p.borderStrong, width: 1.0),
-                          shape: const StadiumBorder(),
-                          textStyle: const TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w600,
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: SizedBox(
+                            height: 48,
+                            child: OutlinedButton.icon(
+                              key: const Key('agent-copy-state-btn'),
+                              onPressed: _isCopyingState || _isSavingState
+                                  ? null
+                                  : () => _copyAppState(store),
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor: p.surfaceCard,
+                                foregroundColor: p.inkPrimary,
+                                side: BorderSide(
+                                  color: p.borderStrong,
+                                  width: 1.0,
+                                ),
+                                shape: const StadiumBorder(),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                textStyle: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.content_copy_rounded,
+                                size: 17,
+                              ),
+                              label: Semantics(
+                                label:
+                                    'Copy full app state snapshot to clipboard',
+                                excludeSemantics: true,
+                                child: Text(
+                                  _isCopyingState
+                                      ? 'Copying…'
+                                      : 'Copy App State',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
-                        icon: const Icon(Icons.content_copy_rounded, size: 18),
-                        label: Semantics(
-                          label: 'Copy full app state snapshot to clipboard',
-                          excludeSemantics: true,
-                          child: Text(
-                            _isCopyingState
-                                ? 'Copying State…'
-                                : 'Copy App State',
-                            maxLines: 1,
-                            softWrap: false,
-                            overflow: TextOverflow.ellipsis,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: SizedBox(
+                            height: 48,
+                            child: OutlinedButton.icon(
+                              key: const Key('agent-save-state-btn'),
+                              onPressed: _isSavingState || _isCopyingState
+                                  ? null
+                                  : () => _saveAppStateJson(store),
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor: p.surfaceCard,
+                                foregroundColor: p.inkPrimary,
+                                side: BorderSide(
+                                  color: p.borderStrong,
+                                  width: 1.0,
+                                ),
+                                shape: const StadiumBorder(),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                textStyle: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.save_alt_rounded,
+                                size: 17,
+                              ),
+                              label: Text(
+                                _isSavingState ? 'Saving…' : 'Save .json',
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ),
                   ],
                 ),
@@ -374,7 +589,7 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                'Paste Agent Reply',
+                                'Paste or Import JSON',
                                 style: IronIQTheme.cardTitle.copyWith(
                                   color: p.inkPrimary,
                                   fontSize: 15.5,
@@ -401,19 +616,87 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Text(
-                      'Paste JSON queries or actions from Gemini, Claude, or ChatGPT. Queries return copyable output; changes queue in Coach Inbox for your approval.',
+                      'Paste JSON or import a .json file (up to 2 MB / 100 ops). Queries return output; changes queue in Coach Inbox.',
                       style: IronIQTheme.bodySecondary.copyWith(
                         color: p.inkSecondary,
-                        height: 1.4,
+                        height: 1.35,
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    if (_importedFileContent != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        key: const Key('agent-imported-file-banner'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: p.accentSignalTint,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: p.accentSignal.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.description_outlined,
+                              size: 18,
+                              color: p.accentSignal,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _importedFileName ?? 'imported.json',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.inkPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${TextFilePicker.formatByteLimit(TextFilePicker.utf8ByteLength(_importedFileContent!))} loaded — tap Run to execute',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: p.inkSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              key: const Key('agent-clear-imported-file-btn'),
+                              tooltip: 'Remove imported file',
+                              constraints: const BoxConstraints(
+                                minWidth: 36,
+                                minHeight: 36,
+                              ),
+                              icon: Icon(
+                                Icons.close_rounded,
+                                size: 18,
+                                color: p.inkSecondary,
+                              ),
+                              onPressed: _isRunning ? null : _clearImportedFile,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
                     TextField(
                       key: const Key('agent-paste-input'),
                       controller: _inputCtrl,
-                      minLines: 5,
+                      minLines: 4,
                       maxLines: 10,
                       enabled: !_isRunning,
                       style: TextStyle(
@@ -423,8 +706,9 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
                         color: p.inkPrimary,
                       ),
                       decoration: InputDecoration(
-                        hintText:
-                            '{"command": "get_full_snapshot", "args": {}}',
+                        hintText: _importedFileContent != null
+                            ? 'JSON file loaded above. Type or paste here to override.'
+                            : '{"command": "get_full_snapshot", "args": {}}',
                         hintStyle: TextStyle(
                           fontFamily: 'monospace',
                           fontSize: 12.5,
@@ -465,8 +749,9 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
                             height: 48,
                             child: OutlinedButton.icon(
                               key: const Key('agent-paste-btn'),
-                              onPressed:
-                                  _isRunning ? null : _pasteFromClipboard,
+                              onPressed: _isRunning || _isImportingJson
+                                  ? null
+                                  : _pasteFromClipboard,
                               style: OutlinedButton.styleFrom(
                                 backgroundColor: p.surfaceCard,
                                 foregroundColor: p.inkPrimary,
@@ -476,12 +761,12 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
                                 ),
                                 shape: const StadiumBorder(),
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
+                                  horizontal: 8,
                                 ),
                               ),
                               icon: const Icon(
                                 Icons.content_paste_rounded,
-                                size: 18,
+                                size: 16,
                               ),
                               label: const Text(
                                 'Paste',
@@ -489,33 +774,73 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
                                 softWrap: false,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 14,
+                                  fontSize: 13,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 6),
                         Expanded(
-                          flex: 3,
+                          flex: 2,
+                          child: SizedBox(
+                            height: 48,
+                            child: OutlinedButton.icon(
+                              key: const Key('agent-import-json-btn'),
+                              onPressed: _isRunning || _isImportingJson
+                                  ? null
+                                  : _importJsonFile,
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor: p.surfaceCard,
+                                foregroundColor: p.inkPrimary,
+                                side: BorderSide(
+                                  color: p.borderStrong,
+                                  width: 1.0,
+                                ),
+                                shape: const StadiumBorder(),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.upload_file_rounded,
+                                size: 16,
+                              ),
+                              label: Text(
+                                _isImportingJson ? 'Loading…' : 'Import',
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          flex: 2,
                           child: SizedBox(
                             height: 48,
                             child: FilledButton.icon(
                               key: const Key('agent-run-btn'),
-                              onPressed:
-                                  _isRunning ? null : () => _runProtocol(store),
+                              onPressed: _isRunning || _isImportingJson
+                                  ? null
+                                  : () => _runProtocol(store),
                               style: FilledButton.styleFrom(
                                 backgroundColor: p.accentSignal,
                                 foregroundColor: Colors.white,
                                 shape: const StadiumBorder(),
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
+                                  horizontal: 10,
                                 ),
                               ),
                               icon: const Icon(
                                 Icons.play_arrow_rounded,
-                                size: 20,
+                                size: 18,
                               ),
                               label: Text(
                                 _isRunning ? 'Running…' : 'Run',
@@ -523,7 +848,7 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
                                 softWrap: false,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  fontSize: 14.5,
+                                  fontSize: 13.5,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
@@ -673,83 +998,163 @@ class _AgentBridgeScreenState extends State<AgentBridgeScreen> {
               // Agent Output Box (Read Query Results)
               if (result != null && result.hasReadOutput) ...[
                 const SizedBox(height: 14),
-                Container(
-                  key: const Key('agent-output-box'),
-                  width: double.infinity,
-                  decoration: p.cardDecoration(),
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+                Builder(
+                  builder: (context) {
+                    final fullOutput = result.readOutputJson!;
+                    final byteLen = TextFilePicker.utf8ByteLength(fullOutput);
+                    final isTruncatedPreview =
+                        fullOutput.length > _maxPreviewChars;
+                    final previewText = isTruncatedPreview
+                        ? fullOutput.substring(0, _maxPreviewChars)
+                        : fullOutput;
+                    return Container(
+                      key: const Key('agent-output-box'),
+                      width: double.infinity,
+                      decoration: p.cardDecoration(),
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(
-                            child: Text(
-                              'Agent Output',
-                              style: IronIQTheme.cardTitle.copyWith(
-                                color: p.inkPrimary,
-                                fontSize: 15.5,
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Agent Output',
+                                  style: IronIQTheme.cardTitle.copyWith(
+                                    color: p.inkPrimary,
+                                    fontSize: 15.5,
+                                  ),
+                                ),
                               ),
-                            ),
+                              Text(
+                                TextFilePicker.formatByteLimit(byteLen),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.inkMuted,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            key: const Key('agent-copy-output-btn'),
-                            onPressed: () =>
-                                _copyOutput(result.readOutputJson!),
-                            style: OutlinedButton.styleFrom(
-                              backgroundColor: p.surfaceCard,
-                              foregroundColor: p.inkPrimary,
-                              side: BorderSide(
-                                color: p.borderStrong,
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SizedBox(
+                                  height: 44,
+                                  child: OutlinedButton.icon(
+                                    key: const Key('agent-copy-output-btn'),
+                                    onPressed: () => _copyOutput(fullOutput),
+                                    style: OutlinedButton.styleFrom(
+                                      backgroundColor: p.surfaceCard,
+                                      foregroundColor: p.inkPrimary,
+                                      side: BorderSide(
+                                        color: p.borderStrong,
+                                        width: 1.0,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                      ),
+                                      shape: const StadiumBorder(),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.copy_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text(
+                                      'Copy Output',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: SizedBox(
+                                  height: 44,
+                                  child: OutlinedButton.icon(
+                                    key: const Key('agent-save-output-btn'),
+                                    onPressed: _isSavingOutput
+                                        ? null
+                                        : () => _saveOutputJson(fullOutput),
+                                    style: OutlinedButton.styleFrom(
+                                      backgroundColor: p.surfaceCard,
+                                      foregroundColor: p.inkPrimary,
+                                      side: BorderSide(
+                                        color: p.borderStrong,
+                                        width: 1.0,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                      ),
+                                      shape: const StadiumBorder(),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.save_alt_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      _isSavingOutput
+                                          ? 'Saving…'
+                                          : 'Save .json',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Container(
+                            width: double.infinity,
+                            constraints: const BoxConstraints(maxHeight: 280),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: p.surfaceSubtle,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: p.borderHairline,
                                 width: 1.0,
                               ),
-                              minimumSize: const Size(0, 44),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                              ),
-                              shape: const StadiumBorder(),
                             ),
-                            icon: const Icon(Icons.copy_rounded, size: 16),
-                            label: const Text(
-                              'Copy Output',
-                              maxLines: 1,
-                              softWrap: false,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
+                            child: SingleChildScrollView(
+                              child: SelectableText(
+                                previewText,
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                  height: 1.4,
+                                  color: p.inkPrimary,
+                                ),
                               ),
                             ),
                           ),
+                          if (isTruncatedPreview) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              'Showing first 64 KB of ${TextFilePicker.formatByteLimit(byteLen)}. Tap Copy Output or Save .json for the complete file.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: p.inkSecondary,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
-                      const SizedBox(height: 10),
-                      Container(
-                        width: double.infinity,
-                        constraints: const BoxConstraints(maxHeight: 280),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: p.surfaceSubtle,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: p.borderHairline,
-                            width: 1.0,
-                          ),
-                        ),
-                        child: SingleChildScrollView(
-                          child: SelectableText(
-                            result.readOutputJson!,
-                            style: TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 12,
-                              height: 1.4,
-                              color: p.inkPrimary,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ],
             ],

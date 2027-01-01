@@ -543,10 +543,10 @@ Here is a quick status check plus my suggested adjustment:
       await store.init(now: DateTime.utc(2026, 6, 15));
     });
 
-    test('rejects forbidden keys, nested batch, approve_proposal, >25 ops, oversized & malformed inputs',
+    test('rejects forbidden keys, nested batch, approve_proposal, >100 ops, oversized & malformed inputs',
         () async {
       final tooManyOps = List.generate(
-        26,
+        101,
         (i) => {'command': 'get_state'},
       );
       final cases = <String>[

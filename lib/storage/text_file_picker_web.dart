@@ -98,3 +98,34 @@ Future<PickedTextFile?> pickTextFile({
 
   return completer.future;
 }
+
+Future<String?> saveTextFile({
+  required String suggestedFileName,
+  required String content,
+  required String mimeType,
+}) async {
+  try {
+    final parts = <JSAny>[content.toJS].toJS;
+    final blob = web.Blob(
+      parts,
+      web.BlobPropertyBag(type: '$mimeType;charset=utf-8'),
+    );
+    final url = web.URL.createObjectURL(blob);
+    final anchor = web.HTMLAnchorElement()
+      ..href = url
+      ..download = suggestedFileName
+      ..style.display = 'none';
+    (web.document.body ?? web.document.documentElement)?.append(anchor);
+    anchor.click();
+    anchor.remove();
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      web.URL.revokeObjectURL(url);
+    });
+    return suggestedFileName;
+  } catch (_) {
+    throw const TextFilePickerException(
+      'WRITE_ERROR',
+      'Unable to download the JSON file.',
+    );
+  }
+}

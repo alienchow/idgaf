@@ -67,6 +67,12 @@ abstract final class TextFilePicker {
   static Future<PickedTextFile?> Function({int maxBytes})?
       debugPickJsonOverride;
 
+  /// Optional test hook to override [saveJson] in widget tests.
+  static Future<String?> Function({
+    required String suggestedFileName,
+    required String content,
+  })? debugSaveJsonOverride;
+
   /// Picks a CSV text file. Returns `null` if the user cancels.
   static Future<PickedTextFile?> pickCsv({
     int maxBytes = defaultMaxBytes,
@@ -96,6 +102,27 @@ abstract final class TextFilePicker {
       mimeTypes: jsonMimeTypes,
       webAccept: jsonWebAccept,
       maxBytes: clamped,
+    );
+  }
+
+  /// Saves a UTF-8 JSON file using Android SAF (`ACTION_CREATE_DOCUMENT`) or a
+  /// browser download on Web. Returns the saved file name, or `null` if the
+  /// user cancels.
+  static Future<String?> saveJson({
+    required String suggestedFileName,
+    required String content,
+  }) {
+    final safeName = suggestedFileName.trim().isNotEmpty
+        ? suggestedFileName.trim()
+        : 'idgaf-export.json';
+    final override = debugSaveJsonOverride;
+    if (override != null) {
+      return override(suggestedFileName: safeName, content: content);
+    }
+    return impl.saveTextFile(
+      suggestedFileName: safeName,
+      content: content,
+      mimeType: 'application/json',
     );
   }
 
