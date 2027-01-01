@@ -157,8 +157,11 @@ class _AgentScreenState extends State<AgentScreen> {
         .where((e) => e.status == AgentAuditStatus.proposed)
         .toList();
     final scienceReport = store.computeScienceInsights();
+    final safetyProposals = store.activeSafetySwapProposals();
     final subgroupProposals = store.activeSubgroupSuggestions(scienceReport);
-    final totalInboxCount = pendingProposals.length + subgroupProposals.length;
+    final totalInboxCount = pendingProposals.length +
+        safetyProposals.length +
+        subgroupProposals.length;
 
     return SafeArea(
       top: false,
@@ -432,6 +435,258 @@ class _AgentScreenState extends State<AgentScreen> {
                           ),
                         )
                       else ...[
+                        ...safetyProposals.map((sp) {
+                          final isSwap = sp.actionType == 'swap' &&
+                              sp.recommendedExerciseId != null;
+                          final isTrim = sp.actionType == 'trim_budget' &&
+                              sp.recommendedTargetSets != null;
+                          final dotColor = sp.isContraindicated ||
+                                  sp.injuryAdjustment?.triggeringInjury
+                                          ?.severityZone ==
+                                      SeverityZone.severe
+                              ? palette.semanticDanger
+                              : palette.semanticWarning;
+                          final categoryLabel = isTrim
+                              ? 'Coach AI · Session Budget Cap · ${sp.dayName}'
+                              : 'Coach AI · Injury & Guardrail Guard · ${sp.dayName}';
+                          return Container(
+                            key: Key(
+                              'inbox-safety-${sp.dayId}-${sp.exerciseId}',
+                            ),
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 10),
+                            decoration: palette.cardDecoration(),
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 7),
+                                      child: Container(
+                                        width: 8,
+                                        height: 8,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: dotColor,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            sp.headline,
+                                            style: IronIQTheme.cardTitle
+                                                .copyWith(
+                                              color: palette.inkPrimary,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            categoryLabel,
+                                            style: IronIQTheme.bodySecondary
+                                                .copyWith(
+                                              color: dotColor,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  sp.rationale,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    color: palette.inkSecondary,
+                                    height: 1.4,
+                                  ),
+                                ),
+                                const SizedBox(height: 14),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: FilledButton(
+                                        key: Key(
+                                          'inbox-safety-approve-${sp.dayId}-${sp.exerciseId}',
+                                        ),
+                                        onPressed: () async {
+                                          final res = isSwap
+                                              ? await _executeCommand(
+                                                  store,
+                                                  'apply_routine_swap',
+                                                  {
+                                                    'routineId': sp.routineId,
+                                                    'dayId': sp.dayId,
+                                                    'fromExerciseId':
+                                                        sp.exerciseId,
+                                                    'toExerciseId':
+                                                        sp.recommendedExerciseId!,
+                                                    'reason': sp.rationale,
+                                                  },
+                                                )
+                                              : isTrim
+                                                  ? await _executeCommand(
+                                                      store,
+                                                      'update_routine_exercise',
+                                                      {
+                                                        'routineId':
+                                                            sp.routineId,
+                                                        'dayId': sp.dayId,
+                                                        'exerciseId':
+                                                            sp.exerciseId,
+                                                        'targetSets': sp
+                                                            .recommendedTargetSets!,
+                                                      },
+                                                    )
+                                                  : await _executeCommand(
+                                                      store,
+                                                      'remove_routine_exercise',
+                                                      {
+                                                        'routineId':
+                                                            sp.routineId,
+                                                        'dayId': sp.dayId,
+                                                        'exerciseId':
+                                                            sp.exerciseId,
+                                                      },
+                                                    );
+                                          if (!context.mounted) return;
+                                          ScaffoldMessenger.of(context)
+                                            ..hideCurrentSnackBar()
+                                            ..showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  res.ok
+                                                      ? (isSwap
+                                                          ? 'Swapped ${sp.exerciseName} → ${sp.recommendedExerciseName} (1-tap revertible in Audit Log).'
+                                                          : isTrim
+                                                              ? 'Trimmed ${sp.exerciseName} to ${sp.recommendedTargetSets} sets (1-tap revertible in Audit Log).'
+                                                              : 'Temporarily removed ${sp.exerciseName} from ${sp.dayName} (1-tap revertible in Audit Log).')
+                                                      : (res.error ??
+                                                          'Could not apply adjustment.'),
+                                                ),
+                                              ),
+                                            );
+                                        },
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: palette.accentSignal,
+                                          foregroundColor: Colors.white,
+                                          minimumSize: const Size(0, 44),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                          shape: const StadiumBorder(),
+                                        ),
+                                        child: const FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            'Approve',
+                                            maxLines: 1,
+                                            softWrap: false,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: OutlinedButton(
+                                        key: Key(
+                                          'inbox-safety-reject-${sp.dayId}-${sp.exerciseId}',
+                                        ),
+                                        onPressed: () async {
+                                          await store
+                                              .rejectSafetySwapProposal(sp);
+                                        },
+                                        style: OutlinedButton.styleFrom(
+                                          backgroundColor: palette.surfaceCard,
+                                          foregroundColor: palette.inkPrimary,
+                                          side: BorderSide(
+                                            color: palette.borderStrong,
+                                            width: 1.0,
+                                          ),
+                                          minimumSize: const Size(0, 44),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                          shape: const StadiumBorder(),
+                                        ),
+                                        child: const FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            'Reject',
+                                            maxLines: 1,
+                                            softWrap: false,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: TextButton(
+                                        key: Key(
+                                          'inbox-safety-ignore-${sp.dayId}-${sp.exerciseId}',
+                                        ),
+                                        onPressed: () async {
+                                          await store
+                                              .ignoreSafetySwapProposal(sp);
+                                        },
+                                        style: TextButton.styleFrom(
+                                          backgroundColor:
+                                              palette.surfaceSubtle,
+                                          foregroundColor: palette.inkSecondary,
+                                          minimumSize: const Size(0, 44),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                          shape: const StadiumBorder(),
+                                        ),
+                                        child: const FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.mark_email_read_outlined,
+                                                size: 16,
+                                              ),
+                                              SizedBox(width: 4),
+                                              Text(
+                                                'Ignore',
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
                         ...pendingProposals.map(
                           (entry) {
                             final rawBatchList = entry.payload['opSummaries'];

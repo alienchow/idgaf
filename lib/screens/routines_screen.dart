@@ -463,41 +463,159 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
                                                       .bodySecondary
                                                       .copyWith(fontSize: 12.5),
                                                 ),
-                                                if (supersetGroups.isNotEmpty ||
-                                                    dropCount > 0) ...[
-                                                  const SizedBox(height: 5),
-                                                  Wrap(
-                                                    spacing: 5,
-                                                    runSpacing: 4,
-                                                    children: [
-                                                      ...supersetGroups.map(
-                                                        (g) => _RoutineBadgeChip(
-                                                          key: Key(
-                                                            'routine-day-superset-${day.id}-$g',
-                                                          ),
-                                                          label: 'Superset $g',
-                                                          bg: palette
-                                                              .semanticInfoTint,
-                                                          fg: palette
-                                                              .semanticInfo,
-                                                        ),
+                                                Builder(
+                                                  builder: (context) {
+                                                    var excludedCount = 0;
+                                                    var injuryCount = 0;
+                                                    var hasSevereInjury = false;
+                                                    final prof =
+                                                        store.userProfile;
+                                                    for (final slot
+                                                        in day.exercises) {
+                                                      final ex =
+                                                          store.exerciseById(
+                                                        slot.exerciseId,
+                                                      );
+                                                      if (ex == null) continue;
+                                                      if (isExerciseContraindicated(
+                                                        ex,
+                                                        excludedPatterns: prof
+                                                            .excludedPatterns,
+                                                        excludedExerciseIds: prof
+                                                            .excludedExerciseIds,
+                                                      )) {
+                                                        excludedCount++;
+                                                      }
+                                                      final adj = store
+                                                          .injuryAdjustmentForExercise(
+                                                        ex.id,
+                                                      );
+                                                      if (adj.isAffected) {
+                                                        injuryCount++;
+                                                        if (adj.triggeringInjury
+                                                                ?.severityZone ==
+                                                            SeverityZone
+                                                                .severe) {
+                                                          hasSevereInjury =
+                                                              true;
+                                                        }
+                                                      }
+                                                    }
+                                                    final totalDaySets = day
+                                                        .exercises
+                                                        .fold<int>(
+                                                      0,
+                                                      (s, e) =>
+                                                          s + e.targetSets,
+                                                    );
+                                                    final overSets = store
+                                                                .maxSetsPerDay !=
+                                                            null &&
+                                                        totalDaySets >
+                                                            store
+                                                                .maxSetsPerDay!;
+                                                    final overMins = store
+                                                                .maxSessionMinutes !=
+                                                            null &&
+                                                        dur.liftingMinutes >
+                                                            store
+                                                                .maxSessionMinutes!;
+                                                    if (supersetGroups
+                                                            .isEmpty &&
+                                                        dropCount == 0 &&
+                                                        excludedCount == 0 &&
+                                                        injuryCount == 0 &&
+                                                        !overSets &&
+                                                        !overMins) {
+                                                      return const SizedBox
+                                                          .shrink();
+                                                    }
+                                                    return Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                        top: 5,
                                                       ),
-                                                      if (dropCount > 0)
-                                                        _RoutineBadgeChip(
-                                                          key: Key(
-                                                            'routine-day-drop-${day.id}',
+                                                      child: Wrap(
+                                                        spacing: 5,
+                                                        runSpacing: 4,
+                                                        children: [
+                                                          if (overSets ||
+                                                              overMins)
+                                                            _RoutineBadgeChip(
+                                                              key: Key(
+                                                                'routine-day-overcap-${day.id}',
+                                                              ),
+                                                              label: overSets
+                                                                  ? 'Over Cap ($totalDaySets/${store.maxSetsPerDay} sets)'
+                                                                  : 'Over Cap (~${dur.liftingMinutes}/${store.maxSessionMinutes}m)',
+                                                              bg: palette
+                                                                  .semanticWarningTint,
+                                                              fg: palette
+                                                                  .semanticWarning,
+                                                            ),
+                                                          if (excludedCount > 0)
+                                                            _RoutineBadgeChip(
+                                                              key: Key(
+                                                                'routine-day-excluded-${day.id}',
+                                                              ),
+                                                              label:
+                                                                  '$excludedCount Excluded',
+                                                              bg: palette
+                                                                  .semanticDangerTint,
+                                                              fg: palette
+                                                                  .semanticDanger,
+                                                            ),
+                                                          if (injuryCount > 0)
+                                                            _RoutineBadgeChip(
+                                                              key: Key(
+                                                                'routine-day-injury-${day.id}',
+                                                              ),
+                                                              label:
+                                                                  '$injuryCount Injury Guard',
+                                                              bg: hasSevereInjury
+                                                                  ? palette
+                                                                      .semanticDangerTint
+                                                                  : palette
+                                                                      .semanticWarningTint,
+                                                              fg: hasSevereInjury
+                                                                  ? palette
+                                                                      .semanticDanger
+                                                                  : palette
+                                                                      .semanticWarning,
+                                                            ),
+                                                          ...supersetGroups.map(
+                                                            (g) =>
+                                                                _RoutineBadgeChip(
+                                                              key: Key(
+                                                                'routine-day-superset-${day.id}-$g',
+                                                              ),
+                                                              label:
+                                                                  'Superset $g',
+                                                              bg: palette
+                                                                  .semanticInfoTint,
+                                                              fg: palette
+                                                                  .semanticInfo,
+                                                            ),
                                                           ),
-                                                          label: dropCount == 1
-                                                              ? 'Drop Set (+1)'
-                                                              : 'Drop Sets ($dropCount)',
-                                                          bg: palette
-                                                              .accentSignalTint,
-                                                          fg: palette
-                                                              .accentSignal,
-                                                        ),
-                                                    ],
-                                                  ),
-                                                ],
+                                                          if (dropCount > 0)
+                                                            _RoutineBadgeChip(
+                                                              key: Key(
+                                                                'routine-day-drop-${day.id}',
+                                                              ),
+                                                              label: dropCount ==
+                                                                      1
+                                                                  ? 'Drop Set (+1)'
+                                                                  : 'Drop Sets ($dropCount)',
+                                                              bg: palette
+                                                                  .accentSignalTint,
+                                                              fg: palette
+                                                                  .accentSignal,
+                                                            ),
+                                                        ],
+                                                      ),
+                                                    );
+                                                  },
+                                                ),
                                               ],
                                             ),
                                           ),
@@ -1489,6 +1607,60 @@ class _TrainingDayEditorSheetState extends State<_TrainingDayEditorSheet> {
                                     ),
                                   ],
                                 ),
+                                if (ex != null)
+                                  Builder(
+                                    builder: (context) {
+                                      final prof = widget.store.userProfile;
+                                      final isExcl = isExerciseContraindicated(
+                                        ex,
+                                        excludedPatterns: prof.excludedPatterns,
+                                        excludedExerciseIds:
+                                            prof.excludedExerciseIds,
+                                      );
+                                      final adj = widget.store
+                                          .injuryAdjustmentForExercise(ex.id);
+                                      if (!isExcl && !adj.isAffected) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return Padding(
+                                        padding:
+                                            const EdgeInsets.only(bottom: 6),
+                                        child: Wrap(
+                                          spacing: 6,
+                                          runSpacing: 4,
+                                          children: [
+                                            if (isExcl)
+                                              _RoutineBadgeChip(
+                                                key: Key(
+                                                  'day-ex-excluded-${item.exerciseId}',
+                                                ),
+                                                label: 'Excluded by Guardrail',
+                                                bg: palette.semanticDangerTint,
+                                                fg: palette.semanticDanger,
+                                              ),
+                                            if (adj.isAffected)
+                                              _RoutineBadgeChip(
+                                                key: Key(
+                                                  'day-ex-injury-${item.exerciseId}',
+                                                ),
+                                                label: adj.headline,
+                                                bg: adj.triggeringInjury
+                                                            ?.severityZone ==
+                                                        SeverityZone.severe
+                                                    ? palette.semanticDangerTint
+                                                    : palette
+                                                        .semanticWarningTint,
+                                                fg: adj.triggeringInjury
+                                                            ?.severityZone ==
+                                                        SeverityZone.severe
+                                                    ? palette.semanticDanger
+                                                    : palette.semanticWarning,
+                                              ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
                                 Wrap(
                                   spacing: 12,
                                   runSpacing: 4,

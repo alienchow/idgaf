@@ -245,7 +245,17 @@ void main() {
     // Active Injury Guard pill at top of Coach AI -> tap navigates to SettingsScreen
     final injuryPill = find.byKey(const Key('coach-active-injury-pill'));
     expect(injuryPill, findsOneWidget);
-    expect(find.textContaining('Left Wrist (6/10)'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: injuryPill,
+        matching: find.textContaining('Left Wrist (6/10)'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Left Wrist (6/10) — Swap'),
+      findsAtLeastNWidgets(1),
+    );
     await tester.tap(injuryPill);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('settings-list-view')), findsOneWidget);

@@ -170,6 +170,48 @@ class NativeSupplementNotificationBridge extends SupplementNotificationBridge {
   }
 }
 
+/// Proactive routine-safety proposal generated whenever an exercise in the
+/// user's active routine violates an explicit contraindication guardrail or
+/// stresses an active injury at a Moderate/Severe level (`avoidRecommended`).
+@immutable
+class SafetySwapProposal {
+  const SafetySwapProposal({
+    required this.suggestionKey,
+    required this.routineId,
+    required this.dayId,
+    required this.dayName,
+    required this.exerciseId,
+    required this.exerciseName,
+    required this.actionType,
+    required this.isContraindicated,
+    required this.headline,
+    required this.rationale,
+    this.recommendedExerciseId,
+    this.recommendedExerciseName,
+    this.recommendedTargetSets,
+    this.injuryAdjustment,
+  });
+
+  final String suggestionKey;
+  final String routineId;
+  final String dayId;
+  final String dayName;
+  final String exerciseId;
+  final String exerciseName;
+
+  /// `'swap'` (replaces with a joint-safe same-muscle alternative),
+  /// `'remove'` (temporarily removes from the day when no safe backup exists),
+  /// or `'trim_budget'` (reduces working sets to fit `maxSetsPerDay` / `maxSessionMinutes`).
+  final String actionType;
+  final bool isContraindicated;
+  final String headline;
+  final String rationale;
+  final String? recommendedExerciseId;
+  final String? recommendedExerciseName;
+  final int? recommendedTargetSets;
+  final InjuryAdjustment? injuryAdjustment;
+}
+
 /// Central reactive state store for IronIQ.
 ///
 /// Manages built-in + custom exercises, switchable routines (preserving
@@ -299,13 +341,156 @@ class GymStore extends ChangeNotifier {
         .toList();
   }
 
+  /// Scans the active routine for exercises that violate explicit
+  /// contraindication guardrails (`excludedPatterns` / `excludedExerciseIds`)
+  /// or stress an active injury at a Moderate/Severe level (`avoidRecommended`),
+  /// returning 1-tap swap (or remove) proposals for the Coach AI Inbox.
+  List<SafetySwapProposal> activeSafetySwapProposals() {
+    final excludedPatterns = _userProfile.excludedPatterns;
+    final excludedIds = _userProfile.excludedExerciseIds;
+    final injuries = _userProfile.activeInjuries;
+    final hasBudgets = _maxSetsPerDay != null || _maxSessionMinutes != null;
+    if (excludedPatterns.isEmpty &&
+        excludedIds.isEmpty &&
+        injuries.isEmpty &&
+        !hasBudgets) {
+      return const [];
+    }
+
+    final routine = activeRoutine;
+    final proposals = <SafetySwapProposal>[];
+    for (final day in routine.days) {
+      final dayExerciseIds = day.exercises.map((e) => e.exerciseId).toSet();
+      for (final slot in day.exercises) {
+        final ex = exerciseById(slot.exerciseId);
+        if (ex == null) continue;
+
+        final contraindicated = isExerciseContraindicated(
+          ex,
+          excludedPatterns: excludedPatterns,
+          excludedExerciseIds: excludedIds,
+        );
+        final injuryAdj = injuryAdjustmentForExercise(ex.id);
+        final injuryAvoid = injuryAdj.isAffected && injuryAdj.avoidRecommended;
+        if (!contraindicated && !injuryAvoid) continue;
+
+        // Pick the highest-ranked safe same-muscle backup not already in this day.
+        final backups = getBusyGymAlternatives(ex.id)
+            .where((b) => !dayExerciseIds.contains(b.exercise.id))
+            .toList();
+        final replacement = backups.isNotEmpty ? backups.first.exercise : null;
+
+        // If no safe replacement exists and this is the only exercise on the day,
+        // we cannot remove it (minimum 1 exercise/day invariant).
+        if (replacement == null && day.exercises.length <= 1) continue;
+
+        final actionType = replacement != null ? 'swap' : 'remove';
+        final reasonTag = contraindicated
+            ? 'excl'
+            : 'inj_${injuryAdj.triggeringInjury?.region.name ?? 'any'}_${injuryAdj.triggeringInjury?.severity ?? 0}';
+        final key =
+            'safety:${routine.id}:${day.id}:${ex.id}:${replacement?.id ?? 'remove'}:$reasonTag';
+        if (_dismissedSubgroupSuggestionKeys.contains(key)) continue;
+
+        final triggerLabel = contraindicated
+            ? 'Excluded Guardrail'
+            : (injuryAdj.triggeringInjury?.displayLabel ?? 'Active Injury');
+        final headline = replacement != null
+            ? '$triggerLabel — Swap ${ex.name} → ${replacement.name}'
+            : '$triggerLabel — Temporarily Remove ${ex.name}';
+        final rationale = contraindicated
+            ? '${ex.name} on ${day.name} matches your excluded exercises/patterns. '
+                '${replacement != null ? 'Swapping to ${replacement.name} keeps your split safe and is 1-tap revertible.' : 'Temporarily removing it keeps your split safe and is 1-tap revertible.'}'
+            : '${injuryAdj.rationale} '
+                '${replacement != null ? 'Swapping to ${replacement.name} on ${day.name} protects the joint and is 1-tap revertible once recovered.' : 'All same-muscle backups also stress this joint — temporarily removing it on ${day.name} is 1-tap revertible once recovered.'}';
+
+        proposals.add(
+          SafetySwapProposal(
+            suggestionKey: key,
+            routineId: routine.id,
+            dayId: day.id,
+            dayName: day.name,
+            exerciseId: ex.id,
+            exerciseName: ex.name,
+            actionType: actionType,
+            isContraindicated: contraindicated,
+            headline: headline,
+            rationale: rationale,
+            recommendedExerciseId: replacement?.id,
+            recommendedExerciseName: replacement?.name,
+            injuryAdjustment: injuryAvoid ? injuryAdj : null,
+          ),
+        );
+      }
+
+      // Proactive Session Budget Cap check (maxSetsPerDay / maxSessionMinutes)
+      if (hasBudgets && day.exercises.isNotEmpty) {
+        final totalSets =
+            day.exercises.fold<int>(0, (sum, e) => sum + e.targetSets);
+        final dur = _scienceEngine.estimateDayDuration(day);
+        final overSets = _maxSetsPerDay != null && totalSets > _maxSetsPerDay!;
+        final overMins = _maxSessionMinutes != null &&
+            dur.liftingMinutes > _maxSessionMinutes!;
+        if (overSets || overMins) {
+          // Pick the highest-set exercise (preferring isolations on tie) to trim.
+          TrainingDayExercise? trimCandidate;
+          for (final slot in day.exercises) {
+            if (slot.targetSets <= 1) continue;
+            if (trimCandidate == null ||
+                slot.targetSets > trimCandidate.targetSets) {
+              trimCandidate = slot;
+            }
+          }
+          if (trimCandidate != null) {
+            final ex = exerciseById(trimCandidate.exerciseId);
+            final exName = ex?.name ?? trimCandidate.exerciseId;
+            final excessSets = overSets ? (totalSets - _maxSetsPerDay!) : 1;
+            final newSets =
+                (trimCandidate.targetSets - excessSets).clamp(1, trimCandidate.targetSets - 1);
+            final capTag =
+                'cap_${_maxSetsPerDay ?? 0}_${_maxSessionMinutes ?? 0}';
+            final key =
+                'budget:${routine.id}:${day.id}:${trimCandidate.exerciseId}:$newSets:$capTag';
+            if (!_dismissedSubgroupSuggestionKeys.contains(key)) {
+              final capSummary = [
+                if (overSets) '$totalSets/${_maxSetsPerDay!} sets',
+                if (overMins) '~${dur.liftingMinutes}/${_maxSessionMinutes!}m',
+              ].join(' · ');
+              proposals.add(
+                SafetySwapProposal(
+                  suggestionKey: key,
+                  routineId: routine.id,
+                  dayId: day.id,
+                  dayName: day.name,
+                  exerciseId: trimCandidate.exerciseId,
+                  exerciseName: exName,
+                  actionType: 'trim_budget',
+                  isContraindicated: false,
+                  headline:
+                      'Session Cap ($capSummary) — Trim $exName to $newSets sets',
+                  rationale:
+                      '${day.name} exceeds your session budget ($capSummary). '
+                      'Trimming $exName from ${trimCandidate.targetSets} → $newSets sets brings it closer to your cap while preserving working load (1-tap revertible).',
+                  recommendedTargetSets: newSets,
+                ),
+              );
+            }
+          }
+        }
+      }
+    }
+    return proposals;
+  }
+
   /// Total unread Coach AI Inbox count: pending `AgentAuditEntry` proposals
-  /// plus live, non-dismissed subgroup optimization proposals.
+  /// plus live, non-dismissed safety swap & subgroup optimization proposals.
   int get pendingInboxCount {
     final pendingAudit = _agentAuditLog
         .where((e) => e.status == AgentAuditStatus.proposed)
         .length;
-    return pendingAudit + activeSubgroupSuggestions().length;
+    return pendingAudit +
+        activeSafetySwapProposals().length +
+        activeSubgroupSuggestions().length;
   }
 
   bool get hasPendingInbox => pendingInboxCount > 0;
@@ -3936,9 +4121,56 @@ class GymStore extends ChangeNotifier {
     return true;
   }
 
+  /// Rejects a safety swap/remove proposal, persisting dismissal and logging a
+  /// rejected audit entry (idempotent on double-tap).
+  Future<bool> rejectSafetySwapProposal(SafetySwapProposal proposal) async {
+    final key = proposal.suggestionKey;
+    if (_dismissedSubgroupSuggestionKeys.contains(key)) return false;
+    final nextDismissed = Set<String>.of(_dismissedSubgroupSuggestionKeys)
+      ..add(key);
+    _dismissedSubgroupSuggestionKeys =
+        _boundedDismissedSubgroupKeys(nextDismissed);
+    _agentAuditLog = [
+      AgentAuditEntry(
+        id: 'audit_${DateTime.now().microsecondsSinceEpoch}_safety_rej',
+        timestamp: DateTime.now(),
+        actor: 'coach-ai',
+        action: proposal.actionType == 'swap'
+            ? 'apply_routine_swap'
+            : 'remove_routine_exercise',
+        summary: 'Rejected safety adjustment: ${proposal.headline}',
+        status: AgentAuditStatus.rejected,
+        payload: {
+          'routineId': proposal.routineId,
+          'dayId': proposal.dayId,
+          'exerciseId': proposal.exerciseId,
+          if (proposal.recommendedExerciseId != null)
+            'recommendedExerciseId': proposal.recommendedExerciseId,
+        },
+      ),
+      ..._agentAuditLog,
+    ].take(200).toList();
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
+  /// Ignores (marks as read) a safety swap/remove proposal across app restarts.
+  Future<bool> ignoreSafetySwapProposal(SafetySwapProposal proposal) async {
+    final key = proposal.suggestionKey;
+    if (_dismissedSubgroupSuggestionKeys.contains(key)) return false;
+    final nextDismissed = Set<String>.of(_dismissedSubgroupSuggestionKeys)
+      ..add(key);
+    _dismissedSubgroupSuggestionKeys =
+        _boundedDismissedSubgroupKeys(nextDismissed);
+    notifyListeners();
+    await _persist();
+    return true;
+  }
+
   /// Marks all pending audit proposals as read/ignored AND dismisses all
-  /// currently active subgroup optimization proposals so the Coach AI Inbox
-  /// cleanly reaches "All caught up" in 1 tap. Returns the total count cleared.
+  /// currently active safety & subgroup optimization proposals so the Coach AI
+  /// Inbox cleanly reaches "All caught up" in 1 tap.
   Future<int> ignoreAllPendingProposals() async {
     var count = 0;
     final updated = _agentAuditLog.map((e) {
@@ -3949,9 +4181,13 @@ class GymStore extends ChangeNotifier {
       return e;
     }).toList();
 
-    final activeSubgroups = activeSubgroupSuggestions();
     final nextDismissed = Set<String>.of(_dismissedSubgroupSuggestionKeys);
-    for (final s in activeSubgroups) {
+    for (final s in activeSafetySwapProposals()) {
+      if (nextDismissed.add(s.suggestionKey)) {
+        count++;
+      }
+    }
+    for (final s in activeSubgroupSuggestions()) {
       if (nextDismissed.add(s.suggestionKey)) {
         count++;
       }
