@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -19,38 +20,63 @@ import '../widgets/workout_drag_reorder.dart';
 /// (Braun Paper Ledger) aesthetic: warm matte stone canvas, flat `#FFFFFF`
 /// hairline cards, minimalist vector icon badges, and Flighty dark rest pill.
 class TrainScreen extends StatefulWidget {
-  const TrainScreen({super.key, this.onNavigateToTab});
+  const TrainScreen({
+    super.key,
+    this.onNavigateToTab,
+    this.clock,
+  });
 
   final ValueChanged<int>? onNavigateToTab;
+  final DateTime Function()? clock;
 
   @override
   State<TrainScreen> createState() => _TrainScreenState();
 }
 
-class _TrainScreenState extends State<TrainScreen> {
+class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
   final ScrollController _activeWorkoutScrollCtrl = ScrollController();
   String? _activeRestExerciseId;
   int _restRemainingSeconds = 0;
   int _restTotalSeconds = 90;
+  int _restBaseSeconds = 0;
+  DateTime? _restStartedAt;
   bool _restRunning = false;
   Timer? _clockTicker;
+
+  DateTime _now() => (widget.clock ?? DateTime.now)();
+
+  bool _syncRestTimerFromClock() {
+    if (!_restRunning || _activeRestExerciseId == null || _restStartedAt == null) {
+      return false;
+    }
+    final now = _now();
+    final rawDelta = now.difference(_restStartedAt!).inSeconds;
+    final alreadyElapsed = _restBaseSeconds - _restRemainingSeconds;
+    if (rawDelta < alreadyElapsed) {
+      _restBaseSeconds = _restRemainingSeconds;
+      _restStartedAt = now;
+      return false;
+    }
+    final next = (_restBaseSeconds - rawDelta).clamp(0, 600);
+    if (next != _restRemainingSeconds || next == 0) {
+      _restRemainingSeconds = next;
+      if (next == 0) {
+        _restRunning = false;
+        _restStartedAt = null;
+        _restBaseSeconds = 0;
+      }
+      return true;
+    }
+    return false;
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _clockTicker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
-      var changed = false;
-      if (_restRunning && _activeRestExerciseId != null) {
-        if (_restRemainingSeconds > 1) {
-          _restRemainingSeconds -= 1;
-          changed = true;
-        } else {
-          _restRemainingSeconds = 0;
-          _restRunning = false;
-          changed = true;
-        }
-      }
+      final changed = _syncRestTimerFromClock();
       final store = context.mounted ? GymStoreScope.read(context) : null;
       if (changed || store?.activeSession != null) {
         setState(() {});
@@ -59,7 +85,16 @@ class _TrainScreenState extends State<TrainScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _syncRestTimerFromClock();
+      setState(() {});
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _clockTicker?.cancel();
     _activeWorkoutScrollCtrl.dispose();
     super.dispose();
@@ -70,7 +105,9 @@ class _TrainScreenState extends State<TrainScreen> {
     setState(() {
       _activeRestExerciseId = exerciseId;
       _restTotalSeconds = total;
+      _restBaseSeconds = total;
       _restRemainingSeconds = total;
+      _restStartedAt = _now();
       _restRunning = true;
     });
   }
@@ -80,21 +117,56 @@ class _TrainScreenState extends State<TrainScreen> {
     setState(() {
       _activeRestExerciseId = exerciseId;
       _restTotalSeconds = total;
+      _restBaseSeconds = total;
       _restRemainingSeconds = total;
+      _restStartedAt = null;
       _restRunning = false;
+    });
+  }
+
+  void _toggleRestPause() {
+    setState(() {
+      if (_restRunning) {
+        _syncRestTimerFromClock();
+        _restRunning = false;
+        _restBaseSeconds = _restRemainingSeconds;
+        _restStartedAt = null;
+      } else if (_restRemainingSeconds > 0) {
+        _restBaseSeconds = _restRemainingSeconds;
+        _restStartedAt = _now();
+        _restRunning = true;
+      }
     });
   }
 
   void _adjustRestSeconds(int delta) {
     setState(() {
+      if (_restRunning) {
+        _syncRestTimerFromClock();
+      }
       final next = (_restRemainingSeconds + delta).clamp(0, 600);
       _restRemainingSeconds = next;
+      _restBaseSeconds = next;
       if (next > _restTotalSeconds) {
         _restTotalSeconds = next;
       }
       if (next == 0) {
         _restRunning = false;
+        _restStartedAt = null;
+      } else if (_restRunning) {
+        _restStartedAt = _now();
       }
+    });
+  }
+
+  void _selectRestPreset(int sec) {
+    final total = sec.clamp(15, 600);
+    setState(() {
+      _restTotalSeconds = total;
+      _restBaseSeconds = total;
+      _restRemainingSeconds = total;
+      _restStartedAt = _now();
+      _restRunning = true;
     });
   }
 
@@ -103,11 +175,13 @@ class _TrainScreenState extends State<TrainScreen> {
       _activeRestExerciseId = null;
       _restRunning = false;
       _restRemainingSeconds = 0;
+      _restBaseSeconds = 0;
+      _restStartedAt = null;
     });
   }
 
   String _formatElapsed(DateTime startedAt) {
-    final secs = DateTime.now().difference(startedAt).inSeconds.clamp(0, 86400);
+    final secs = math.max(0, _now().difference(startedAt).inSeconds).clamp(0, 86400);
     final h = secs ~/ 3600;
     final m = ((secs % 3600) ~/ 60).toString().padLeft(2, '0');
     final s = (secs % 60).toString().padLeft(2, '0');
@@ -1379,6 +1453,7 @@ class _TrainScreenState extends State<TrainScreen> {
                             CardioTimerCard(
                               phase: CardioPhase.warmup,
                               block: active.warmupCardio,
+                              clock: widget.clock,
                               onUpdate: ({
                                 type,
                                 targetMinutes,
@@ -1562,6 +1637,7 @@ class _TrainScreenState extends State<TrainScreen> {
                             CardioTimerCard(
                               phase: CardioPhase.cooldown,
                               block: active.postCardio,
+                              clock: widget.clock,
                               onUpdate: ({
                                 type,
                                 targetMinutes,
@@ -1613,16 +1689,9 @@ class _TrainScreenState extends State<TrainScreen> {
                   remainingSeconds: _restRemainingSeconds,
                   totalSeconds: _restTotalSeconds,
                   isRunning: _restRunning,
-                  onTogglePause: () =>
-                      setState(() => _restRunning = !_restRunning),
+                  onTogglePause: _toggleRestPause,
                   onAddSeconds: _adjustRestSeconds,
-                  onSelectPreset: (sec) {
-                    setState(() {
-                      _restTotalSeconds = sec;
-                      _restRemainingSeconds = sec;
-                      _restRunning = true;
-                    });
-                  },
+                  onSelectPreset: _selectRestPreset,
                   onDismiss: _dismissRestTimer,
                 ),
               ),

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../agent/agent_safety.dart';
 import '../data/exercise_catalog.dart';
+import '../engine/plate_loader_engine.dart';
 import '../models/models.dart';
 
 enum WeightUnit {
@@ -66,6 +67,7 @@ class AppStateSnapshot {
     this.customFoods = const [],
     this.supplementReminders,
     this.supplementLogs = const [],
+    this.exerciseBaseWeightsKg = const {},
   });
 
   static const int currentSchemaVersion = 2;
@@ -95,6 +97,7 @@ class AppStateSnapshot {
   final List<FoodItem> customFoods;
   final List<SupplementReminder>? supplementReminders;
   final List<SupplementLogEntry> supplementLogs;
+  final Map<String, double> exerciseBaseWeightsKg;
 
   Map<String, dynamic> toJson() => {
         'schemaVersion': schemaVersion,
@@ -125,6 +128,7 @@ class AppStateSnapshot {
           'supplementReminders':
               supplementReminders!.map((r) => r.toJson()).toList(),
         'supplementLogs': supplementLogs.map((l) => l.toJson()).toList(),
+        'exerciseBaseWeightsKg': exerciseBaseWeightsKg,
       };
 
   static const int maxAuditLogEntries = 250;
@@ -138,6 +142,7 @@ class AppStateSnapshot {
   static const int maxImportedCustomFoods = 1000;
   static const int maxImportedSupplementReminders = 50;
   static const int maxImportedSupplementLogs = 2000;
+  static const int maxImportedExerciseBaseWeights = 500;
 
   static AppStateSnapshot? tryFromJson(Map<String, dynamic> json) {
     try {
@@ -337,6 +342,23 @@ class AppStateSnapshot {
               .sublist(parsedSuppLogs.length - maxImportedSupplementLogs)
           : parsedSuppLogs;
 
+      final rawBaseWeights = json['exerciseBaseWeightsKg'];
+      final exerciseBaseWeightsKg = <String, double>{};
+      if (rawBaseWeights is Map) {
+        for (final entry in rawBaseWeights.entries) {
+          if (exerciseBaseWeightsKg.length >= maxImportedExerciseBaseWeights) {
+            break;
+          }
+          final rawKey = entry.key;
+          if (rawKey is! String || !AgentSafety.isValidId(rawKey)) continue;
+          final rawVal = entry.value;
+          if (rawVal is num && rawVal.isFinite) {
+            exerciseBaseWeightsKg[rawKey] =
+                PlateLoaderEngine.sanitizeBaseWeightKg(rawVal.toDouble());
+          }
+        }
+      }
+
       return AppStateSnapshot(
         schemaVersion: schemaVersion,
         customExercises: customExercises,
@@ -373,6 +395,7 @@ class AppStateSnapshot {
         customFoods: customFoods,
         supplementReminders: supplementReminders,
         supplementLogs: supplementLogs,
+        exerciseBaseWeightsKg: exerciseBaseWeightsKg,
       );
     } catch (_) {
       return null;

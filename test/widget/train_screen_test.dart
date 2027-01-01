@@ -253,7 +253,13 @@ void main() {
     final store = await createSeededStore();
     await store.startWorkout(store.activeRoutine.days.first);
 
-    await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
+    await tester.pumpWidget(
+      IronIQApp(
+        store: store,
+        showSplash: false,
+        clock: tester.binding.clock.now,
+      ),
+    );
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const Key('cardio-start-warmup')));
@@ -393,7 +399,7 @@ void main() {
         await store.updateActiveSet(
           exerciseId: 'ex_leg_press',
           setId: s.id,
-          weightKg: 140.0,
+          weightKg: 142.0,
           actualReps: 10,
           rpe: 7.0,
           completed: true,
@@ -402,7 +408,7 @@ void main() {
       await store.finishActiveWorkout(completedAt: ts);
     }
 
-    // Start Day A -> Readiness Card should recommend ex_leg_press 140 -> 145 kg (5 kg heavy machine increment)
+    // Start Day A -> Readiness Card should recommend ex_leg_press 142 -> 147 kg (5 kg plate step on 47 kg sled)
     await store.startWorkout(dayA);
     expect(store.activeDayAdjustmentPlan, isNotNull);
     expect(store.activeDayAdjustmentPlan!.hasRecommendedChanges, isTrue);
@@ -412,7 +418,7 @@ void main() {
           .sets
           .firstWhere((s) => !s.isWarmup)
           .weightKg,
-      140.0,
+      142.0,
     );
 
     await store.setThemeMode(AppThemeMode.light);
@@ -421,8 +427,8 @@ void main() {
 
     expect(find.byKey(const Key('coach-day-adjustments-card')), findsOneWidget);
     expect(find.byKey(const Key('coach-day-consistent-banner')), findsNothing);
-    expect(find.text('2×10 @ 140 kg'), findsOneWidget);
-    expect(find.text('2×10 @ 145 kg'), findsOneWidget);
+    expect(find.text('2×10 @ 142 kg'), findsOneWidget);
+    expect(find.text('2×10 @ 147 kg'), findsOneWidget);
     expect(find.textContaining('kept unchanged for measurable progress'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
@@ -432,7 +438,7 @@ void main() {
     expect(find.byKey(const Key('coach-day-adjustments-card')), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // Tap Keep Same -> card dismisses, baseline 140 kg preserved
+    // Tap Keep Same -> card dismisses, baseline 142 kg preserved
     await tester.tap(find.byKey(const Key('dismiss-day-adjustments-btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('coach-day-adjustments-card')), findsNothing);
@@ -442,10 +448,10 @@ void main() {
           .sets
           .firstWhere((s) => !s.isWarmup)
           .weightKg,
-      140.0,
+      142.0,
     );
 
-    // Restart Day A -> tap Apply Adjustments -> working sets update to 145 kg
+    // Restart Day A -> tap Apply Adjustments -> working sets update to 147 kg
     await store.cancelActiveWorkout();
     await store.startWorkout(dayA);
     await tester.pumpAndSettle();
@@ -460,10 +466,10 @@ void main() {
           .sets
           .firstWhere((s) => !s.isWarmup)
           .weightKg,
-      145.0,
+      147.0,
     );
 
-    // Restart Day A, complete all ex_leg_press working sets at baseline 140 kg, then tap Apply Adjustments
+    // Restart Day A, complete all ex_leg_press working sets at baseline 142 kg, then tap Apply Adjustments
     // -> card dismisses cleanly with feedback and completed sets remain untouched
     await store.cancelActiveWorkout();
     await store.startWorkout(dayA);
@@ -473,7 +479,7 @@ void main() {
       await store.updateActiveSet(
         exerciseId: 'ex_leg_press',
         setId: s.id,
-        weightKg: 140.0,
+        weightKg: 142.0,
         actualReps: 10,
         completed: true,
       );
@@ -493,7 +499,7 @@ void main() {
           .firstWhere((e) => e.exerciseId == 'ex_leg_press')
           .sets
           .where((s) => !s.isWarmup)
-          .every((s) => s.completed && s.weightKg == 140.0),
+          .every((s) => s.completed && s.weightKg == 142.0),
       isTrue,
     );
   });
@@ -606,7 +612,7 @@ void main() {
     final dayA = store.activeRoutine.days.first;
     final now = DateTime.now();
 
-    // Seed 2 clean 140 kg x 10 RPE 7.0 sessions for ex_leg_press so AI recommends 145 kg
+    // Seed 2 clean 142 kg x 10 RPE 7.0 sessions for ex_leg_press so AI recommends 147 kg
     for (final daysAgo in [10, 3]) {
       final ts = now.subtract(Duration(days: daysAgo));
       await store.startWorkout(dayA);
@@ -616,7 +622,7 @@ void main() {
         await store.updateActiveSet(
           exerciseId: 'ex_leg_press',
           setId: s.id,
-          weightKg: 140.0,
+          weightKg: 142.0,
           actualReps: 10,
           rpe: 7.0,
           completed: true,
@@ -625,7 +631,7 @@ void main() {
       await store.finishActiveWorkout(completedAt: ts);
     }
 
-    // Start Day A at baseline (140 kg held) -> card shows 'AI' badge, NOT 'AI +5'
+    // Start Day A at baseline (142 kg held) -> card shows 'AI' badge, NOT 'AI +5'
     await store.startWorkout(dayA);
     await store.setThemeMode(AppThemeMode.light);
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
@@ -643,7 +649,7 @@ void main() {
       findsNothing,
     );
 
-    // Apply progression (+5 kg -> 145 kg) -> card now honestly shows 'AI +5'
+    // Apply progression (+5 kg -> 147 kg) -> card now honestly shows 'AI +5'
     await store.applyActiveDayAdjustments();
     await tester.pumpAndSettle();
     expect(
@@ -652,7 +658,7 @@ void main() {
           .sets
           .firstWhere((s) => !s.isWarmup)
           .weightKg,
-      145.0,
+      147.0,
     );
     expect(
       find.descendant(of: legPressCard, matching: find.text('AI +5')),
@@ -691,7 +697,7 @@ void main() {
       findsOneWidget,
     );
 
-    // Toggle AI OFF for ex_leg_press -> immediately reverts uncompleted working sets to 140.0 kg
+    // Toggle AI OFF for ex_leg_press -> immediately reverts uncompleted working sets to 142.0 kg
     await tester.tap(toggleFinder);
     await tester.pumpAndSettle();
 
@@ -705,7 +711,7 @@ void main() {
           .sets
           .firstWhere((s) => !s.isWarmup)
           .weightKg,
-      140.0,
+      142.0,
     );
     expect(
       find.descendant(of: toggleFinder, matching: find.text('Prev')),
@@ -713,7 +719,7 @@ void main() {
     );
     expect(tester.takeException(), isNull);
 
-    // Stepping reps while AI is Prev must NOT overwrite 140.0 kg with AI prediction
+    // Stepping reps while AI is Prev must NOT overwrite 142.0 kg with AI prediction
     await tester.ensureVisible(workingBtn);
     await tester.pumpAndSettle();
     await tester.tap(workingBtn);
@@ -730,7 +736,7 @@ void main() {
           .sets
           .firstWhere((s) => !s.isWarmup)
           .weightKg,
-      140.0,
+      142.0,
     );
 
     // Verify Dark theme at 360x800 renders Prev pill cleanly with zero overflow
@@ -742,7 +748,7 @@ void main() {
     );
     expect(tester.takeException(), isNull);
 
-    // Toggle AI back ON -> restores AI-adjusted 145 kg
+    // Toggle AI back ON -> restores AI-adjusted 147 kg
     await tester.ensureVisible(toggleFinder);
     await tester.pumpAndSettle();
     await tester.tap(toggleFinder);
@@ -757,7 +763,7 @@ void main() {
           .sets
           .firstWhere((s) => !s.isWarmup)
           .weightKg,
-      145.0,
+      147.0,
     );
     expect(
       find.descendant(of: toggleFinder, matching: find.text('AI On')),
@@ -1607,7 +1613,7 @@ void main() {
     await store.updateActiveSet(
       exerciseId: 'ex_leg_press',
       setId: lpSet.id,
-      weightKg: 140.0,
+      weightKg: 142.0,
     );
     final dbSet = store.activeSession!.exercises
         .firstWhere((e) => e.exerciseId == 'ex_incline_db_press')
@@ -1640,7 +1646,7 @@ void main() {
     await tester.pumpWidget(IronIQApp(store: store, showSplash: false));
     await tester.pumpAndSettle();
 
-    // 1. Heavy machine (ex_leg_press): steps by +/- 5 kg (140 -> 145)
+    // 1. Heavy machine (ex_leg_press): steps by +/- 5 kg (142 -> 147 on 47 kg sled)
     final lpBtn = find.byKey(Key('set-weight-btn-ex_leg_press-${lpSet.setNumber}'));
     await tester.scrollUntilVisible(
       lpBtn,
@@ -1660,7 +1666,7 @@ void main() {
           .widget<TextField>(find.byKey(const Key('edit-set-weight-input')))
           .controller!
           .text,
-      '145',
+      '147',
     );
     await tester.tap(find.byKey(const Key('save-set-btn')));
     await tester.pumpAndSettle();

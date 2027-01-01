@@ -3,7 +3,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../engine/pr_history_calculator.dart';
 import '../models/models.dart';
+import '../storage/app_storage.dart';
 import '../theme/ironiq_theme.dart';
+import 'plate_loader_sheet.dart';
 import 'store_scope.dart';
 import 'youtube_embed_widget.dart';
 
@@ -154,33 +156,39 @@ class YoutubeFormSheet extends StatelessWidget {
                         : Container(
                             color: IronIQPalette.of(context).darkPill,
                             padding: const EdgeInsets.all(20),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  Icons.videocam_off_outlined,
-                                  size: 32,
-                                  color: IronIQPalette.of(context).inkMuted,
+                            child: Center(
+                              child: SingleChildScrollView(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.videocam_off_outlined,
+                                      size: 32,
+                                      color: IronIQPalette.of(context).inkMuted,
+                                    ),
+                                    const SizedBox(height: 10),
+                                    const Text(
+                                      'No YouTube form video linked yet',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Edit this exercise in Library to attach a YouTube URL.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: IronIQPalette.of(context).inkMuted,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                SizedBox(height: 10),
-                                Text(
-                                  'No YouTube form video linked yet',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                SizedBox(height: 4),
-                                Text(
-                                  'Edit this exercise in Library to attach a YouTube URL.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: IronIQPalette.of(context).inkMuted,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
                           ),
                   ),
@@ -202,6 +210,128 @@ class YoutubeFormSheet extends StatelessWidget {
                         style: TextStyle(color: IronIQPalette.of(context).inkPrimary),
                       ),
                     ),
+                  ),
+                ],
+
+                if (store != null && store.isPlateLoadedExercise(exercise)) ...[
+                  const SizedBox(height: 12),
+                  ListenableBuilder(
+                    listenable: store,
+                    builder: (ctx, _) {
+                      final p = IronIQPalette.of(ctx);
+                      final profile = store.plateProfileFor(exercise);
+                      final activeUnit = store.weightUnit;
+                      final effectiveKg = store.effectiveBaseWeightKg(exercise);
+                      final isCustom = store.hasCustomBaseWeight(exercise.id);
+                      final valueStr =
+                          '${formatWeightInUnit(effectiveKg, activeUnit)} ${activeUnit.label}';
+                      final stepStr = activeUnit == WeightUnit.lb
+                          ? '${formatPlateWeight(profile.plateStepLb)} lb'
+                          : '${formatPlateWeight(profile.plateStepKg)} kg';
+                      return Container(
+                        key: Key('library-base-weight-card-${exercise.id}'),
+                        decoration: p.cardDecoration(
+                          borderColor: isCustom
+                              ? p.semanticInfo.withValues(alpha: 0.4)
+                              : p.borderHairline,
+                        ),
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'EQUIPMENT BASE WEIGHT',
+                                    style: IronIQTheme.eyebrowLabel.copyWith(
+                                      color: p.inkMuted,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        '${profile.baseLabel}: $valueStr',
+                                        key: Key(
+                                          'library-base-weight-value-${exercise.id}',
+                                        ),
+                                        style: IronIQTheme.tabularNumeric
+                                            .copyWith(
+                                          fontSize: 15.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: p.inkPrimary,
+                                        ),
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: isCustom
+                                              ? p.semanticInfoTint
+                                              : p.surfaceSubtle,
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          isCustom ? 'Custom' : 'Default',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: isCustom
+                                                ? p.semanticInfo
+                                                : p.inkSecondary,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    '$stepStr plate step · ${profile.isSymmetric ? '2-sided sleeves' : 'Single peg'}',
+                                    style: IronIQTheme.bodySecondary.copyWith(
+                                      fontSize: 12.5,
+                                      color: p.inkSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            OutlinedButton(
+                              key: Key(
+                                'library-edit-base-weight-${exercise.id}',
+                              ),
+                              onPressed: () => showBaseWeightEditorSheet(
+                                ctx,
+                                store: store,
+                                exercise: exercise,
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: p.inkPrimary,
+                                side: BorderSide(
+                                  color: p.borderStrong,
+                                  width: 1.0,
+                                ),
+                                minimumSize: const Size(64, 40),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                ),
+                                shape: const StadiumBorder(),
+                              ),
+                              child: const Text('Edit'),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                 ],
 

@@ -14,6 +14,7 @@ class CardioTimerCard extends StatefulWidget {
     required this.phase,
     required this.block,
     required this.onUpdate,
+    this.clock,
   });
 
   final CardioPhase phase;
@@ -27,19 +28,25 @@ class CardioTimerCard extends StatefulWidget {
     bool? completed,
     String? notes,
   }) onUpdate;
+  final DateTime Function()? clock;
 
   @override
   State<CardioTimerCard> createState() => _CardioTimerCardState();
 }
 
-class _CardioTimerCardState extends State<CardioTimerCard> {
+class _CardioTimerCardState extends State<CardioTimerCard>
+    with WidgetsBindingObserver {
   Timer? _ticker;
   int _elapsedSeconds = 0;
+  int _baseElapsedSeconds = 0;
+  DateTime? _startedAt;
   bool _running = false;
   bool _skipped = false;
   bool _showDetails = false;
   late TextEditingController _distanceController;
   late TextEditingController _notesController;
+
+  DateTime _now() => (widget.clock ?? DateTime.now)();
 
   int _blockSeconds(CardioBlock? b) {
     if (b == null) return 0;
@@ -48,10 +55,30 @@ class _CardioTimerCardState extends State<CardioTimerCard> {
     return 0;
   }
 
+  bool _syncElapsedFromClock() {
+    if (!_running || _startedAt == null) return false;
+    final now = _now();
+    final rawDelta = now.difference(_startedAt!).inSeconds;
+    final alreadyElapsed = _elapsedSeconds - _baseElapsedSeconds;
+    if (rawDelta < alreadyElapsed) {
+      _baseElapsedSeconds = _elapsedSeconds;
+      _startedAt = now;
+      return false;
+    }
+    final next = _baseElapsedSeconds + rawDelta;
+    if (next != _elapsedSeconds) {
+      _elapsedSeconds = next;
+      return true;
+    }
+    return false;
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _elapsedSeconds = _blockSeconds(widget.block);
+    _baseElapsedSeconds = _elapsedSeconds;
     _distanceController = TextEditingController(
       text: widget.block?.distanceMeters?.toStringAsFixed(0) ?? '',
     );
@@ -59,15 +86,26 @@ class _CardioTimerCardState extends State<CardioTimerCard> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      if (_syncElapsedFromClock()) {
+        setState(() {});
+      }
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant CardioTimerCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.block?.id != widget.block?.id) {
       if (oldWidget.block != null) {
-        _stopTimer();
+        _stopTimer(notify: false);
         _elapsedSeconds = _blockSeconds(widget.block);
+        _baseElapsedSeconds = _elapsedSeconds;
         _skipped = false;
       } else if (!_running && _elapsedSeconds == 0) {
         _elapsedSeconds = _blockSeconds(widget.block);
+        _baseElapsedSeconds = _elapsedSeconds;
       }
       _distanceController.text =
           widget.block?.distanceMeters?.toStringAsFixed(0) ?? '';
@@ -78,6 +116,7 @@ class _CardioTimerCardState extends State<CardioTimerCard> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
     _distanceController.dispose();
     _notesController.dispose();
@@ -87,12 +126,16 @@ class _CardioTimerCardState extends State<CardioTimerCard> {
   void _startTimer() {
     if (_running) return;
     setState(() {
+      _baseElapsedSeconds = _elapsedSeconds;
+      _startedAt = _now();
       _running = true;
       _skipped = false;
     });
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
-      setState(() => _elapsedSeconds += 1);
+      if (_syncElapsedFromClock()) {
+        setState(() {});
+      }
     });
   }
 
@@ -111,6 +154,8 @@ class _CardioTimerCardState extends State<CardioTimerCard> {
     _stopTimer();
     setState(() {
       _elapsedSeconds = 0;
+      _baseElapsedSeconds = 0;
+      _startedAt = null;
       _skipped = false;
     });
     widget.onUpdate(
@@ -120,10 +165,13 @@ class _CardioTimerCardState extends State<CardioTimerCard> {
     );
   }
 
-  void _stopTimer() {
+  void _stopTimer({bool notify = true}) {
+    _syncElapsedFromClock();
+    _baseElapsedSeconds = _elapsedSeconds;
+    _startedAt = null;
     _ticker?.cancel();
     _ticker = null;
-    if (_running && mounted) {
+    if (notify && _running && mounted) {
       setState(() => _running = false);
     } else {
       _running = false;
@@ -147,6 +195,7 @@ class _CardioTimerCardState extends State<CardioTimerCard> {
     }
     setState(() {
       _elapsedSeconds = loggedSecs;
+      _baseElapsedSeconds = loggedSecs;
       _skipped = false;
     });
     await widget.onUpdate(

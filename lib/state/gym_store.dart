@@ -17,6 +17,7 @@ import '../engine/fuzzy_search.dart';
 import '../engine/hypertrophy_science_engine.dart';
 import '../engine/injury_load_engine.dart';
 import '../engine/physique_goal_engine.dart';
+import '../engine/plate_loader_engine.dart';
 import '../engine/progression_engine.dart';
 import '../engine/qr_equipment_parser.dart';
 import '../engine/routine_evolution_engine.dart';
@@ -313,6 +314,7 @@ class GymStore extends ChangeNotifier {
   List<FoodItem> _customFoods = [];
   List<SupplementReminder> _supplementReminders = [];
   List<SupplementLogEntry> _supplementLogs = [];
+  Map<String, double> _exerciseBaseWeightsKg = {};
 
   bool get isInitialized => _initialized;
   ProgressionEngine get engine => _engine;
@@ -336,6 +338,321 @@ class GymStore extends ChangeNotifier {
   Set<String> get dismissedSubgroupSuggestionKeys =>
       Set.unmodifiable(_dismissedSubgroupSuggestionKeys);
   int get activeSubgroupBiasCount => _subgroupBiases.length;
+  Map<String, double> get exerciseBaseWeightsKg =>
+      Map.unmodifiable(_exerciseBaseWeightsKg);
+
+  /// True when [exercise] uses removable weight plates and a configurable
+  /// sled/bar/lever base weight.
+  bool isPlateLoadedExercise(Exercise exercise) =>
+      PlateLoaderEngine.isPlateLoaded(exercise);
+
+  /// Returns commercial-gym plate-loading metadata for [exercise].
+  PlateEquipmentProfile plateProfileFor(Exercise exercise) =>
+      PlateLoaderEngine.profileFor(exercise);
+
+  /// Returns the user's explicit base-weight override for [exerciseId], or
+  /// `null` when using the commercial-gym default.
+  double? configuredBaseWeightKg(String exerciseId) =>
+      _exerciseBaseWeightsKg[exerciseId];
+
+  /// True when the user has customized the base weight for [exerciseId].
+  bool hasCustomBaseWeight(String exerciseId) =>
+      _exerciseBaseWeightsKg.containsKey(exerciseId);
+
+  /// Resolves the active base weight in kg for [exercise] (user override or
+  /// commercial-gym default, or `0.0` for non-plate-loaded exercises).
+  double effectiveBaseWeightKg(Exercise exercise) =>
+      PlateLoaderEngine.effectiveBaseWeightKg(
+        exercise,
+        customBaseWeightsKg: _exerciseBaseWeightsKg,
+      );
+
+  double? _engineBaseWeightArg(Exercise exercise) =>
+      PlateLoaderEngine.isPlateLoaded(exercise)
+          ? effectiveBaseWeightKg(exercise)
+          : null;
+
+  /// Computes the optimal minimum-plate [PlateLoadPlan] for [exercise] at
+  /// [totalWeightKg] using its configured/default base weight, or `null` for
+  /// non-plate-loaded exercises.
+  ///
+  /// Pass [unit] (e.g. `store.weightUnit`) to render lb plate breakdowns using
+  /// [PlateLoaderEngine.standardPlatesLb] (`[45, 35, 25, 10, 5, 2.5] lb`) when
+  /// in lb mode; defaults to [WeightUnit.kg].
+  PlateLoadPlan? plateLoadPlanFor(
+    Exercise exercise,
+    double totalWeightKg, {
+    bool preferErgonomic = false,
+    WeightUnit unit = WeightUnit.kg,
+  }) {
+    final profile = PlateLoaderEngine.profileFor(exercise);
+    if (!profile.isPlateLoaded) return null;
+    final baseKg = effectiveBaseWeightKg(exercise);
+    if (unit == WeightUnit.lb) {
+      const kgToLb = 2.2046226218;
+      final totalLb =
+          double.parse((totalWeightKg * kgToLb).toStringAsFixed(2));
+      final baseLb = double.parse((baseKg * kgToLb).toStringAsFixed(2));
+      return PlateLoaderEngine.optimizeLoad(
+        targetTotalKg: totalLb,
+        baseWeightKg: baseLb,
+        isSymmetric: profile.isSymmetric,
+        baseLabel: profile.baseLabel,
+        plates: profile.availablePlatesLb,
+        unitLabel: 'lb',
+        maxTotalKg: PlateLoaderEngine.maxLoadableWeightKg * 2.5,
+        maxBaseWeight: PlateLoaderEngine.maxBaseWeightKg * 2.5,
+        maxErgonomicDeltaKg: 6.5,
+        preferErgonomic: preferErgonomic,
+      );
+    }
+    return PlateLoaderEngine.optimizeForExercise(
+      exercise,
+      totalWeightKg,
+      customBaseWeightsKg: _exerciseBaseWeightsKg,
+      preferErgonomic: preferErgonomic,
+    );
+  }
+
+  /// Snaps [weightKg] to an achievable load for [exercise], respecting its
+  /// configured plate-loaded base weight when applicable.
+  double snapWeightKgFor(Exercise exercise, double weightKg) =>
+      _engine.snapWeightKg(
+        weightKg,
+        exercise,
+        baseWeightKg: _engineBaseWeightArg(exercise),
+      );
+
+  /// Steps [weightKg] up by 1 real equipment/plate increment for [exercise].
+  double stepUpWeightKgFor(Exercise exercise, double weightKg) =>
+      _engine.stepUpWeightKg(
+        weightKg,
+        exercise,
+        baseWeightKg: _engineBaseWeightArg(exercise),
+      );
+
+  /// Steps [weightKg] down by 1 real equipment/plate increment for [exercise],
+  /// never dropping below the empty sled/bar base weight.
+  double stepDownWeightKgFor(Exercise exercise, double weightKg) =>
+      _engine.stepDownWeightKg(
+        weightKg,
+        exercise,
+        baseWeightKg: _engineBaseWeightArg(exercise),
+      );
+
+  /// Configures (or resets to default when [baseWeightKg] is `null`) the base
+  /// weight in kg (`0..200 kg`) for [exerciseId], recalculating any active
+  /// session uncompleted sets for that exercise live.
+  ///
+  /// Non-plate-loaded exercises cannot be assigned a non-null base weight
+  /// (calling with `null` still clears any stale override).
+  Future<void> setExerciseBaseWeight(
+    String exerciseId,
+    double? baseWeightKg,
+  ) async {
+    if (!AgentSafety.isValidId(exerciseId)) return;
+    if (baseWeightKg == null) {
+      if (!_exerciseBaseWeightsKg.containsKey(exerciseId)) return;
+      _exerciseBaseWeightsKg.remove(exerciseId);
+    } else {
+      if (!baseWeightKg.isFinite) return;
+      final ex = exerciseById(exerciseId);
+      if (ex != null && !PlateLoaderEngine.isPlateLoaded(ex)) return;
+      final clamped = PlateLoaderEngine.sanitizeBaseWeightKg(baseWeightKg);
+      if (_exerciseBaseWeightsKg[exerciseId] == clamped) return;
+      _exerciseBaseWeightsKg[exerciseId] = clamped;
+    }
+    _recalculateActiveSessionForBaseWeightChange({exerciseId});
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Replaces the full custom exercise base-weight map (clamping `0..200 kg`
+  /// and filtering invalid IDs or non-plate-loaded exercises), recalculating
+  /// affected active session lifts.
+  Future<void> setExerciseBaseWeightsMap(Map<String, double> nextMap) async {
+    final sanitized = <String, double>{};
+    for (final entry in nextMap.entries) {
+      if (sanitized.length >= AppStateSnapshot.maxImportedExerciseBaseWeights) {
+        break;
+      }
+      if (!AgentSafety.isValidId(entry.key) || !entry.value.isFinite) continue;
+      final ex = exerciseById(entry.key);
+      if (ex != null && !PlateLoaderEngine.isPlateLoaded(ex)) continue;
+      sanitized[entry.key] =
+          PlateLoaderEngine.sanitizeBaseWeightKg(entry.value);
+    }
+    final changedIds = <String>{
+      ..._exerciseBaseWeightsKg.keys,
+      ...sanitized.keys,
+    };
+    _exerciseBaseWeightsKg = sanitized;
+    _recalculateActiveSessionForBaseWeightChange(changedIds);
+    notifyListeners();
+    await _persist();
+  }
+
+  void _recalculateActiveSessionForBaseWeightChange(Set<String> exerciseIds) {
+    final session = _activeSession;
+    if (session == null || exerciseIds.isEmpty) return;
+    var anyChanged = false;
+    final updatedLogs = <WorkoutExerciseLog>[];
+    for (var i = 0; i < session.exercises.length; i++) {
+      final log = session.exercises[i];
+      if (!exerciseIds.contains(log.exerciseId)) {
+        updatedLogs.add(log);
+        continue;
+      }
+      final exercise = exerciseById(log.exerciseId);
+      if (exercise == null || !PlateLoaderEngine.isPlateLoaded(exercise)) {
+        updatedLogs.add(log);
+        continue;
+      }
+      final baseW = effectiveBaseWeightKg(exercise);
+
+      // 1. Re-snap uncompleted working sets first so we know the exact working
+      //    load floor/ceiling for warm-up recalculation.
+      double? oldFirstWorkingWeight;
+      double? nextFirstWorkingWeight;
+      double? firstUncompletedWorkingWeight;
+      final workingUpdated = <SetEntry>[];
+      for (final s in log.sets.where((s) => !s.isWarmup)) {
+        if (oldFirstWorkingWeight == null && s.weightKg > 0) {
+          oldFirstWorkingWeight = s.weightKg;
+        }
+        if (s.completed) {
+          nextFirstWorkingWeight ??= s.weightKg;
+          workingUpdated.add(s);
+        } else {
+          final rawTarget = s.weightKg > 0 ? s.weightKg : baseW;
+          final snapped =
+              _engine.snapWeightKg(rawTarget, exercise, baseWeightKg: baseW);
+          nextFirstWorkingWeight ??= snapped;
+          firstUncompletedWorkingWeight ??= snapped;
+          workingUpdated.add(
+            s.copyWith(
+              weightKg: snapped,
+              predictedWeightKg: s.predictedWeightKg != null
+                  ? _engine.snapWeightKg(
+                      s.predictedWeightKg!,
+                      exercise,
+                      baseWeightKg: baseW,
+                    )
+                  : null,
+            ),
+          );
+          anyChanged = true;
+        }
+      }
+
+      // Prefer the newly snapped uncompleted working weight over an already-
+      // completed Set 1 from the previous base weight when anchoring warm-ups,
+      // rep-scaling anchors, and sequential fatigue targets.
+      final anchorWorkingWeight =
+          firstUncompletedWorkingWeight ?? nextFirstWorkingWeight;
+
+      // 2. Preserve completed warm-ups; rescale/deduplicate uncompleted
+      //    warm-ups strictly < anchorWorkingWeight and >= baseW (dropping
+      //    uncompleted warm-ups if working weight is at/below empty baseW).
+      final warmupsUpdated = <SetEntry>[];
+      final targetWork = anchorWorkingWeight ?? 0.0;
+      final oldWork = oldFirstWorkingWeight ?? targetWork;
+      var lastUncompletedWarmupW = -1.0;
+      for (final s in log.sets.where((s) => s.isWarmup)) {
+        if (s.completed) {
+          warmupsUpdated.add(s);
+          continue;
+        }
+        anyChanged = true;
+        if (targetWork <= baseW + 1e-6) {
+          // Cannot warm up lighter than the empty sled/bar.
+          continue;
+        }
+        final ratio = oldWork > 0
+            ? (s.weightKg / oldWork).clamp(0.30, 0.90)
+            : 0.60;
+        var raw = math.max(baseW, targetWork * ratio);
+        var snapped = _engine.snapWeightKg(raw, exercise, baseWeightKg: baseW);
+        if (snapped >= targetWork) {
+          final steppedDown = _engine.stepDownWeightKg(
+            targetWork,
+            exercise,
+            baseWeightKg: baseW,
+          );
+          if (steppedDown < baseW || steppedDown >= targetWork) {
+            continue;
+          }
+          snapped = steppedDown;
+        }
+        if (snapped < baseW || snapped >= targetWork) continue;
+        if (snapped <= lastUncompletedWarmupW + 1e-6) continue;
+        lastUncompletedWarmupW = snapped;
+        warmupsUpdated.add(
+          s.copyWith(weightKg: snapped, predictedWeightKg: snapped),
+        );
+      }
+
+      final combined = <SetEntry>[...warmupsUpdated, ...workingUpdated];
+      final renumbered = [
+        for (var idx = 0; idx < combined.length; idx++)
+          combined[idx].copyWith(setNumber: idx + 1),
+      ];
+
+      if (anchorWorkingWeight != null) {
+        final anchor = _activeSessionAnchors[log.exerciseId];
+        if (anchor != null) {
+          _activeSessionAnchors[log.exerciseId] = (
+            weightKg: anchorWorkingWeight,
+            reps: anchor.reps,
+          );
+        }
+        final existingTargets = _activeSessionSetTargets[log.exerciseId];
+        if (existingTargets != null &&
+            existingTargets.isNotEmpty &&
+            workingUpdated.isNotEmpty) {
+          final prior = _priorMusclesBeforeIndex(session.exercises, i);
+          final restSecs = workingUpdated.first.restSeconds ??
+              recommendedRestSecondsFor(exercise);
+          _activeSessionSetTargets[log.exerciseId] =
+              _buildSequentialTargetsForExercise(
+            exercise: exercise,
+            setCount: workingUpdated.length,
+            set1WeightKg: anchorWorkingWeight,
+            targetReps: log.desiredReps,
+            restSeconds: restSecs,
+            exerciseOrderIndex: i,
+            priorPrimaryMuscles: prior.primary,
+            priorSynergistMuscles: prior.synergist,
+            priorDirectSubgroups: prior.directSubgroups,
+            priorSynergistSubgroups: prior.synergistSubgroups,
+            now: DateTime.now(),
+          );
+        }
+      }
+      updatedLogs.add(log.copyWith(sets: renumbered));
+    }
+    if (anyChanged) {
+      _activeSession = session.copyWith(exercises: updatedLogs);
+    }
+
+    // 3. Refresh pending Coach AI day-readiness banner so tapping Apply never
+    //    overwrites sets with stale pre-change base-weight targets.
+    if (_activeDayAdjustmentPlan != null &&
+        !_activeDayAdjustmentsApplied &&
+        _aiRecommendationsEnabled) {
+      final routine = _routines
+              .firstWhereOrNull((r) => r.id == session.routineId) ??
+          activeRoutine;
+      final dayTemplate = routine.days
+          .firstWhereOrNull((d) => d.id == session.trainingDayId);
+      if (dayTemplate != null) {
+        _activeDayAdjustmentPlan = planDayAdjustments(
+          dayTemplate,
+          now: session.startedAt,
+        );
+      }
+    }
+  }
 
   /// Returns live, non-dismissed subgroup optimization suggestions from
   /// [report] (or computes a fresh science report when omitted).
@@ -654,6 +971,8 @@ class GymStore extends ChangeNotifier {
         ? [...snapshot.supplementReminders!]
         : [...SupplementReminder.defaultReminders()];
     _supplementLogs = [...snapshot.supplementLogs];
+    _exerciseBaseWeightsKg =
+        Map<String, double>.of(snapshot.exerciseBaseWeightsKg);
   }
 
   AppStateSnapshot createSnapshot() => AppStateSnapshot(
@@ -680,6 +999,7 @@ class GymStore extends ChangeNotifier {
         customFoods: _customFoods,
         supplementReminders: _supplementReminders,
         supplementLogs: _supplementLogs,
+        exerciseBaseWeightsKg: _exerciseBaseWeightsKg,
       );
 
   Future<void> _persist() async {
@@ -716,6 +1036,7 @@ class GymStore extends ChangeNotifier {
         'ignoredSubgroups': _ignoredSubgroups.toList()..sort(),
         'maxSetsPerDay': _maxSetsPerDay,
         'maxSessionMinutes': _maxSessionMinutes,
+        'exerciseBaseWeightsKg': Map<String, double>.of(_exerciseBaseWeightsKg),
       };
 
   /// Restores batch-mutable domain state while preserving unrelated `_sessions`,
@@ -738,6 +1059,7 @@ class GymStore extends ChangeNotifier {
     Set<String> ignoredSubgroups = const {},
     int? maxSetsPerDay,
     int? maxSessionMinutes,
+    Map<String, double>? exerciseBaseWeightsKg,
     List<String> addedBodyMetricIds = const [],
     List<BodyMetricEntry> deletedBodyMetrics = const [],
     List<String> addedCustomExerciseIds = const [],
@@ -787,6 +1109,28 @@ class GymStore extends ChangeNotifier {
     };
     _maxSetsPerDay = maxSetsPerDay?.clamp(6, 40);
     _maxSessionMinutes = maxSessionMinutes?.clamp(20, 180);
+    if (exerciseBaseWeightsKg != null) {
+      final sanitizedBaseWeights = <String, double>{};
+      for (final entry in exerciseBaseWeightsKg.entries) {
+        if (sanitizedBaseWeights.length >=
+            AppStateSnapshot.maxImportedExerciseBaseWeights) {
+          break;
+        }
+        if (!AgentSafety.isValidId(entry.key) || !entry.value.isFinite) {
+          continue;
+        }
+        final ex = exerciseById(entry.key);
+        if (ex != null && !PlateLoaderEngine.isPlateLoaded(ex)) continue;
+        sanitizedBaseWeights[entry.key] =
+            PlateLoaderEngine.sanitizeBaseWeightKg(entry.value);
+      }
+      final changedBaseIds = <String>{
+        ..._exerciseBaseWeightsKg.keys,
+        ...sanitizedBaseWeights.keys,
+      };
+      _exerciseBaseWeightsKg = sanitizedBaseWeights;
+      _recalculateActiveSessionForBaseWeightChange(changedBaseIds);
+    }
 
     if (addedBodyMetricIds.isNotEmpty) {
       final toRemove = addedBodyMetricIds.toSet();
@@ -1712,6 +2056,7 @@ class GymStore extends ChangeNotifier {
       aggressiveness: _aggressiveness,
       activeOverride: null,
       userBodyWeightKg: _currentUserBodyWeightKg,
+      baseWeightKg: _engineBaseWeightArg(exercise),
       now: now,
     );
   }
@@ -1746,6 +2091,7 @@ class GymStore extends ChangeNotifier {
       activeOverride: _agentOverrides[exerciseId],
       userBodyWeightKg: _currentUserBodyWeightKg,
       activeInjuries: _userProfile.activeInjuries,
+      baseWeightKg: _engineBaseWeightArg(exercise),
       now: now,
     );
     if (basePrediction.dataPointsUsed == 0 &&
@@ -1793,6 +2139,7 @@ class GymStore extends ChangeNotifier {
       activeOverride: _agentOverrides[toExerciseId],
       userBodyWeightKg: bwKg,
       activeInjuries: _userProfile.activeInjuries,
+      baseWeightKg: _engineBaseWeightArg(target),
       now: now,
     );
     if (direct.dataPointsUsed > 0 ||
@@ -1820,6 +2167,7 @@ class GymStore extends ChangeNotifier {
       aggressiveness: _aggressiveness,
       activeOverride: _agentOverrides[fromExerciseId],
       userBodyWeightKg: bwKg,
+      baseWeightKg: _engineBaseWeightArg(source),
       now: now,
     );
     if (sourcePred.dataPointsUsed == 0 || sourcePred.estimated1RmKg <= 0) {
@@ -1832,8 +2180,13 @@ class GymStore extends ChangeNotifier {
         (sourcePred.estimated1RmKg * ratio).clamp(0.0, 600.0);
     final reps = (desiredReps ?? target.defaultRepRangeMin).clamp(1, 50);
     final rawWeight = transferred1Rm / (1.0 + reps / 30.0);
-    var snappedWeight =
-        rawWeight <= 0 ? 0.0 : _engine.snapWeightKg(rawWeight, target);
+    var snappedWeight = rawWeight <= 0
+        ? 0.0
+        : _engine.snapWeightKg(
+            rawWeight,
+            target,
+            baseWeightKg: _engineBaseWeightArg(target),
+          );
 
     final injuryAdj = _userProfile.activeInjuries.isEmpty
         ? InjuryAdjustment.none
@@ -1845,6 +2198,7 @@ class GymStore extends ChangeNotifier {
       snappedWeight = _engine.snapWeightKg(
         snappedWeight * injuryAdj.loadMultiplier,
         target,
+        baseWeightKg: _engineBaseWeightArg(target),
       );
     }
 
@@ -1973,6 +2327,7 @@ class GymStore extends ChangeNotifier {
         aggressiveness: _aggressiveness,
         activeOverride: _agentOverrides[exerciseId],
         userBodyWeightKg: bwKg,
+        baseWeightKg: _engineBaseWeightArg(exercise),
         now: now,
       );
       if (directCheck.dataPointsUsed == 0 &&
@@ -2017,6 +2372,7 @@ class GymStore extends ChangeNotifier {
       aggressiveness: _aggressiveness,
       activeOverride: _agentOverrides[exerciseId],
       userBodyWeightKg: bwKg,
+      baseWeightKg: _engineBaseWeightArg(exercise),
       now: now,
     );
   }
@@ -2068,6 +2424,7 @@ class GymStore extends ChangeNotifier {
       userBodyWeightKg: _currentUserBodyWeightKg,
       trainingPhase: TrainingPhaseType.parse(_trainingPhase),
       activeInjuries: _userProfile.activeInjuries,
+      exerciseBaseWeightsKg: _exerciseBaseWeightsKg,
       now: now,
     );
   }
@@ -2368,6 +2725,7 @@ class GymStore extends ChangeNotifier {
       fatigueScore: pred.fatigueScore,
       isDeload: isDeload,
       activeInjuries: _userProfile.activeInjuries,
+      baseWeightKg: _engineBaseWeightArg(exercise),
       now: now,
     );
   }
@@ -2544,26 +2902,34 @@ class GymStore extends ChangeNotifier {
         );
         continue;
       }
+      final baseArg = _engineBaseWeightArg(exercise);
+      final minFloor = baseArg ??
+          (exercise.equipment == EquipmentType.barbell ? 20.0 : 0.0);
       if (nextWorkingWeightKg <= 0 ||
-          (exercise.equipment == EquipmentType.barbell &&
-              nextWorkingWeightKg <= 20.0)) {
+          (minFloor > 0 && nextWorkingWeightKg <= minFloor)) {
         continue;
       }
       final ratio = oldWorkingWeightKg > 0
           ? (s.weightKg / oldWorkingWeightKg).clamp(0.30, 0.90)
           : 0.60;
       var raw = nextWorkingWeightKg * ratio;
-      if (exercise.equipment == EquipmentType.barbell) {
-        raw = raw < 20.0 ? 20.0 : raw;
+      if (minFloor > 0 && raw < minFloor) {
+        raw = minFloor;
       }
-      var snapped = _engine.snapWeightKg(raw, exercise);
+      var snapped = _engine.snapWeightKg(
+        raw,
+        exercise,
+        baseWeightKg: baseArg,
+      );
       if (snapped >= nextWorkingWeightKg) {
-        final steppedDown =
-            _engine.stepDownWeightKg(nextWorkingWeightKg, exercise);
+        final steppedDown = _engine.stepDownWeightKg(
+          nextWorkingWeightKg,
+          exercise,
+          baseWeightKg: baseArg,
+        );
         if (steppedDown <= 0 ||
             steppedDown >= nextWorkingWeightKg ||
-            (exercise.equipment == EquipmentType.barbell &&
-                steppedDown < 20.0)) {
+            (minFloor > 0 && steppedDown < minFloor)) {
           continue;
         }
         snapped = steppedDown;
@@ -2688,6 +3054,7 @@ class GymStore extends ChangeNotifier {
               aiPred.estimated1RmKg > 0 ? aiPred.estimated1RmKg : null,
           fatigueScore: aiPred.fatigueScore,
           firstSetLagDetected: firstSetLag,
+          baseWeightKg: _engineBaseWeightArg(exercise),
         );
         warmupRationales[item.exerciseId] = warmupPlan.rationale;
         for (final w in warmupPlan.sets) {
@@ -2991,11 +3358,20 @@ class GymStore extends ChangeNotifier {
     required int targetReps,
   }) {
     if (exercise.isBodyweight || anchorWeightKg <= 0) return 0.0;
-    final snappedAnchor = _engine.snapWeightKg(anchorWeightKg, exercise);
+    final baseArg = _engineBaseWeightArg(exercise);
+    final snappedAnchor = _engine.snapWeightKg(
+      anchorWeightKg,
+      exercise,
+      baseWeightKg: baseArg,
+    );
     if (targetReps == anchorReps) return snappedAnchor;
     final ratio = _engine.priorIntensityForReps(targetReps) /
         _engine.priorIntensityForReps(anchorReps);
-    var scaled = _engine.snapWeightKg(snappedAnchor * ratio, exercise);
+    var scaled = _engine.snapWeightKg(
+      snappedAnchor * ratio,
+      exercise,
+      baseWeightKg: baseArg,
+    );
     if (targetReps > anchorReps && scaled > snappedAnchor) {
       scaled = snappedAnchor;
     } else if (targetReps < anchorReps && scaled < snappedAnchor) {

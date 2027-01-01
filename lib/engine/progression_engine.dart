@@ -6,6 +6,7 @@ import '../models/prediction.dart';
 import '../models/user_profile.dart';
 import '../models/workout.dart';
 import 'injury_load_engine.dart';
+import 'plate_loader_engine.dart';
 
 /// Historical observation extracted from a completed or attempted working set.
 class HistoricalSetObservation {
@@ -290,7 +291,16 @@ class ProgressionEngine {
 
   /// Snaps a raw weight in kg to the nearest realistic commercial-gym equipment
   /// increment (never returning absurd fractional weights like 6.35 kg).
-  double snapWeightKg(double weightKg, Exercise exercise) {
+  ///
+  /// When [baseWeightKg] is provided for a plate-loaded exercise, snaps to an
+  /// exact achievable `baseWeightKg + loadedPlates` load via
+  /// [PlateLoaderEngine] (with exact distance ties broken in favor of fewer
+  /// total plates).
+  double snapWeightKg(
+    double weightKg,
+    Exercise exercise, {
+    double? baseWeightKg,
+  }) {
     if (!weightKg.isFinite || weightKg <= 0) {
       return 0.0;
     }
@@ -298,6 +308,18 @@ class ProgressionEngine {
       return 0.0;
     }
     final clamped = weightKg.clamp(0.0, 500.0);
+
+    if (baseWeightKg != null && baseWeightKg.isFinite) {
+      final profile = PlateLoaderEngine.profileFor(exercise);
+      if (profile.isPlateLoaded) {
+        return PlateLoaderEngine.snapWeightKg(
+          clamped,
+          baseWeightKg: baseWeightKg,
+          isSymmetric: profile.isSymmetric,
+          plates: profile.availablePlatesKg,
+        );
+      }
+    }
 
     if (exercise.equipment == EquipmentType.dumbbell) {
       // Commercial rack: 2, 4, 6, 8, 10, 12.5, 15, 17.5, 20, 22.5, 25...
@@ -324,7 +346,11 @@ class ProgressionEngine {
 
   /// Snaps a raw weight in kg DOWN to the nearest realistic equipment increment
   /// so safety ceilings are never exceeded by rounding up.
-  double snapDownWeightKg(double weightKg, Exercise exercise) {
+  double snapDownWeightKg(
+    double weightKg,
+    Exercise exercise, {
+    double? baseWeightKg,
+  }) {
     if (!weightKg.isFinite || weightKg <= 0) {
       return 0.0;
     }
@@ -332,6 +358,18 @@ class ProgressionEngine {
       return 0.0;
     }
     final clamped = weightKg.clamp(0.0, 500.0);
+
+    if (baseWeightKg != null && baseWeightKg.isFinite) {
+      final profile = PlateLoaderEngine.profileFor(exercise);
+      if (profile.isPlateLoaded) {
+        return PlateLoaderEngine.snapDownWeightKg(
+          clamped,
+          baseWeightKg: baseWeightKg,
+          isSymmetric: profile.isSymmetric,
+          plates: profile.availablePlatesKg,
+        );
+      }
+    }
 
     if (exercise.equipment == EquipmentType.dumbbell) {
       if (clamped < 10.0) {
@@ -357,10 +395,33 @@ class ProgressionEngine {
   }
 
   /// Steps [weightKg] UP by exactly 1 realistic equipment increment, handling
-  /// variable-increment racks such as commercial dumbbells (8 -> 10 -> 12.5).
-  double stepUpWeightKg(double weightKg, Exercise exercise) {
-    if (!weightKg.isFinite || weightKg <= 0) return 0.0;
+  /// variable-increment racks such as commercial dumbbells (8 -> 10 -> 12.5)
+  /// and plate-loaded base-weight offsets (e.g. 47 -> 52 -> 57 kg sled, or
+  /// 0 -> 5 kg for a 0 kg plates-only preset).
+  double stepUpWeightKg(
+    double weightKg,
+    Exercise exercise, {
+    double? baseWeightKg,
+  }) {
+    if (!weightKg.isFinite || weightKg < 0) return 0.0;
     if (exercise.isBodyweight && exercise.id != 'ex_weighted_dip') return 0.0;
+    if (baseWeightKg != null && baseWeightKg.isFinite) {
+      final profile = PlateLoaderEngine.profileFor(exercise);
+      if (profile.isPlateLoaded) {
+        final sanitizedBase =
+            PlateLoaderEngine.sanitizeBaseWeightKg(baseWeightKg);
+        if (weightKg < sanitizedBase - 1e-6) {
+          return sanitizedBase;
+        }
+        return PlateLoaderEngine.stepUpWeightKg(
+          weightKg,
+          baseWeightKg: sanitizedBase,
+          isSymmetric: profile.isSymmetric,
+          plates: profile.availablePlatesKg,
+        );
+      }
+    }
+    if (weightKg <= 0) return 0.0;
     final base = snapWeightKg(weightKg, exercise);
     final inc = weightIncrementKgFor(exercise, referenceWeightKg: base);
     if (inc <= 0) return base;
@@ -369,11 +430,27 @@ class ProgressionEngine {
 
   /// Steps [weightKg] DOWN by exactly 1 realistic equipment increment, handling
   /// variable-increment racks such as commercial dumbbells (12.5 -> 10 -> 8)
-  /// and never collapsing below the minimum equipment load (or 20 kg empty
-  /// Olympic bar when starting at >= 20 kg).
-  double stepDownWeightKg(double weightKg, Exercise exercise) {
-    if (!weightKg.isFinite || weightKg <= 0) return 0.0;
+  /// and never collapsing below the minimum equipment load (or empty sled/bar
+  /// base weight when [baseWeightKg] is provided).
+  double stepDownWeightKg(
+    double weightKg,
+    Exercise exercise, {
+    double? baseWeightKg,
+  }) {
+    if (!weightKg.isFinite || weightKg < 0) return 0.0;
     if (exercise.isBodyweight && exercise.id != 'ex_weighted_dip') return 0.0;
+    if (baseWeightKg != null && baseWeightKg.isFinite) {
+      final profile = PlateLoaderEngine.profileFor(exercise);
+      if (profile.isPlateLoaded) {
+        return PlateLoaderEngine.stepDownWeightKg(
+          weightKg,
+          baseWeightKg: baseWeightKg,
+          isSymmetric: profile.isSymmetric,
+          plates: profile.availablePlatesKg,
+        );
+      }
+    }
+    if (weightKg <= 0) return 0.0;
     final base = snapWeightKg(weightKg, exercise);
     if (exercise.equipment == EquipmentType.dumbbell) {
       if (base <= 2.0) return 2.0;
@@ -409,8 +486,9 @@ class ProgressionEngine {
   /// strength multiples for each equipment & movement class.
   double bodyweightRealisticMaxKg(
     Exercise exercise,
-    double? userBodyWeightKg,
-  ) {
+    double? userBodyWeightKg, {
+    double? baseWeightKg,
+  }) {
     if (exercise.isBodyweight) return 0.0;
     final bw = _sanitizeBodyWeightKg(userBodyWeightKg);
     final multiplier = switch (exercise.equipment) {
@@ -443,7 +521,11 @@ class ProgressionEngine {
       _ => 0.0,
     };
     if (multiplier <= 0) return 0.0;
-    return snapDownWeightKg((bw * multiplier).clamp(0.0, 500.0), exercise);
+    return snapDownWeightKg(
+      (bw * multiplier).clamp(0.0, 500.0),
+      exercise,
+      baseWeightKg: baseWeightKg,
+    );
   }
 
   /// Public completion probability helper for callers (e.g.
@@ -472,7 +554,8 @@ class ProgressionEngine {
 
   /// Computes a full ML-backed [SetPrediction] for [exercise] at [desiredReps],
   /// dynamically applying [InjuryLoadEngine] load/RIR constraints when
-  /// [activeInjuries] are present.
+  /// [activeInjuries] are present and achievable plate-loading snapping when
+  /// [baseWeightKg] is provided.
   SetPrediction predict({
     required Exercise exercise,
     required List<WorkoutSession> sessions,
@@ -481,6 +564,7 @@ class ProgressionEngine {
     AgentRecommendationOverride? activeOverride,
     double? userBodyWeightKg,
     List<ActiveInjury> activeInjuries = const [],
+    double? baseWeightKg,
     DateTime? now,
   }) {
     final base = _predictBase(
@@ -490,6 +574,7 @@ class ProgressionEngine {
       aggressiveness: aggressiveness,
       activeOverride: activeOverride,
       userBodyWeightKg: userBodyWeightKg,
+      baseWeightKg: baseWeightKg,
       now: now,
     );
     if (activeInjuries.isEmpty) return base;
@@ -500,7 +585,11 @@ class ProgressionEngine {
     if (!adj.isAffected) return base;
 
     final adjustedWeight = (!exercise.isBodyweight && base.recommendedWeightKg > 0)
-        ? snapWeightKg(base.recommendedWeightKg * adj.loadMultiplier, exercise)
+        ? snapWeightKg(
+            base.recommendedWeightKg * adj.loadMultiplier,
+            exercise,
+            baseWeightKg: baseWeightKg,
+          )
         : base.recommendedWeightKg;
     final adjustedReps = exercise.isBodyweight
         ? (base.recommendedReps * adj.loadMultiplier).round().clamp(1, 50)
@@ -530,6 +619,7 @@ class ProgressionEngine {
     ProgressionAggressiveness aggressiveness = ProgressionAggressiveness.balanced,
     AgentRecommendationOverride? activeOverride,
     double? userBodyWeightKg,
+    double? baseWeightKg,
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
@@ -563,12 +653,24 @@ class ProgressionEngine {
 
       double adjustedWeight;
       if (safeOverrideReps == targetReps) {
-        adjustedWeight = snapWeightKg(safeOverrideWeight, exercise);
+        adjustedWeight = snapWeightKg(
+          safeOverrideWeight,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
       } else {
-        final snappedBase = snapWeightKg(safeOverrideWeight, exercise);
+        final snappedBase = snapWeightKg(
+          safeOverrideWeight,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
         final ratio = personalizedIntensityForReps(targetReps, slope) /
             personalizedIntensityForReps(safeOverrideReps, slope);
-        adjustedWeight = snapWeightKg(safeOverrideWeight * ratio, exercise);
+        adjustedWeight = snapWeightKg(
+          safeOverrideWeight * ratio,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
         if (targetReps > safeOverrideReps && adjustedWeight > snappedBase) {
           adjustedWeight = snappedBase;
         } else if (targetReps < safeOverrideReps &&
@@ -613,6 +715,7 @@ class ProgressionEngine {
         exercise,
         targetReps,
         userBodyWeightKg: userBodyWeightKg,
+        baseWeightKg: baseWeightKg,
       );
       final est1Rm = estimate1Rm(starter, targetReps, rpe: 8.0);
       final bwLabel =
@@ -667,23 +770,38 @@ class ProgressionEngine {
 
     final workingIntensity =
         personalizedIntensityForReps(targetReps, fit.slope) * 0.96;
-    final realisticMax = bodyweightRealisticMaxKg(exercise, userBodyWeightKg);
+    final realisticMax = bodyweightRealisticMaxKg(
+      exercise,
+      userBodyWeightKg,
+      baseWeightKg: baseWeightKg,
+    );
 
     // User's proven baseline working weight at targetReps (progressionFactor = 1.0).
     final double baselineWorkingWeight;
     if (targetReps == latestSession.modalReps &&
         latestSession.topWeightAtModalReps > 0) {
-      baselineWorkingWeight =
-          snapWeightKg(latestSession.topWeightAtModalReps, exercise);
+      baselineWorkingWeight = snapWeightKg(
+        latestSession.topWeightAtModalReps,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
     } else {
-      var curveWeight = snapWeightKg(ewma1Rm * workingIntensity, exercise);
+      var curveWeight = snapWeightKg(
+        ewma1Rm * workingIntensity,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
       if (realisticMax > 0 &&
           curveWeight > realisticMax &&
           latestSession.topWeightKg <= realisticMax) {
         curveWeight = realisticMax;
       }
       // Never scale UP above proven top weight across rep schemes at <90% confidence.
-      final provenTop = snapWeightKg(latestSession.topWeightKg, exercise);
+      final provenTop = snapWeightKg(
+        latestSession.topWeightKg,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
       while (provenTop > 0 && curveWeight > provenTop) {
         final curveProb = _completionProbability(
           proposedWeightKg: curveWeight,
@@ -693,7 +811,11 @@ class ProgressionEngine {
           fatigueScore: fatigueScore,
         );
         if (curveProb >= minProgressionConfidence) break;
-        final nextLower = stepDownWeightKg(curveWeight, exercise);
+        final nextLower = stepDownWeightKg(
+          curveWeight,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
         if (nextLower >= curveWeight || nextLower < provenTop) {
           curveWeight = provenTop;
           break;
@@ -708,31 +830,46 @@ class ProgressionEngine {
 
     if (deloadRecommended) {
       const progressionFactor = 0.90;
-      recommendedWeight =
-          snapWeightKg(ewma1Rm * progressionFactor * workingIntensity, exercise);
+      recommendedWeight = snapWeightKg(
+        ewma1Rm * progressionFactor * workingIntensity,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
       if (baselineWorkingWeight > 0 &&
           recommendedWeight > baselineWorkingWeight) {
-        recommendedWeight =
-            snapDownWeightKg(baselineWorkingWeight * 0.90, exercise);
+        recommendedWeight = snapDownWeightKg(
+          baselineWorkingWeight * 0.90,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
       }
       progressionReason =
           'Fatigue detected (score ${(fatigueScore * 100).round()}%): recommending a 10% deload for recovery.';
     } else if (latestSession.completionRate < 0.75) {
       const progressionFactor = 0.95;
-      recommendedWeight =
-          snapWeightKg(ewma1Rm * progressionFactor * workingIntensity, exercise);
+      recommendedWeight = snapWeightKg(
+        ewma1Rm * progressionFactor * workingIntensity,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
       if (baselineWorkingWeight > 0 &&
           recommendedWeight > baselineWorkingWeight) {
-        recommendedWeight =
-            snapDownWeightKg(baselineWorkingWeight * 0.95, exercise);
+        recommendedWeight = snapDownWeightKg(
+          baselineWorkingWeight * 0.95,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
       }
       progressionReason =
           'Recent sets fell short of target: trimming load by 5% to rebuild clean reps.';
     } else if (fatigueScore < 0.35 && cleanCompletion && rpeOrEvidenceReady) {
       final rpeBonus = avgRpe <= 7.5 ? 1.25 : 1.0;
       final progressionFactor = 1.0 + (aggressiveness.overloadRate * rpeBonus);
-      var candidateWeight =
-          snapWeightKg(ewma1Rm * progressionFactor * workingIntensity, exercise);
+      var candidateWeight = snapWeightKg(
+        ewma1Rm * progressionFactor * workingIntensity,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
 
       // Anchor same-rep overload candidate to at least +1 real equipment
       // increment above proven modal working weight before applying safety &
@@ -740,7 +877,11 @@ class ProgressionEngine {
       if (targetReps == latestSession.modalReps &&
           baselineWorkingWeight > 0 &&
           candidateWeight <= baselineWorkingWeight) {
-        candidateWeight = stepUpWeightKg(baselineWorkingWeight, exercise);
+        candidateWeight = stepUpWeightKg(
+          baselineWorkingWeight,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
       }
 
       // Guardrail 1: Max safe single-step cap — never jump > 1 equipment
@@ -750,7 +891,11 @@ class ProgressionEngine {
       String? guardrailReason;
 
       if (baselineWorkingWeight > 0 && candidateWeight > baselineWorkingWeight) {
-        final oneIncCap = stepUpWeightKg(baselineWorkingWeight, exercise);
+        final oneIncCap = stepUpWeightKg(
+          baselineWorkingWeight,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
         if (candidateWeight > oneIncCap) {
           candidateWeight = oneIncCap;
         }
@@ -758,8 +903,11 @@ class ProgressionEngine {
             (exercise.equipment == EquipmentType.barbell ||
                 kMultiJointLowerBodyCompoundIds.contains(exercise.id));
         if (isCompoundLoad) {
-          final fivePctCap =
-              snapDownWeightKg(baselineWorkingWeight * 1.05, exercise);
+          final fivePctCap = snapDownWeightKg(
+            baselineWorkingWeight * 1.05,
+            exercise,
+            baseWeightKg: baseWeightKg,
+          );
           if (fivePctCap >= baselineWorkingWeight &&
               candidateWeight > fivePctCap) {
             candidateWeight = fivePctCap;
@@ -818,7 +966,11 @@ class ProgressionEngine {
           'Holding steady at ${baselineWorkingWeight.toStringAsFixed(1)} kg to consolidate form (RPE ${avgRpe.toStringAsFixed(1)}, requires clean sets at ≤8.0 RPE and ≥${(minProgressionConfidence * 100).round()}% confidence to add load).';
     }
 
-    recommendedWeight = snapWeightKg(recommendedWeight, exercise);
+    recommendedWeight = snapWeightKg(
+      recommendedWeight,
+      exercise,
+      baseWeightKg: baseWeightKg,
+    );
 
     final prob = _completionProbability(
       proposedWeightKg: recommendedWeight,
@@ -864,6 +1016,7 @@ class ProgressionEngine {
     ProgressionAggressiveness aggressiveness = ProgressionAggressiveness.balanced,
     AgentRecommendationOverride? activeOverride,
     double? userBodyWeightKg,
+    double? baseWeightKg,
     DateTime? now,
   }) {
     final safeFrom = fromReps.clamp(1, 50);
@@ -876,6 +1029,7 @@ class ProgressionEngine {
       aggressiveness: aggressiveness,
       activeOverride: activeOverride,
       userBodyWeightKg: userBodyWeightKg,
+      baseWeightKg: baseWeightKg,
       now: now,
     );
     final predTo = predict(
@@ -885,6 +1039,7 @@ class ProgressionEngine {
       aggressiveness: aggressiveness,
       activeOverride: activeOverride,
       userBodyWeightKg: userBodyWeightKg,
+      baseWeightKg: baseWeightKg,
       now: now,
     );
 
@@ -900,21 +1055,45 @@ class ProgressionEngine {
     if (exercise.isBodyweight || baseWeight <= 0) {
       nextWeight = 0.0;
     } else if (safeFrom == safeTo) {
-      nextWeight = snapWeightKg(baseWeight, exercise);
+      nextWeight = snapWeightKg(
+        baseWeight,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
     } else if (!hasManualWeight) {
       // Evaluate directly from the continuous ML curve to prevent +1 stepper hysteresis.
-      nextWeight = snapWeightKg(predTo.recommendedWeightKg, exercise);
+      nextWeight = snapWeightKg(
+        predTo.recommendedWeightKg,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
       if (safeTo > safeFrom && nextWeight > baseWeight) {
-        nextWeight = snapWeightKg(baseWeight, exercise);
+        nextWeight = snapWeightKg(
+          baseWeight,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
       } else if (safeTo < safeFrom && nextWeight < baseWeight) {
-        nextWeight = snapWeightKg(baseWeight, exercise);
+        nextWeight = snapWeightKg(
+          baseWeight,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
       }
     } else {
       final intensityFrom = personalizedIntensityForReps(safeFrom, slope);
       final intensityTo = personalizedIntensityForReps(safeTo, slope);
       final ratio = intensityTo / intensityFrom;
-      final snappedBase = snapWeightKg(baseWeight, exercise);
-      nextWeight = snapWeightKg(baseWeight * ratio, exercise);
+      final snappedBase = snapWeightKg(
+        baseWeight,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
+      nextWeight = snapWeightKg(
+        baseWeight * ratio,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
 
       if (safeTo > safeFrom && nextWeight > snappedBase) {
         nextWeight = snappedBase;
@@ -1072,6 +1251,7 @@ class ProgressionEngine {
     Exercise exercise,
     int targetReps, {
     double? userBodyWeightKg,
+    double? baseWeightKg,
   }) {
     final baseFor10Reps = switch (exercise.equipment) {
       EquipmentType.barbell => switch (exercise.primaryMuscle) {
@@ -1099,9 +1279,13 @@ class ProgressionEngine {
     final ratio =
         priorIntensityForReps(targetReps) / priorIntensityForReps(10);
     final raw = baseFor10Reps * bwFactor * ratio;
-    final maxRealistic = bodyweightRealisticMaxKg(exercise, userBodyWeightKg);
+    final maxRealistic = bodyweightRealisticMaxKg(
+      exercise,
+      userBodyWeightKg,
+      baseWeightKg: baseWeightKg,
+    );
     final capped = maxRealistic > 0 ? math.min(raw, maxRealistic) : raw;
-    return snapWeightKg(capped, exercise);
+    return snapWeightKg(capped, exercise, baseWeightKg: baseWeightKg);
   }
 
   List<_SessionMetric> _aggregateSessionMetrics(
@@ -1379,6 +1563,7 @@ class ProgressionEngine {
     double? estimated1RmKg,
     double fatigueScore = 0.0,
     bool firstSetLagDetected = false,
+    double? baseWeightKg,
   }) {
     final safeWorkingReps = workingReps.clamp(1, 50);
     final safeWorkingWeight = workingWeightKg.isFinite
@@ -1441,19 +1626,28 @@ class ProgressionEngine {
         ? (safeWorkingWeight / estimated1RmKg).clamp(0.0, 1.2)
         : priorIntensityForReps(safeWorkingReps);
 
+    final effectiveMinFloor = (baseWeightKg != null &&
+            baseWeightKg.isFinite &&
+            PlateLoaderEngine.isPlateLoaded(exercise))
+        ? PlateLoaderEngine.sanitizeBaseWeightKg(baseWeightKg)
+        : (exercise.equipment == EquipmentType.barbell ? 20.0 : 0.0);
+
     double? snapWarmupLoad(double pct) {
-      if (exercise.equipment == EquipmentType.barbell &&
-          safeWorkingWeight <= 20.0) {
+      if (effectiveMinFloor > 0 && safeWorkingWeight <= effectiveMinFloor) {
         return null;
       }
       var raw = safeWorkingWeight * pct;
-      if (exercise.equipment == EquipmentType.barbell) {
-        raw = math.max(20.0, raw);
+      if (effectiveMinFloor > 0) {
+        raw = math.max(effectiveMinFloor, raw);
       }
-      var snapped = snapWeightKg(raw, exercise);
+      var snapped = snapWeightKg(raw, exercise, baseWeightKg: baseWeightKg);
       if (snapped >= safeWorkingWeight) {
-        final steppedDown = stepDownWeightKg(safeWorkingWeight, exercise);
-        if (exercise.equipment == EquipmentType.barbell && steppedDown < 20.0) {
+        final steppedDown = stepDownWeightKg(
+          safeWorkingWeight,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
+        if (effectiveMinFloor > 0 && steppedDown < effectiveMinFloor) {
           return null;
         }
         if (steppedDown <= 0 || steppedDown >= safeWorkingWeight) {
@@ -1461,7 +1655,7 @@ class ProgressionEngine {
         }
         snapped = steppedDown;
       }
-      if (exercise.equipment == EquipmentType.barbell && snapped < 20.0) {
+      if (effectiveMinFloor > 0 && snapped < effectiveMinFloor) {
         return null;
       }
       return snapped < safeWorkingWeight ? snapped : null;
@@ -1672,6 +1866,7 @@ class ProgressionEngine {
     double? estimated1RmKg,
     double fatigueScore = 0.0,
     bool firstSetLagDetected = false,
+    double? baseWeightKg,
   }) {
     return planWarmupSets(
       exercise: exercise,
@@ -1684,6 +1879,7 @@ class ProgressionEngine {
       estimated1RmKg: estimated1RmKg,
       fatigueScore: fatigueScore,
       firstSetLagDetected: firstSetLagDetected,
+      baseWeightKg: baseWeightKg,
     ).sets;
   }
 
@@ -1848,6 +2044,7 @@ class ProgressionEngine {
     double fatigueScore = 0.0,
     bool isDeload = false,
     List<ActiveInjury> activeInjuries = const [],
+    double? baseWeightKg,
     DateTime? now,
   }) {
     final safeSetCount = setCount.clamp(1, 12);
@@ -1860,8 +2057,9 @@ class ProgressionEngine {
         (exercise.id == 'ex_weighted_dip' &&
             set1WeightKg.isFinite &&
             set1WeightKg > 0);
-    final snappedSet1Weight =
-        isWeighted ? snapWeightKg(set1WeightKg, exercise) : 0.0;
+    final snappedSet1Weight = isWeighted
+        ? snapWeightKg(set1WeightKg, exercise, baseWeightKg: baseWeightKg)
+        : 0.0;
 
     final injuryAdj = activeInjuries.isEmpty
         ? InjuryAdjustment.none
@@ -1986,13 +2184,21 @@ class ProgressionEngine {
 
       // Cumulative fatigue would push reps below repFloor: step down by -1 or
       // -2 real equipment increments to stay inside [repFloor, safeTargetReps].
-      var chosenWeight = stepDownWeightKg(snappedSet1Weight, exercise);
+      var chosenWeight = stepDownWeightKg(
+        snappedSet1Weight,
+        exercise,
+        baseWeightKg: baseWeightKg,
+      );
       if (chosenWeight <= 0) chosenWeight = snappedSet1Weight;
       var repGain = estimateRepGainForBackoff(chosenWeight);
       var projectedReps = predictedRepsAtSet1 + repGain;
 
       if (projectedReps < repFloor) {
-        final secondStep = stepDownWeightKg(chosenWeight, exercise);
+        final secondStep = stepDownWeightKg(
+          chosenWeight,
+          exercise,
+          baseWeightKg: baseWeightKg,
+        );
         if (secondStep > 0 && secondStep < chosenWeight) {
           chosenWeight = secondStep;
           repGain = estimateRepGainForBackoff(chosenWeight);
@@ -2001,7 +2207,7 @@ class ProgressionEngine {
       }
 
       chosenWeight = chosenWeight > 0
-          ? snapWeightKg(chosenWeight, exercise)
+          ? snapWeightKg(chosenWeight, exercise, baseWeightKg: baseWeightKg)
           : snappedSet1Weight;
       final didBackoff = chosenWeight < snappedSet1Weight;
       final finalReps = didBackoff

@@ -1014,8 +1014,9 @@ void main() {
           .map((t) => t.name)
           .toSet();
       expect(schemaNames, equals(store.agentController.allowedCommands));
-      expect(schemaNames.length, equals(52));
+      expect(schemaNames.length, equals(53));
       expect(schemaNames, contains('update_subgroup_bias'));
+      expect(schemaNames, contains('set_exercise_base_weight'));
       expect(schemaNames, contains('update_routine_cardio'));
       expect(schemaNames, contains('get_nutrition_summary'));
       expect(schemaNames, contains('log_food_entry'));
@@ -1035,6 +1036,7 @@ void main() {
         'startWorkout seeds 90-day baseline (not pre-overloaded), dismiss keeps baseline, and applyActiveDayAdjustments updates only uncompleted sets',
         () async {
       // Seed 2 clean recent sessions for ex_leg_press (leaving the other 7 Day A lifts untouched).
+      // 142.0 kg = 47 kg 45° sled + 2×47.5 kg plates (achievable on 47 kg sled).
       final dayA = store.activeRoutine.days.first;
       await store.startWorkout(
         dayA,
@@ -1045,7 +1047,7 @@ void main() {
         await store.updateActiveSet(
           exerciseId: 'ex_leg_press',
           setId: s.id,
-          weightKg: 140.0,
+          weightKg: 142.0,
           actualReps: 10,
           rpe: 7.0,
           completed: true,
@@ -1064,7 +1066,7 @@ void main() {
         await store.updateActiveSet(
           exerciseId: 'ex_leg_press',
           setId: s.id,
-          weightKg: 140.0,
+          weightKg: 142.0,
           actualReps: 10,
           rpe: 7.0,
           completed: true,
@@ -1074,7 +1076,7 @@ void main() {
         completedAt: now.subtract(const Duration(days: 3)),
       );
 
-      // Start fresh workout today: initial working sets MUST hold exact 140.0 kg baseline
+      // Start fresh workout today: initial working sets MUST hold exact 142.0 kg baseline
       // while warm-up sets are prepended with restSeconds!
       final started = await store.startWorkout(dayA, now: now);
       final plan = store.activeDayAdjustmentPlan;
@@ -1090,7 +1092,7 @@ void main() {
       expect(legWarmups, isNotEmpty);
       expect(legWarmups.every((s) => s.restSeconds != null && s.restSeconds! >= 30), isTrue);
       for (final s in legWorking) {
-        expect(s.weightKg, equals(140.0));
+        expect(s.weightKg, equals(142.0));
         expect(s.targetReps, equals(10));
       }
 
@@ -1108,24 +1110,24 @@ void main() {
       final legAdj = plan.adjustments
           .firstWhere((a) => a.exerciseId == 'ex_leg_press');
       expect(legAdj.action, equals(DayAdjustmentAction.readyToProgress));
-      expect(legAdj.currentWeightKg, equals(140.0));
-      expect(legAdj.recommendedWeightKg, equals(145.0));
+      expect(legAdj.currentWeightKg, equals(142.0));
+      expect(legAdj.recommendedWeightKg, equals(147.0));
 
-      // Dismissing keeps all working sets at 140.0 kg baseline.
+      // Dismissing keeps all working sets at 142.0 kg baseline.
       store.dismissActiveDayAdjustments();
       expect(store.activeDayAdjustmentPlan, isNull);
       for (final s in store.activeSession!.exercises.first.sets
           .where((s) => !s.isWarmup)) {
-        expect(s.weightKg, equals(140.0));
+        expect(s.weightKg, equals(142.0));
       }
       await store.cancelActiveWorkout();
 
-      // Restart workout, complete working set 1 at baseline 140.0 kg, then apply adjustments.
+      // Restart workout, complete working set 1 at baseline 142.0 kg, then apply adjustments.
       final restarted = await store.startWorkout(dayA, now: now);
       final restartedWorking = restarted.exercises.first.sets
           .where((s) => !s.isWarmup)
           .toList();
-      expect(restartedWorking.first.weightKg, equals(140.0));
+      expect(restartedWorking.first.weightKg, equals(142.0));
       final firstSet = restartedWorking.first;
       await store.updateActiveSet(
         exerciseId: 'ex_leg_press',
@@ -1142,9 +1144,9 @@ void main() {
           .where((s) => !s.isWarmup)
           .toList();
       expect(updatedLegWorkingSets.first.completed, isTrue);
-      expect(updatedLegWorkingSets.first.weightKg, equals(140.0));
+      expect(updatedLegWorkingSets.first.weightKg, equals(142.0));
       for (final s in updatedLegWorkingSets.skip(1)) {
-        expect(s.weightKg, equals(145.0));
+        expect(s.weightKg, equals(147.0));
         expect(s.targetReps, equals(10));
       }
 

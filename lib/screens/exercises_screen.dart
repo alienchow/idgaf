@@ -4,6 +4,7 @@ import '../engine/fuzzy_search.dart';
 import '../models/models.dart';
 import '../state/gym_store.dart';
 import '../theme/ironiq_theme.dart';
+import '../widgets/plate_loader_sheet.dart';
 import '../widgets/store_scope.dart';
 import '../widgets/youtube_form_sheet.dart';
 
@@ -494,6 +495,37 @@ class _ExercisesScreenState extends State<ExercisesScreen> {
                                                     fontSize: 11,
                                                     fontWeight: FontWeight.w600,
                                                     color: p.semanticInfo,
+                                                  ),
+                                                ),
+                                              ),
+                                            if (store.isPlateLoadedExercise(ex) &&
+                                                store.hasCustomBaseWeight(ex.id))
+                                              Container(
+                                                key: Key(
+                                                  'lib-custom-base-${ex.id}',
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 7,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: p.surfaceSubtle,
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  border: Border.all(
+                                                    color: p.borderHairline,
+                                                    width: 1.0,
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  '${store.plateProfileFor(ex).baseLabel} ${formatWeightInUnit(store.effectiveBaseWeightKg(ex), store.weightUnit)} ${store.weightUnit.label}',
+                                                  style: IronIQTheme
+                                                      .tabularNumeric
+                                                      .copyWith(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: p.inkSecondary,
                                                   ),
                                                 ),
                                               ),

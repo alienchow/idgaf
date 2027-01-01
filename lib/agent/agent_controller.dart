@@ -5,6 +5,7 @@ import 'package:collection/collection.dart';
 import 'package:uuid/uuid.dart';
 
 import '../engine/hypertrophy_science_engine.dart';
+import '../engine/plate_loader_engine.dart';
 import '../models/models.dart';
 import '../state/gym_store.dart';
 import '../storage/app_storage.dart';
@@ -271,7 +272,7 @@ class AgentController {
         AgentToolSchema(
           name: 'update_settings',
           description:
-              'Update app settings (weight unit, theme mode, AI recommendations toggle, training phase, session budgets, ignoredSubgroups) with full audit log and revert support.',
+              'Update app settings (weight unit, theme mode, AI recommendations toggle, training phase, session budgets, ignoredSubgroups, exerciseBaseWeightsKg) with full audit log and revert support.',
           parameters: {
             'weightUnit': 'kg | lb (optional)',
             'themeMode': 'light | dark | system (optional)',
@@ -280,10 +281,25 @@ class AgentController {
             'maxSetsPerDay': 'int 6..40 | null (optional)',
             'maxSessionMinutes': 'int 20..180 | null (optional)',
             'ignoredSubgroups': 'List<MuscleSubgroup name> (optional)',
+            'exerciseBaseWeightsKg':
+                'Map<exerciseId, double 0..200 | null> | null (optional; null value resets an exercise to default; null map resets all)',
           },
           mutatesState: true,
           safetyBounds:
-              'Strict enum validation for weightUnit and themeMode; maxSetsPerDay 6..40; maxSessionMinutes 20..180',
+              'Strict enum validation for weightUnit and themeMode; maxSetsPerDay 6..40; maxSessionMinutes 20..180; exerciseBaseWeightsKg 0..200 kg for valid exercises',
+        ),
+        AgentToolSchema(
+          name: 'set_exercise_base_weight',
+          description:
+              'Configure or reset the unloaded base weight (sled, bar, Smith bar, lever, carriage) in kg for a plate-loaded exercise with full audit log and 1-tap revert.',
+          parameters: {
+            'exerciseId': 'string (required, valid catalog or custom exercise ID)',
+            'baseWeightKg':
+                'double 0..200 | null (null resets to commercial-gym default)',
+          },
+          mutatesState: true,
+          safetyBounds:
+              'Validates exerciseId exists and baseWeightKg is finite within 0..200 kg (or null to reset)',
         ),
         AgentToolSchema(
           name: 'update_routine_exercise',
@@ -718,6 +734,7 @@ class AgentController {
             'ignoredSubgroups': _store.ignoredSubgroups.toList()..sort(),
             'maxSetsPerDay': _store.maxSetsPerDay,
             'maxSessionMinutes': _store.maxSessionMinutes,
+            'exerciseBaseWeightsKg': _store.exerciseBaseWeightsKg,
             'bodyMetricTrend': _store.bodyMetricTrend.toJson(),
           },
         );
@@ -1009,6 +1026,9 @@ class AgentController {
       case 'update_settings':
         return _handleUpdateSettings(args, actor: cleanActor);
 
+      case 'set_exercise_base_weight':
+        return _handleSetExerciseBaseWeight(args, actor: cleanActor);
+
       case 'update_routine_exercise':
         return _handleUpdateRoutineExercise(args, actor: cleanActor);
 
@@ -1104,7 +1124,14 @@ class AgentController {
     required double baselineWeightKg,
   }) {
     if (exercise.isBodyweight || weightKg <= 0) return 0.0;
-    final snapped = _store.engine.snapWeightKg(weightKg, exercise);
+    final baseArg = PlateLoaderEngine.isPlateLoaded(exercise)
+        ? _store.effectiveBaseWeightKg(exercise)
+        : null;
+    final snapped = _store.engine.snapWeightKg(
+      weightKg,
+      exercise,
+      baseWeightKg: baseArg,
+    );
     if (baselineWeightKg <= 0) {
       return snapped.clamp(0.0, AgentSafety.maxWeightKg);
     }
@@ -1118,15 +1145,27 @@ class AgentController {
     if (snapped <= maxAllowed && snapped >= minAllowed) return snapped;
 
     if (snapped > maxAllowed) {
-      final floored = _store.engine.snapDownWeightKg(maxAllowed, exercise);
+      final floored = _store.engine.snapDownWeightKg(
+        maxAllowed,
+        exercise,
+        baseWeightKg: baseArg,
+      );
       final bounded = floored > maxAllowed ? maxAllowed : floored;
       return double.parse(
         bounded.clamp(0.0, AgentSafety.maxWeightKg).toStringAsFixed(2),
       );
     } else {
-      var candidate = _store.engine.snapDownWeightKg(minAllowed, exercise);
+      var candidate = _store.engine.snapDownWeightKg(
+        minAllowed,
+        exercise,
+        baseWeightKg: baseArg,
+      );
       if (candidate < minAllowed) {
-        final stepped = _store.engine.stepUpWeightKg(candidate, exercise);
+        final stepped = _store.engine.stepUpWeightKg(
+          candidate,
+          exercise,
+          baseWeightKg: baseArg,
+        );
         if (stepped <= maxAllowed) candidate = stepped;
       }
       if (candidate > maxAllowed) candidate = maxAllowed;
@@ -1696,6 +1735,45 @@ class AgentController {
           rawPrevIgnored.whereType<String>().toSet(),
         );
       }
+      final rawPrevBaseWeights = prev?['exerciseBaseWeightsKg'];
+      if (rawPrevBaseWeights is Map) {
+        final restored = <String, double>{};
+        for (final entry in rawPrevBaseWeights.entries) {
+          if (entry.key is String &&
+              entry.value is num &&
+              (entry.value as num).isFinite) {
+            restored[entry.key as String] = (entry.value as num).toDouble();
+          }
+        }
+        await _store.setExerciseBaseWeightsMap(restored);
+      }
+    } else if (entry.action == 'set_exercise_base_weight') {
+      final exId = prev?['exerciseId'];
+      if (exId is! String || !AgentSafety.isValidId(exId)) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error: 'Invalid previous exerciseId for "$auditId".',
+        );
+      }
+      final rawPrevWeight = prev?['previousBaseWeightKg'];
+      double? prevWeight;
+      if (rawPrevWeight == null) {
+        prevWeight = null;
+      } else if (rawPrevWeight is num &&
+          rawPrevWeight.isFinite &&
+          rawPrevWeight >= PlateLoaderEngine.minBaseWeightKg &&
+          rawPrevWeight <= PlateLoaderEngine.maxBaseWeightKg) {
+        prevWeight = rawPrevWeight.toDouble();
+      } else {
+        return AgentCommandResult(
+          ok: false,
+          command: 'revert_audit_entry',
+          error:
+              'Invalid previousBaseWeightKg in audit entry "$auditId" (expected null or finite 0..200 kg).',
+        );
+      }
+      await _store.setExerciseBaseWeight(exId, prevWeight);
     } else if (entry.action == 'update_routine_exercise' ||
         entry.action == 'add_routine_exercise' ||
         entry.action == 'remove_routine_exercise' ||
@@ -2108,6 +2186,16 @@ class AgentController {
           rawMaxSessionMinutes is num && rawMaxSessionMinutes.isFinite
               ? rawMaxSessionMinutes.toInt()
               : null;
+      final rawBaseWeightsMap = rawDomain['exerciseBaseWeightsKg'];
+      Map<String, double>? restoredBaseWeights;
+      if (rawBaseWeightsMap is Map) {
+        restoredBaseWeights = <String, double>{};
+        for (final e in rawBaseWeightsMap.entries) {
+          if (e.key is String && e.value is num && (e.value as num).isFinite) {
+            restoredBaseWeights[e.key as String] = (e.value as num).toDouble();
+          }
+        }
+      }
 
       await _store.restorePreBatchDomainState(
         routines: routines,
@@ -2123,6 +2211,7 @@ class AgentController {
         ignoredSubgroups: restoredIgnoredSubgroups,
         maxSetsPerDay: restoredMaxSetsPerDay,
         maxSessionMinutes: restoredMaxSessionMinutes,
+        exerciseBaseWeightsKg: restoredBaseWeights,
         addedBodyMetricIds: addedBodyMetricIds,
         deletedBodyMetrics: deletedBodyMetrics,
         addedCustomExerciseIds: addedCustomExerciseIds,
@@ -3136,6 +3225,7 @@ class AgentController {
     final hasMaxSetsKey = args.containsKey('maxSetsPerDay');
     final hasMaxMinsKey = args.containsKey('maxSessionMinutes');
     final hasIgnoredKey = args.containsKey('ignoredSubgroups');
+    final hasBaseWeightsKey = args.containsKey('exerciseBaseWeightsKg');
 
     if (maxSetsRes.value != null &&
         (maxSetsRes.value! < 6 || maxSetsRes.value! > 40)) {
@@ -3153,6 +3243,87 @@ class AgentController {
         error:
             'Parameter "maxSessionMinutes" must be between 20 and 180 (or null).',
       );
+    }
+
+    Map<String, double>? nextBaseWeights;
+    if (hasBaseWeightsKey) {
+      final rawBw = args['exerciseBaseWeightsKg'];
+      if (rawBw == null) {
+        nextBaseWeights = <String, double>{};
+      } else if (rawBw is Map) {
+        if (rawBw.length > AppStateSnapshot.maxImportedExerciseBaseWeights) {
+          return const AgentCommandResult(
+            ok: false,
+            command: 'update_settings',
+            error:
+                'Parameter "exerciseBaseWeightsKg" exceeds maximum of ${AppStateSnapshot.maxImportedExerciseBaseWeights} entries.',
+          );
+        }
+        final merged = Map<String, double>.of(_store.exerciseBaseWeightsKg);
+        for (final entry in rawBw.entries) {
+          final rawKey = entry.key;
+          if (rawKey is! String || !AgentSafety.isValidId(rawKey)) {
+            return AgentCommandResult(
+              ok: false,
+              command: 'update_settings',
+              error:
+                  'Invalid exercise ID "$rawKey" in exerciseBaseWeightsKg.',
+            );
+          }
+          final ex = _store.exerciseById(rawKey);
+          if (ex == null) {
+            return AgentCommandResult(
+              ok: false,
+              command: 'update_settings',
+              error:
+                  'Unknown exercise "$rawKey" in exerciseBaseWeightsKg.',
+            );
+          }
+          final rawVal = entry.value;
+          if (rawVal == null) {
+            merged.remove(rawKey);
+          } else {
+            if (!PlateLoaderEngine.isPlateLoaded(ex)) {
+              return AgentCommandResult(
+                ok: false,
+                command: 'update_settings',
+                error:
+                    '"${ex.name}" ($rawKey) is not a plate-loaded exercise and does not have a configurable base weight.',
+              );
+            }
+            if (rawVal is num &&
+                rawVal.isFinite &&
+                rawVal >= PlateLoaderEngine.minBaseWeightKg &&
+                rawVal <= PlateLoaderEngine.maxBaseWeightKg) {
+              merged[rawKey] =
+                  PlateLoaderEngine.sanitizeBaseWeightKg(rawVal.toDouble());
+            } else {
+              return AgentCommandResult(
+                ok: false,
+                command: 'update_settings',
+                error:
+                    'Invalid baseWeightKg for "$rawKey": expected a finite number between ${PlateLoaderEngine.minBaseWeightKg.toInt()} and ${PlateLoaderEngine.maxBaseWeightKg.toInt()} kg (or null to reset).',
+              );
+            }
+          }
+        }
+        if (merged.length > AppStateSnapshot.maxImportedExerciseBaseWeights) {
+          return const AgentCommandResult(
+            ok: false,
+            command: 'update_settings',
+            error:
+                'Total configured exerciseBaseWeightsKg exceeds maximum of ${AppStateSnapshot.maxImportedExerciseBaseWeights} entries.',
+          );
+        }
+        nextBaseWeights = merged;
+      } else {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'update_settings',
+          error:
+              'Parameter "exerciseBaseWeightsKg" must be a map of exerciseId -> kg (0..200 or null), or null to clear all.',
+        );
+      }
     }
 
     Set<String>? nextIgnored;
@@ -3247,12 +3418,13 @@ class AgentController {
         nextPhase == null &&
         !hasMaxSetsKey &&
         !hasMaxMinsKey &&
-        !hasIgnoredKey) {
+        !hasIgnoredKey &&
+        !hasBaseWeightsKey) {
       return const AgentCommandResult(
         ok: false,
         command: 'update_settings',
         error:
-            'Provide at least one setting: weightUnit, themeMode, aiRecommendationsEnabled, trainingPhase, maxSetsPerDay, maxSessionMinutes, or ignoredSubgroups.',
+            'Provide at least one setting: weightUnit, themeMode, aiRecommendationsEnabled, trainingPhase, maxSetsPerDay, maxSessionMinutes, ignoredSubgroups, or exerciseBaseWeightsKg.',
       );
     }
 
@@ -3264,6 +3436,7 @@ class AgentController {
       'maxSetsPerDay': _store.maxSetsPerDay,
       'maxSessionMinutes': _store.maxSessionMinutes,
       'ignoredSubgroups': _store.ignoredSubgroups.toList()..sort(),
+      'exerciseBaseWeightsKg': Map<String, double>.of(_store.exerciseBaseWeightsKg),
     };
 
     if (nextUnit != null) await _store.setWeightUnit(nextUnit);
@@ -3273,6 +3446,9 @@ class AgentController {
     if (hasMaxSetsKey) await _store.setMaxSetsPerDay(maxSetsRes.value);
     if (hasMaxMinsKey) await _store.setMaxSessionMinutes(maxMinsRes.value);
     if (nextIgnored != null) await _store.setIgnoredSubgroups(nextIgnored);
+    if (nextBaseWeights != null) {
+      await _store.setExerciseBaseWeightsMap(nextBaseWeights);
+    }
 
     final updatedState = <String, dynamic>{
       'weightUnit': _store.weightUnit.name,
@@ -3282,6 +3458,7 @@ class AgentController {
       'maxSetsPerDay': _store.maxSetsPerDay,
       'maxSessionMinutes': _store.maxSessionMinutes,
       'ignoredSubgroups': _store.ignoredSubgroups.toList()..sort(),
+      'exerciseBaseWeightsKg': Map<String, double>.of(_store.exerciseBaseWeightsKg),
     };
 
     final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
@@ -3303,6 +3480,117 @@ class AgentController {
       auditId: auditId,
       data: {
         ...updatedState,
+        'auditEntry': entry.toJson(),
+      },
+    );
+  }
+
+  Future<AgentCommandResult> _handleSetExerciseBaseWeight(
+    Map<String, dynamic> args, {
+    required String actor,
+  }) async {
+    final exIdRes = _optString(args, 'exerciseId');
+    if (exIdRes.error != null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'set_exercise_base_weight',
+        error: exIdRes.error,
+      );
+    }
+    final exerciseId = exIdRes.value ?? '';
+    if (exerciseId.isEmpty || !AgentSafety.isValidId(exerciseId)) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'set_exercise_base_weight',
+        error: exerciseId.isEmpty
+            ? 'Missing required parameter "exerciseId".'
+            : 'Invalid exerciseId "$exerciseId".',
+      );
+    }
+    final exercise = _store.exerciseById(exerciseId);
+    if (exercise == null) {
+      return AgentCommandResult(
+        ok: false,
+        command: 'set_exercise_base_weight',
+        error: 'Unknown exercise "$exerciseId".',
+      );
+    }
+    if (!args.containsKey('baseWeightKg')) {
+      return const AgentCommandResult(
+        ok: false,
+        command: 'set_exercise_base_weight',
+        error:
+            'Missing required parameter "baseWeightKg" (0..200 kg or null to reset to default).',
+      );
+    }
+
+    final rawWeight = args['baseWeightKg'];
+    double? nextWeight;
+    if (rawWeight == null) {
+      nextWeight = null;
+    } else {
+      if (!PlateLoaderEngine.isPlateLoaded(exercise)) {
+        return AgentCommandResult(
+          ok: false,
+          command: 'set_exercise_base_weight',
+          error:
+              '"${exercise.name}" ($exerciseId) is not a plate-loaded exercise and does not have a configurable base weight.',
+        );
+      }
+      if (rawWeight is num &&
+          rawWeight.isFinite &&
+          rawWeight >= PlateLoaderEngine.minBaseWeightKg &&
+          rawWeight <= PlateLoaderEngine.maxBaseWeightKg) {
+        nextWeight = PlateLoaderEngine.sanitizeBaseWeightKg(rawWeight.toDouble());
+      } else {
+        return const AgentCommandResult(
+          ok: false,
+          command: 'set_exercise_base_weight',
+          error:
+              'Parameter "baseWeightKg" must be a finite number between 0 and 200 kg (or null to reset).',
+        );
+      }
+    }
+
+    final prevConfigured = _store.configuredBaseWeightKg(exerciseId);
+    await _store.setExerciseBaseWeight(exerciseId, nextWeight);
+    final effective = _store.effectiveBaseWeightKg(exercise);
+
+    final auditId = 'audit_${_uuid.v4().substring(0, 8)}';
+    final profile = PlateLoaderEngine.profileFor(exercise);
+    final summary = nextWeight == null
+        ? 'Reset ${exercise.name} ${profile.baseLabel.toLowerCase()} weight to default (${effective.toStringAsFixed(1)} kg)'
+        : 'Set ${exercise.name} ${profile.baseLabel.toLowerCase()} weight to ${nextWeight.toStringAsFixed(1)} kg';
+    final entry = AgentAuditEntry(
+      id: auditId,
+      timestamp: DateTime.now(),
+      actor: actor,
+      action: 'set_exercise_base_weight',
+      summary: summary,
+      payload: {
+        'exerciseId': exerciseId,
+        'baseWeightKg': nextWeight,
+        'effectiveBaseWeightKg': effective,
+      },
+      previousState: {
+        'exerciseId': exerciseId,
+        'previousBaseWeightKg': prevConfigured,
+      },
+      status: AgentAuditStatus.applied,
+    );
+    await _store.appendAuditEntry(entry);
+
+    return AgentCommandResult(
+      ok: true,
+      command: 'set_exercise_base_weight',
+      auditId: auditId,
+      data: {
+        'exerciseId': exerciseId,
+        'configuredBaseWeightKg': _store.configuredBaseWeightKg(exerciseId),
+        'effectiveBaseWeightKg': effective,
+        'defaultBaseWeightKg': profile.defaultBaseWeightKg,
+        'baseLabel': profile.baseLabel,
+        'isPlateLoaded': profile.isPlateLoaded,
         'auditEntry': entry.toJson(),
       },
     );
@@ -4302,7 +4590,22 @@ class AgentController {
           final ig = args['ignoredSubgroups'];
           parts.add('Ignored subgroups (${ig is List ? ig.length : 0})');
         }
+        if (args.containsKey('exerciseBaseWeightsKg')) {
+          final bw = args['exerciseBaseWeightsKg'];
+          parts.add(
+            bw is Map
+                ? 'Base weights (${bw.length})'
+                : 'Reset all base weights',
+          );
+        }
         raw = parts.isNotEmpty ? parts.take(3).join(' · ') : 'Update preferences';
+      case 'set_exercise_base_weight':
+        final exId = args['exerciseId'];
+        final ex = exId is String ? _store.exerciseById(exId) : null;
+        final w = args['baseWeightKg'];
+        raw = w == null
+            ? 'Reset ${ex?.name ?? exId ?? '?'} base weight → Default'
+            : 'Set ${ex?.name ?? exId ?? '?'} base weight → $w kg';
       case 'set_aggressiveness':
         final pace = args['aggressiveness'] ?? args['mode'] ?? 'updated';
         raw = 'Progression pace → ${_titleCase(pace.toString())}';
@@ -4809,6 +5112,7 @@ class AgentController {
           'ignoredSubgroups': _store.ignoredSubgroups.toList()..sort(),
           'maxSetsPerDay': _store.maxSetsPerDay,
           'maxSessionMinutes': _store.maxSessionMinutes,
+          'exerciseBaseWeightsKg': _store.exerciseBaseWeightsKg,
         },
         'activeWorkout': activeWorkoutSummary,
         'nutritionSummary': _buildCompactNutritionSnapshot(),

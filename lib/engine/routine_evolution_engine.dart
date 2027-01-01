@@ -8,6 +8,7 @@ import '../models/user_profile.dart';
 import '../models/workout.dart';
 import 'hypertrophy_science_engine.dart';
 import 'injury_load_engine.dart';
+import 'plate_loader_engine.dart';
 import 'progression_engine.dart';
 
 /// Stability-first routine evolution decision for a single scheduled exercise.
@@ -705,6 +706,7 @@ class RoutineEvolutionEngine {
         ProgressionEngine.defaultMinProgressionConfidence,
     TrainingPhaseType trainingPhase = TrainingPhaseType.maintain,
     List<ActiveInjury> activeInjuries = const [],
+    Map<String, double>? exerciseBaseWeightsKg,
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
@@ -718,6 +720,13 @@ class RoutineEvolutionEngine {
     for (final slot in dayTemplate.exercises) {
       final exercise = byId[slot.exerciseId];
       if (exercise == null) continue;
+      final baseWeightArg = exerciseBaseWeightsKg != null &&
+              PlateLoaderEngine.isPlateLoaded(exercise)
+          ? PlateLoaderEngine.effectiveBaseWeightKg(
+              exercise,
+              customBaseWeightsKg: exerciseBaseWeightsKg,
+            )
+          : null;
       final base = _planExerciseDayAdjustment(
         slot: slot,
         exercise: exercise,
@@ -726,6 +735,7 @@ class RoutineEvolutionEngine {
         userBodyWeightKg: userBodyWeightKg,
         minProgressionConfidence: effectiveMinConfidence,
         trainingPhase: trainingPhase,
+        baseWeightKg: baseWeightArg,
         now: clock,
       );
       if (activeInjuries.isEmpty) {
@@ -747,6 +757,7 @@ class RoutineEvolutionEngine {
               ? progressionEngine.snapWeightKg(
                   base.currentWeightKg * injuryAdj.loadMultiplier,
                   exercise,
+                  baseWeightKg: baseWeightArg,
                 )
               : base.currentWeightKg;
       final adjustedReps = exercise.isBodyweight
@@ -809,6 +820,7 @@ class RoutineEvolutionEngine {
     required double? userBodyWeightKg,
     required double minProgressionConfidence,
     required TrainingPhaseType trainingPhase,
+    double? baseWeightKg,
     required DateTime now,
   }) {
     final cutoff = now.subtract(Duration(days: recentWindowDays));
@@ -826,6 +838,7 @@ class RoutineEvolutionEngine {
         sessions: sessions,
         desiredReps: slot.targetReps,
         userBodyWeightKg: userBodyWeightKg,
+        baseWeightKg: baseWeightKg,
         now: now,
       );
       return ExerciseDayAdjustment(
@@ -876,12 +889,14 @@ class RoutineEvolutionEngine {
       sessions: recentSessionsOnly,
       desiredReps: baseReps,
       userBodyWeightKg: userBodyWeightKg,
+      baseWeightKg: baseWeightKg,
       now: now,
     );
 
     final realisticMax = progressionEngine.bodyweightRealisticMaxKg(
       exercise,
       userBodyWeightKg,
+      baseWeightKg: baseWeightKg,
     );
 
     double baseWeight = 0.0;
@@ -897,6 +912,7 @@ class RoutineEvolutionEngine {
           baseWeight = progressionEngine.snapWeightKg(
             latest.modalWeightKg * ratio,
             exercise,
+            baseWeightKg: baseWeightKg,
           );
           if (realisticMax > 0 &&
               baseWeight > realisticMax &&
@@ -904,8 +920,11 @@ class RoutineEvolutionEngine {
             baseWeight = realisticMax;
           }
           // Never scale UP above proven modalWeightKg across rep schemes at <90% confidence.
-          final provenModal =
-              progressionEngine.snapWeightKg(latest.modalWeightKg, exercise);
+          final provenModal = progressionEngine.snapWeightKg(
+            latest.modalWeightKg,
+            exercise,
+            baseWeightKg: baseWeightKg,
+          );
           while (provenModal > 0 && baseWeight > provenModal) {
             final scaledProb = progressionEngine.completionProbabilityFor(
               proposedWeightKg: baseWeight,
@@ -915,8 +934,11 @@ class RoutineEvolutionEngine {
               fatigueScore: mlBaseline.fatigueScore,
             );
             if (scaledProb >= minProgressionConfidence) break;
-            final nextLower =
-                progressionEngine.stepDownWeightKg(baseWeight, exercise);
+            final nextLower = progressionEngine.stepDownWeightKg(
+              baseWeight,
+              exercise,
+              baseWeightKg: baseWeightKg,
+            );
             if (nextLower >= baseWeight || nextLower < provenModal) {
               baseWeight = provenModal;
               break;
@@ -924,8 +946,11 @@ class RoutineEvolutionEngine {
             baseWeight = nextLower;
           }
         } else {
-          baseWeight =
-              progressionEngine.snapWeightKg(latest.modalWeightKg, exercise);
+          baseWeight = progressionEngine.snapWeightKg(
+            latest.modalWeightKg,
+            exercise,
+            baseWeightKg: baseWeightKg,
+          );
         }
       } else {
         baseWeight = mlBaseline.recommendedWeightKg;
@@ -1081,6 +1106,7 @@ class RoutineEvolutionEngine {
         final deloadWeight = progressionEngine.snapWeightKg(
           baseWeight * 0.925,
           exercise,
+          baseWeightKg: baseWeightKg,
         );
         if (deloadWeight.isFinite && deloadWeight < baseWeight) {
           final deloadConf = progressionEngine.completionProbabilityFor(
@@ -1198,10 +1224,13 @@ class RoutineEvolutionEngine {
           );
         }
       } else {
-        final inc = weightIncrementKgFor(
-          exercise,
-          referenceWeightKg: baseWeight,
-        );
+        final inc = (baseWeightKg != null &&
+                PlateLoaderEngine.isPlateLoaded(exercise))
+            ? PlateLoaderEngine.profileFor(exercise).plateStepKg
+            : weightIncrementKgFor(
+                exercise,
+                referenceWeightKg: baseWeight,
+              );
         final relJump = baseWeight > 0 ? inc / baseWeight : 0.0;
         final isCompoundLoad = !isSingleJointIsolation(exercise) &&
             (exercise.equipment == EquipmentType.barbell ||
@@ -1284,6 +1313,7 @@ class RoutineEvolutionEngine {
         final nextWeight = progressionEngine.stepUpWeightKg(
           baseWeight,
           exercise,
+          baseWeightKg: baseWeightKg,
         );
         if (nextWeight.isFinite && nextWeight > baseWeight) {
           // Guardrail 2: Max 5% single-step cap on multi-joint barbell/lower-body

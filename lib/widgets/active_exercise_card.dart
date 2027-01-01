@@ -5,6 +5,7 @@ import '../models/models.dart';
 import '../state/gym_store.dart';
 import '../storage/app_storage.dart';
 import '../theme/ironiq_theme.dart';
+import 'plate_loader_sheet.dart';
 import 'workout_drag_reorder.dart';
 import 'youtube_form_sheet.dart';
 
@@ -142,16 +143,33 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
       return;
     }
 
+    SetEntry liveSet = setEntry;
+    final liveSession = widget.store.activeSession;
+    if (liveSession != null) {
+      for (final exLog in liveSession.exercises) {
+        if (exLog.exerciseId == widget.log.exerciseId) {
+          for (final s in exLog.sets) {
+            if (s.id == setEntry.id) {
+              liveSet = s;
+              break;
+            }
+          }
+          break;
+        }
+      }
+    }
+
     final parsedWeight = double.tryParse(result.weightText);
     final newWeightKg = parsedWeight != null && parsedWeight.isFinite
         ? unit.toKg(parsedWeight).clamp(0.0, 1000.0)
-        : setEntry.weightKg;
+        : liveSet.weightKg;
     final parsedReps = int.tryParse(result.repsText)?.clamp(1, 100) ??
-        (setEntry.actualReps ?? setEntry.targetReps);
+        (liveSet.actualReps ?? liveSet.targetReps);
 
-    final weightWasEdited = (newWeightKg - setEntry.weightKg).abs() > 0.01;
-    final repsChanged = parsedReps != setEntry.targetReps;
-    final allowAiRepScaling = isAiActive && !setEntry.isWarmup;
+    final weightWasEdited = !result.applyToAllPending &&
+        (newWeightKg - liveSet.weightKg).abs() > 0.01;
+    final repsChanged = parsedReps != liveSet.targetReps;
+    final allowAiRepScaling = isAiActive && !liveSet.isWarmup;
 
     if (allowAiRepScaling &&
         displayNumber == 1 &&
@@ -241,9 +259,9 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
       if (agentOverride != null) return 'Agent';
       if (widget.exercise.isBodyweight || setEntry.weightKg <= 0) return null;
       if (prevNumbers.hasHistory && prevNumbers.weightKg > 0) {
-        final snappedPrevKg = store.engine.snapWeightKg(
-          prevNumbers.weightKg,
+        final snappedPrevKg = store.snapWeightKgFor(
           widget.exercise,
+          prevNumbers.weightKg,
         );
         final baselineKg =
             snappedPrevKg > 0 ? snappedPrevKg : prevNumbers.weightKg;
@@ -517,6 +535,126 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
               ),
             ],
           ),
+
+          // Tappable Base Weight & Optimal Plate Breakdown chip (plate-loaded lifts only)
+          if (store.isPlateLoadedExercise(widget.exercise))
+            Builder(
+              builder: (ctx) {
+                final pendingWorking = widget.log.sets
+                    .where((s) => !s.isWarmup && !s.completed)
+                    .toList();
+                final allWorking =
+                    widget.log.sets.where((s) => !s.isWarmup).toList();
+                final refWeightKg = pendingWorking.isNotEmpty
+                    ? pendingWorking.first.weightKg
+                    : (allWorking.isNotEmpty
+                        ? allWorking.first.weightKg
+                        : store.effectiveBaseWeightKg(widget.exercise));
+                final plan = store.plateLoadPlanFor(
+                  widget.exercise,
+                  refWeightKg,
+                  unit: unit,
+                );
+                if (plan == null) return const SizedBox.shrink();
+                final isCustom = store.hasCustomBaseWeight(widget.exercise.id);
+                final baseStr =
+                    '${plan.baseLabel} ${formatPlateWeight(plan.baseWeightKg)} ${plan.unitLabel}';
+                final approxSuffix = plan.isExactMatch
+                    ? ''
+                    : ' (~${formatPlateWeight(plan.totalWeightKg)} ${plan.unitLabel})';
+                final chipText = plan.isEmptyBaseOnly
+                    ? '$baseStr · Empty$approxSuffix'
+                    : '$baseStr · ${plan.shortPlatesLabel}$approxSuffix';
+                return Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Semantics(
+                    button: true,
+                    label:
+                        'Configure ${plan.baseLabel} base weight for ${widget.exercise.name}: $chipText',
+                    child: InkWell(
+                      key: Key(
+                        'plate-breakdown-chip-${widget.log.exerciseId}',
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => showBaseWeightEditorSheet(
+                        context,
+                        store: store,
+                        exercise: widget.exercise,
+                        previewTotalWeightKg: refWeightKg,
+                      ),
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.bgCanvas,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isCustom
+                                ? palette.semanticInfo.withValues(alpha: 0.4)
+                                : palette.borderHairline,
+                            width: 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.fitness_center_rounded,
+                              size: 14,
+                              color: isCustom
+                                  ? palette.semanticInfo
+                                  : palette.inkSecondary,
+                            ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                chipText,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: IronIQTheme.tabularNumeric.copyWith(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: palette.inkPrimary,
+                                ),
+                              ),
+                            ),
+                            if (isCustom) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: palette.semanticInfoTint,
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  'Custom',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.semanticInfo,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 6),
+                            Icon(
+                              Icons.tune_rounded,
+                              size: 14,
+                              color: palette.inkMuted,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
 
           // Superset & Final-Set Drop badges
           if ((widget.supersetGroupId != null &&
@@ -1073,9 +1211,9 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                   (setEntry.weightKg - seqTarget.weightKg).abs() <= 0.01;
               if (matchesAiBackoff &&
                   seqTarget.weightKg + 0.01 < anchorWeight) {
-                final oneStepDown = store.engine.stepDownWeightKg(
-                  anchorWeight,
+                final oneStepDown = store.stepDownWeightKgFor(
                   widget.exercise,
+                  anchorWeight,
                 );
                 final steps =
                     (seqTarget.weightKg + 0.01 < oneStepDown) ? 2 : 1;
@@ -1705,7 +1843,22 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
             desiredReps: _reps,
           )
         : null;
-    final currentKg = widget.setEntry.weightKg;
+    SetEntry liveSet = widget.setEntry;
+    final liveSession = widget.store.activeSession;
+    if (liveSession != null) {
+      for (final exLog in liveSession.exercises) {
+        if (exLog.exerciseId == widget.exercise.id) {
+          for (final s in exLog.sets) {
+            if (s.id == widget.setEntry.id) {
+              liveSet = s;
+              break;
+            }
+          }
+          break;
+        }
+      }
+    }
+    final currentKg = liveSet.weightKg;
     final parsedWeight = double.tryParse(_weightCtrl.text.trim());
     final proposedKg = parsedWeight != null && parsedWeight.isFinite
         ? unit.toKg(parsedWeight)
@@ -1728,18 +1881,21 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
         ? 'Warm-up W${widget.displayNumber} · ${widget.exercise.name}'
         : 'Set ${widget.displayNumber} · ${widget.exercise.name}';
 
-    return Container(
-      decoration: BoxDecoration(
-        color: IronIQPalette.of(context).surfaceCard,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.92,
       ),
-      padding: EdgeInsets.fromLTRB(
-        20,
-        12,
-        20,
-        MediaQuery.of(context).viewInsets.bottom + 24,
-      ),
-      child: SingleChildScrollView(
+      child: Container(
+        decoration: BoxDecoration(
+          color: IronIQPalette.of(context).surfaceCard,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          20,
+          12,
+          20,
+          MediaQuery.of(context).viewInsets.bottom + 16,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1754,7 +1910,13 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
                 ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
             Text(
               'Adjust Weight & Reps',
               textAlign: TextAlign.center,
@@ -1952,12 +2114,22 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
                         parsedWeight >= 0)
                     ? unit.toKg(parsedWeight)
                     : currentKg;
-                final equipIncKg = weightIncrementKgFor(
-                  widget.exercise,
-                  referenceWeightKg:
-                      currentInputKg > 0 ? currentInputKg : null,
-                );
-                final isEquipmentWeighted = equipIncKg > 0 ||
+                final isPlateLoaded =
+                    widget.store.isPlateLoadedExercise(widget.exercise);
+                final plateProfile = isPlateLoaded
+                    ? widget.store.plateProfileFor(widget.exercise)
+                    : null;
+                final equipIncKg = isPlateLoaded &&
+                        plateProfile != null &&
+                        plateProfile.plateStepKg > 0
+                    ? plateProfile.plateStepKg
+                    : weightIncrementKgFor(
+                        widget.exercise,
+                        referenceWeightKg:
+                            currentInputKg > 0 ? currentInputKg : null,
+                      );
+                final isEquipmentWeighted = isPlateLoaded ||
+                    equipIncKg > 0 ||
                     widget.exercise.id == 'ex_weighted_dip';
 
                 final double nextDownKg;
@@ -1965,6 +2137,38 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
                 if (!isEquipmentWeighted) {
                   nextDownKg = (currentInputKg - 2.5).clamp(0.0, 1000.0);
                   nextUpKg = (currentInputKg + 2.5).clamp(0.0, 1000.0);
+                } else if (isPlateLoaded) {
+                  final effectiveBaseKg =
+                      widget.store.effectiveBaseWeightKg(widget.exercise);
+                  final snappedKg = widget.store.snapWeightKgFor(
+                    widget.exercise,
+                    currentInputKg,
+                  );
+                  if (currentInputKg > effectiveBaseKg + 0.01 &&
+                      (snappedKg - currentInputKg).abs() > 0.01) {
+                    if (snappedKg > currentInputKg) {
+                      nextUpKg = snappedKg;
+                      nextDownKg = widget.store.stepDownWeightKgFor(
+                        widget.exercise,
+                        snappedKg,
+                      );
+                    } else {
+                      nextDownKg = snappedKg;
+                      nextUpKg = widget.store.stepUpWeightKgFor(
+                        widget.exercise,
+                        snappedKg,
+                      );
+                    }
+                  } else {
+                    nextDownKg = widget.store.stepDownWeightKgFor(
+                      widget.exercise,
+                      currentInputKg,
+                    );
+                    nextUpKg = widget.store.stepUpWeightKgFor(
+                      widget.exercise,
+                      currentInputKg,
+                    );
+                  }
                 } else {
                   if (currentInputKg <= 0) {
                     nextDownKg = 0.0;
@@ -1972,9 +2176,9 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
                       currentInputKg <= 2.501) {
                     nextDownKg = 0.0;
                   } else {
-                    nextDownKg = widget.store.engine.stepDownWeightKg(
-                      currentInputKg,
+                    nextDownKg = widget.store.stepDownWeightKgFor(
                       widget.exercise,
+                      currentInputKg,
                     );
                   }
                   if (currentInputKg <= 0) {
@@ -1983,9 +2187,9 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
                         ? 8.0
                         : (equipIncKg > 0 ? equipIncKg : 2.5);
                   } else {
-                    nextUpKg = widget.store.engine.stepUpWeightKg(
-                      currentInputKg,
+                    nextUpKg = widget.store.stepUpWeightKgFor(
                       widget.exercise,
+                      currentInputKg,
                     );
                   }
                 }
@@ -1996,75 +2200,155 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
                 final downDeltaKg = (currentInputKg - nextDownKg).abs();
                 final upDeltaKg = (nextUpKg - currentInputKg).abs();
                 final downDisplay = unit.fromKg(
-                  downDeltaKg > 0.01 ? downDeltaKg : fallbackStepKg,
+                  canStepDown && downDeltaKg > 0.01
+                      ? downDeltaKg
+                      : fallbackStepKg,
                 );
                 final upDisplay = unit.fromKg(
-                  upDeltaKg > 0.01 ? upDeltaKg : fallbackStepKg,
+                  canStepUp && upDeltaKg > 0.01 ? upDeltaKg : fallbackStepKg,
                 );
                 final downLabel =
                     '-${formatStep(unit == WeightUnit.lb ? double.parse(downDisplay.toStringAsFixed(1)) : downDisplay)}';
                 final upLabel =
                     '+${formatStep(unit == WeightUnit.lb ? double.parse(upDisplay.toStringAsFixed(1)) : upDisplay)}';
 
-                return Row(
+                final livePlatePlan = isPlateLoaded
+                    ? widget.store.plateLoadPlanFor(
+                        widget.exercise,
+                        currentInputKg,
+                        unit: unit,
+                      )
+                    : null;
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('edit-set-weight-input'),
-                        controller: _weightCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            key: const Key('edit-set-weight-input'),
+                            controller: _weightCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            style: IronIQTheme.tabularNumeric
+                                .copyWith(fontSize: 18),
+                            decoration: InputDecoration(
+                              labelText: 'Weight (${unit.label})',
+                            ),
+                            onChanged: (_) =>
+                                setState(() => _manualWeightEdited = true),
+                          ),
                         ),
-                        style: IronIQTheme.tabularNumeric.copyWith(fontSize: 18),
-                        decoration: InputDecoration(
-                          labelText: 'Weight (${unit.label})',
+                        const SizedBox(width: 8),
+                        _WeightNudgeButton(
+                          key: Key('weight-step-down-${widget.exercise.id}'),
+                          label: downLabel,
+                          onTap: canStepDown
+                              ? () {
+                                  final nextDisplay = unit
+                                      .fromKg(nextDownKg)
+                                      .clamp(0.0, 2200.0);
+                                  setState(() {
+                                    _manualWeightEdited = true;
+                                    _weightCtrl.text = formatStep(
+                                      unit == WeightUnit.lb
+                                          ? double.parse(
+                                              nextDisplay.toStringAsFixed(1),
+                                            )
+                                          : nextDisplay,
+                                    );
+                                  });
+                                }
+                              : null,
                         ),
-                        onChanged: (_) =>
-                            setState(() => _manualWeightEdited = true),
+                        const SizedBox(width: 6),
+                        _WeightNudgeButton(
+                          key: Key('weight-step-up-${widget.exercise.id}'),
+                          label: upLabel,
+                          onTap: canStepUp
+                              ? () {
+                                  final nextDisplay = unit
+                                      .fromKg(nextUpKg)
+                                      .clamp(0.0, 2200.0);
+                                  setState(() {
+                                    _manualWeightEdited = true;
+                                    _weightCtrl.text = formatStep(
+                                      unit == WeightUnit.lb
+                                          ? double.parse(
+                                              nextDisplay.toStringAsFixed(1),
+                                            )
+                                          : nextDisplay,
+                                    );
+                                  });
+                                }
+                              : null,
+                        ),
+                      ],
+                    ),
+                    if (livePlatePlan != null) ...[
+                      const SizedBox(height: 12),
+                      PlateBreakdownCard(
+                        exercise: widget.exercise,
+                        plan: livePlatePlan,
+                        hasCustomBaseWeight: widget.store
+                            .hasCustomBaseWeight(widget.exercise.id),
+                        unit: unit,
+                        onEditBaseWeight: () async {
+                          final changed = await showBaseWeightEditorSheet(
+                            context,
+                            store: widget.store,
+                            exercise: widget.exercise,
+                            previewTotalWeightKg: currentInputKg,
+                          );
+                          if (changed == true && mounted) {
+                            SetEntry? refreshed;
+                            final session = widget.store.activeSession;
+                            if (session != null) {
+                              for (final exLog in session.exercises) {
+                                if (exLog.exerciseId == widget.exercise.id) {
+                                  for (final s in exLog.sets) {
+                                    if (s.id == widget.setEntry.id) {
+                                      refreshed = s;
+                                      break;
+                                    }
+                                  }
+                                  break;
+                                }
+                              }
+                            }
+                            if (widget.setEntry.isWarmup &&
+                                session != null &&
+                                refreshed == null) {
+                              if (context.mounted) {
+                                Navigator.of(context).pop();
+                              }
+                              return;
+                            }
+                            final nextKg = !_manualWeightEdited
+                                ? (refreshed?.weightKg ??
+                                    widget.store.snapWeightKgFor(
+                                      widget.exercise,
+                                      currentInputKg,
+                                    ))
+                                : widget.store.snapWeightKgFor(
+                                    widget.exercise,
+                                    currentInputKg,
+                                  );
+                            setState(() {
+                              _weightCtrl.text = _formatGymWeight(nextKg, unit);
+                            });
+                          }
+                        },
+                        onSelectErgonomicKg: (altKg) {
+                          setState(() {
+                            _manualWeightEdited = true;
+                            _weightCtrl.text = _formatGymWeight(altKg, unit);
+                          });
+                        },
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    _WeightNudgeButton(
-                      key: Key('weight-step-down-${widget.exercise.id}'),
-                      label: downLabel,
-                      onTap: canStepDown
-                          ? () {
-                              final nextDisplay =
-                                  unit.fromKg(nextDownKg).clamp(0.0, 2200.0);
-                              setState(() {
-                                _manualWeightEdited = true;
-                                _weightCtrl.text = formatStep(
-                                  unit == WeightUnit.lb
-                                      ? double.parse(
-                                          nextDisplay.toStringAsFixed(1),
-                                        )
-                                      : nextDisplay,
-                                );
-                              });
-                            }
-                          : null,
-                    ),
-                    const SizedBox(width: 6),
-                    _WeightNudgeButton(
-                      key: Key('weight-step-up-${widget.exercise.id}'),
-                      label: upLabel,
-                      onTap: canStepUp
-                          ? () {
-                              final nextDisplay =
-                                  unit.fromKg(nextUpKg).clamp(0.0, 2200.0);
-                              setState(() {
-                                _manualWeightEdited = true;
-                                _weightCtrl.text = formatStep(
-                                  unit == WeightUnit.lb
-                                      ? double.parse(
-                                          nextDisplay.toStringAsFixed(1),
-                                        )
-                                      : nextDisplay,
-                                );
-                              });
-                            }
-                          : null,
-                    ),
+                    ],
                   ],
                 );
               },
@@ -2099,25 +2383,8 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
             ),
             const SizedBox(height: 18),
 
-            FilledButton(
-              key: const Key('save-set-btn'),
-              onPressed: () {
-                Navigator.of(context).pop(
-                  _EditSetResult(
-                    weightText: _weightCtrl.text.trim(),
-                    repsText: '$_reps',
-                    rpe: _rpe,
-                    comment: _commentCtrl.text.trim(),
-                    applyToAllPending: !_manualWeightEdited,
-                  ),
-                );
-              },
-              child: Text(
-                'Confirm Set · ${_weightCtrl.text.trim()} ${unit.label} × $_reps',
-              ),
-            ),
             if (widget.canDelete) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               OutlinedButton.icon(
                 key: const Key('delete-set-in-sheet-btn'),
                 onPressed: () {
@@ -2140,7 +2407,7 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
                         .withValues(alpha: 0.35),
                     width: 1.0,
                   ),
-                  minimumSize: const Size(double.infinity, 46),
+                  minimumSize: const Size(double.infinity, 44),
                   shape: const StadiumBorder(),
                 ),
                 icon: const Icon(Icons.delete_outline_rounded, size: 18),
@@ -2149,6 +2416,29 @@ class _OneThumbAdjustSheetState extends State<_OneThumbAdjustSheet> {
                 ),
               ),
             ],
+            const SizedBox(height: 8),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            FilledButton(
+              key: const Key('save-set-btn'),
+              onPressed: () {
+                Navigator.of(context).pop(
+                  _EditSetResult(
+                    weightText: _weightCtrl.text.trim(),
+                    repsText: '$_reps',
+                    rpe: _rpe,
+                    comment: _commentCtrl.text.trim(),
+                    applyToAllPending: !_manualWeightEdited,
+                  ),
+                );
+              },
+              child: Text(
+                'Confirm Set · ${_weightCtrl.text.trim()} ${unit.label} × $_reps',
+              ),
+            ),
           ],
         ),
       ),

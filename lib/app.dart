@@ -22,10 +22,12 @@ class IronIQApp extends StatelessWidget {
     super.key,
     required this.store,
     this.showSplash = true,
+    this.clock,
   });
 
   final GymStore store;
   final bool showSplash;
+  final DateTime Function()? clock;
 
   ThemeMode _toFlutterThemeMode(AppThemeMode mode) {
     switch (mode) {
@@ -53,7 +55,7 @@ class IronIQApp extends StatelessWidget {
             themeMode: _toFlutterThemeMode(store.themeMode),
             home: IdgafSplashOverlay(
               enabled: showSplash,
-              child: const IronIQShell(),
+              child: IronIQShell(clock: clock),
             ),
           );
         },
@@ -66,7 +68,9 @@ class IronIQApp extends StatelessWidget {
 /// navbar and a raised center-bulge `Workout` bottom bar (`Routines`,
 /// `Library`, `Workout`, `Metrics`, `Coach`).
 class IronIQShell extends StatefulWidget {
-  const IronIQShell({super.key});
+  const IronIQShell({super.key, this.clock});
+
+  final DateTime Function()? clock;
 
   @override
   State<IronIQShell> createState() => _IronIQShellState();
@@ -127,7 +131,7 @@ class _IronIQShellState extends State<IronIQShell> with WidgetsBindingObserver {
   late final List<Widget> _screens = [
     RoutinesScreen(onStartRoutine: () => _navigateToTab(2)),
     const ExercisesScreen(),
-    TrainScreen(onNavigateToTab: _navigateToTab),
+    TrainScreen(onNavigateToTab: _navigateToTab, clock: widget.clock),
     const ProgressScreen(),
     AgentScreen(onOpenCoachInbox: _openCoachInbox),
   ];
