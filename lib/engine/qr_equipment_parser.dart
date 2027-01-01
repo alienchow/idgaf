@@ -202,7 +202,9 @@ class InBodyQrParser implements BodyScannerQrParser {
   @override
   bool canParse(String raw) {
     final lower = raw.toLowerCase();
-    if (lower.contains('inbody') || lower.startsWith('inbody://')) {
+    if (lower.contains('inbody') ||
+        lower.startsWith('inbody://') ||
+        lower.contains('ibdata=')) {
       return true;
     }
     if (_otherVendors.any(lower.contains)) return false;
@@ -219,7 +221,7 @@ class InBodyQrParser implements BodyScannerQrParser {
       return _parseJson(raw);
     }
 
-    // 2. URL / deep-link payload (inbody.com / inbody://)
+    // 2. URL / deep-link payload (inbody.com / qrcode.inbody.com?IBData=... / inbody://)
     final uri = Uri.tryParse(raw);
     if (uri != null &&
         uri.hasScheme &&
@@ -227,6 +229,12 @@ class InBodyQrParser implements BodyScannerQrParser {
             uri.scheme.toLowerCase() == 'http' ||
             uri.scheme.toLowerCase() == 'inbody')) {
       return _parseUrl(uri);
+    }
+
+    // 2b. Raw pasted IBData=... string without URL wrapper
+    if (lower.startsWith('ibdata=')) {
+      final parsed = _parseIbData(raw.substring('ibdata='.length));
+      if (parsed != null) return parsed;
     }
 
     // 3. Pipe / semicolon / newline delimited key-value format
@@ -277,6 +285,14 @@ class InBodyQrParser implements BodyScannerQrParser {
         e.key.toLowerCase(): e.value,
     };
 
+    // Real InBody hardware result-sheet QR format:
+    // https://qrcode.inbody.com?IBData=270-<serial>!!!<HHHH><AAAA><M/F><YYYYMMDDHHMMSS><fixed-width metrics>
+    final ibData = flat['ibdata'];
+    if (ibData != null && ibData.isNotEmpty) {
+      final parsedIb = _parseIbData(ibData);
+      if (parsedIb != null) return parsedIb;
+    }
+
     // Portal-only InBody URL (no inline measurement query params):
     // Recognize vendor cleanly, NEVER auto-fetch untrusted remote URLs!
     final hasMetrics = flat.containsKey('wt') ||
@@ -292,11 +308,137 @@ class InBodyQrParser implements BodyScannerQrParser {
         deviceModel: 'InBody Result Sheet',
         requiresManualConfirmation: true,
         notes:
-            'InBody cloud result link detected. For on-device privacy & security, IronIQ does not auto-fetch external URLs—please confirm or enter the values from your InBody sheet.',
+            'InBody cloud result link detected. For on-device privacy & security, IDGAF does not auto-fetch external URLs—please confirm or enter the values from your InBody sheet.',
       );
     }
 
     return _buildFromFieldMap(flat, defaultModel: 'InBody');
+  }
+
+  /// Parses InBody hardware `IBData` fixed-width result-sheet payloads
+  /// (e.g. InBody 270 / 370S / 570 / 770 QR codes from `qrcode.inbody.com?IBData=...`).
+  ///
+  /// Anchors on `<HHHH><AAAA><M|F><YYYYMMDDHHMMSS>` and enforces strict
+  /// physiological + physics self-consistency (`FFM + BFM ≈ Weight`,
+  /// `BFM / Weight × 100 ≈ PBF`, `Weight / Height² ≈ BMI`) so unknown future
+  /// firmware layouts safely fall back to manual confirmation instead of
+  /// importing mis-aligned numbers.
+  QrParseResult? _parseIbData(String ibData) {
+    final anchorRegex = RegExp(
+      r'([0-9]{4})([0-9]{4})([MF])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])([01]\d|2[0-3])([0-5]\d)([0-5]\d)',
+    );
+    final match = anchorRegex.firstMatch(ibData);
+    if (match == null) return null;
+
+    final base = match.end;
+    if (ibData.length < base + 92) return null;
+
+    int? readInt(int relOffset, int length) {
+      final start = base + relOffset;
+      final end = start + length;
+      if (start < 0 || end > ibData.length) return null;
+      final slice = ibData.substring(start, end);
+      if (!RegExp(r'^[0-9]+$').hasMatch(slice)) return null;
+      return int.tryParse(slice);
+    }
+
+    double? readTenths(int relOffset) {
+      final v = readInt(relOffset, 4);
+      return v == null ? null : v / 10.0;
+    }
+
+    final heightCm = int.parse(match.group(1)!) / 10.0;
+    final bfmKg = readTenths(24);
+    final ffmKg = readTenths(48);
+    final weightKg = readTenths(52);
+    final smmKg = readTenths(68);
+    final bmi = readTenths(81);
+    final pbf = readTenths(85);
+    final inBodyScore = readInt(89, 3);
+    final bmrKcal = readInt(111, 4);
+    final whrRaw = readInt(115, 4);
+
+    if (bfmKg == null ||
+        ffmKg == null ||
+        weightKg == null ||
+        smmKg == null ||
+        bmi == null ||
+        pbf == null) {
+      return null;
+    }
+
+    // Physiological bounds (fail-closed)
+    if (heightCm < 80.0 || heightCm > 250.0) return null;
+    if (weightKg < 20.0 || weightKg > 300.0) return null;
+    if (pbf < 2.0 || pbf > 70.0) return null;
+    if (smmKg < 5.0 ||
+        smmKg > 120.0 ||
+        smmKg > weightKg * 0.75 ||
+        smmKg >= ffmKg) {
+      return null;
+    }
+
+    // Physics self-consistency guards (fail-closed)
+    if (((ffmKg + bfmKg) - weightKg).abs() > 1.0) return null;
+    final expectedPbf = (bfmKg / weightKg) * 100.0;
+    if ((expectedPbf - pbf).abs() > 1.5) return null;
+    final heightM = heightCm / 100.0;
+    final expectedBmi = weightKg / (heightM * heightM);
+    if ((expectedBmi - bmi).abs() > 1.5) return null;
+
+    // Device model from prefix before first '-' (e.g. "270-..." -> "InBody 270")
+    String modelName = 'InBody';
+    final dashIdx = ibData.indexOf('-');
+    if (dashIdx > 0 && dashIdx <= 6) {
+      final prefix = ibData.substring(0, dashIdx).trim();
+      if (RegExp(r'^[0-9]{3}[A-Za-z]?$').hasMatch(prefix)) {
+        modelName = 'InBody $prefix';
+      }
+    }
+
+    final year = int.parse(match.group(4)!);
+    final month = int.parse(match.group(5)!);
+    final day = int.parse(match.group(6)!);
+    final recordedAt = DateTime(
+      year,
+      month,
+      day,
+      int.parse(match.group(7)!),
+      int.parse(match.group(8)!),
+      int.parse(match.group(9)!),
+    );
+    // Reject impossible calendar dates that DateTime silently rolls over (e.g. Feb 31)
+    if (recordedAt.year != year ||
+        recordedAt.month != month ||
+        recordedAt.day != day) {
+      return null;
+    }
+
+    final noteParts = <String>[];
+    if (inBodyScore != null && inBodyScore > 0 && inBodyScore <= 120) {
+      noteParts.add('InBody Score $inBodyScore');
+    }
+    if (bmrKcal != null && bmrKcal >= 500 && bmrKcal <= 6000) {
+      noteParts.add('BMR $bmrKcal kcal');
+    }
+    if (bmi >= 10.0 && bmi <= 70.0) {
+      noteParts.add('BMI ${bmi.toStringAsFixed(1)}');
+    }
+    if (whrRaw != null && whrRaw >= 50 && whrRaw <= 150) {
+      noteParts.add('WHR ${(whrRaw / 100.0).toStringAsFixed(2)}');
+    }
+
+    return QrParseResult(
+      ok: true,
+      parserId: id,
+      vendorName: vendorName,
+      deviceModel: modelName,
+      weightKg: double.parse(weightKg.toStringAsFixed(2)),
+      bodyFatPercent: double.parse(pbf.toStringAsFixed(2)),
+      skeletalMuscleMassKg: double.parse(smmKg.toStringAsFixed(2)),
+      recordedAt: recordedAt,
+      notes: noteParts.isEmpty ? null : noteParts.join(' · '),
+    );
   }
 
   QrParseResult _parseKeyValueText(String raw) {

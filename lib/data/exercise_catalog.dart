@@ -1708,4 +1708,509 @@ class ExerciseCatalog {
     }
     return null;
   }
+
+  /// Explicit biomechanically curated Busy Gym alternatives for all 77 built-in
+  /// exercises, ordered by movement-pattern + anatomical-subgroup fidelity and
+  /// equipment diversity.
+  static const Map<String, List<String>> curatedAlternatives = {
+    // Chest (10)
+    'ex_barbell_bench_press': [
+      'ex_flat_db_press',
+      'ex_machine_chest_press',
+      'ex_push_up',
+      'ex_weighted_dip',
+      'ex_incline_db_press',
+    ],
+    'ex_flat_db_press': [
+      'ex_machine_chest_press',
+      'ex_barbell_bench_press',
+      'ex_push_up',
+      'ex_weighted_dip',
+      'ex_incline_db_press',
+    ],
+    'ex_machine_chest_press': [
+      'ex_flat_db_press',
+      'ex_barbell_bench_press',
+      'ex_push_up',
+      'ex_weighted_dip',
+      'ex_incline_machine_press',
+    ],
+    'ex_push_up': [
+      'ex_flat_db_press',
+      'ex_machine_chest_press',
+      'ex_barbell_bench_press',
+      'ex_weighted_dip',
+    ],
+    'ex_incline_db_press': [
+      'ex_incline_machine_press',
+      'ex_incline_barbell_bench',
+      'ex_flat_db_press',
+      'ex_machine_chest_press',
+    ],
+    'ex_incline_machine_press': [
+      'ex_incline_db_press',
+      'ex_incline_barbell_bench',
+      'ex_machine_chest_press',
+      'ex_flat_db_press',
+    ],
+    'ex_incline_barbell_bench': [
+      'ex_incline_db_press',
+      'ex_incline_machine_press',
+      'ex_barbell_bench_press',
+      'ex_flat_db_press',
+    ],
+    'ex_cable_chest_fly': [
+      'ex_pec_deck_fly',
+      'ex_flat_db_press',
+      'ex_machine_chest_press',
+      'ex_push_up',
+    ],
+    'ex_pec_deck_fly': [
+      'ex_cable_chest_fly',
+      'ex_flat_db_press',
+      'ex_machine_chest_press',
+      'ex_push_up',
+    ],
+    'ex_weighted_dip': [
+      'ex_flat_db_press',
+      'ex_machine_chest_press',
+      'ex_barbell_bench_press',
+      'ex_push_up',
+      'ex_cable_chest_fly',
+    ],
+
+    // Back (11)
+    'ex_barbell_deadlift': [
+      'ex_romanian_deadlift',
+      'ex_back_extension',
+      'ex_kettlebell_swing',
+      'ex_barbell_row',
+      'ex_t_bar_row',
+    ],
+    'ex_barbell_row': [
+      'ex_seated_cable_row',
+      'ex_chest_supported_row',
+      'ex_single_arm_db_row',
+      'ex_iso_lateral_back_row',
+      'ex_t_bar_row',
+    ],
+    'ex_t_bar_row': [
+      'ex_chest_supported_row',
+      'ex_seated_cable_row',
+      'ex_single_arm_db_row',
+      'ex_iso_lateral_back_row',
+      'ex_barbell_row',
+    ],
+    'ex_seated_cable_row': [
+      'ex_chest_supported_row',
+      'ex_single_arm_db_row',
+      'ex_iso_lateral_back_row',
+      'ex_barbell_row',
+      'ex_t_bar_row',
+    ],
+    'ex_single_arm_db_row': [
+      'ex_seated_cable_row',
+      'ex_chest_supported_row',
+      'ex_iso_lateral_back_row',
+      'ex_lat_pulldown',
+      'ex_barbell_row',
+    ],
+    'ex_chest_supported_row': [
+      'ex_seated_cable_row',
+      'ex_single_arm_db_row',
+      'ex_barbell_row',
+      'ex_t_bar_row',
+      'ex_iso_lateral_back_row',
+    ],
+    'ex_iso_lateral_back_row': [
+      'ex_seated_cable_row',
+      'ex_single_arm_db_row',
+      'ex_barbell_row',
+      'ex_t_bar_row',
+      'ex_chest_supported_row',
+    ],
+    'ex_pull_up': [
+      'ex_lat_pulldown',
+      'ex_single_arm_db_row',
+      'ex_seated_cable_row',
+      'ex_iso_lateral_back_row',
+    ],
+    'ex_lat_pulldown': [
+      'ex_pull_up',
+      'ex_single_arm_db_row',
+      'ex_iso_lateral_back_row',
+      'ex_seated_cable_row',
+    ],
+    'ex_band_pull_apart': [
+      'ex_cable_face_pull',
+      'ex_reverse_pec_deck',
+      'ex_rear_delt_fly',
+      'ex_cable_rear_delt_fly',
+    ],
+    'ex_db_shrug': [
+      'ex_cable_face_pull',
+      'ex_band_pull_apart',
+      'ex_chest_supported_row',
+      'ex_barbell_row',
+    ],
+
+    // Legs (21)
+    'ex_barbell_back_squat': [
+      'ex_hack_squat',
+      'ex_leg_press',
+      'ex_pendulum_squat',
+      'ex_bulgarian_split_squat',
+      'ex_goblet_squat',
+    ],
+    'ex_hack_squat': [
+      'ex_barbell_back_squat',
+      'ex_bulgarian_split_squat',
+      'ex_goblet_squat',
+      'ex_pendulum_squat',
+      'ex_leg_press',
+    ],
+    'ex_pendulum_squat': [
+      'ex_barbell_back_squat',
+      'ex_bulgarian_split_squat',
+      'ex_goblet_squat',
+      'ex_hack_squat',
+      'ex_leg_press',
+    ],
+    'ex_goblet_squat': [
+      'ex_hack_squat',
+      'ex_leg_press',
+      'ex_barbell_back_squat',
+      'ex_pendulum_squat',
+      'ex_bulgarian_split_squat',
+    ],
+    'ex_leg_press': [
+      'ex_barbell_back_squat',
+      'ex_bulgarian_split_squat',
+      'ex_goblet_squat',
+      'ex_hack_squat',
+      'ex_pendulum_squat',
+    ],
+    'ex_bulgarian_split_squat': [
+      'ex_leg_press',
+      'ex_hack_squat',
+      'ex_barbell_back_squat',
+      'ex_pendulum_squat',
+      'ex_goblet_squat',
+    ],
+    'ex_leg_extension': [
+      'ex_single_leg_extension',
+      'ex_goblet_squat',
+      'ex_bulgarian_split_squat',
+      'ex_leg_press',
+    ],
+    'ex_single_leg_extension': [
+      'ex_leg_extension',
+      'ex_bulgarian_split_squat',
+      'ex_goblet_squat',
+      'ex_leg_press',
+    ],
+    'ex_romanian_deadlift': [
+      'ex_back_extension',
+      'ex_kettlebell_swing',
+      'ex_barbell_hip_thrust',
+      'ex_seated_leg_curl',
+      'ex_lying_leg_curl',
+    ],
+    'ex_kettlebell_swing': [
+      'ex_romanian_deadlift',
+      'ex_back_extension',
+      'ex_barbell_hip_thrust',
+      'ex_lying_leg_curl',
+    ],
+    'ex_back_extension': [
+      'ex_romanian_deadlift',
+      'ex_kettlebell_swing',
+      'ex_barbell_hip_thrust',
+      'ex_seated_leg_curl',
+    ],
+    'ex_lying_leg_curl': [
+      'ex_seated_leg_curl',
+      'ex_nordic_hamstring_curl',
+      'ex_romanian_deadlift',
+      'ex_back_extension',
+    ],
+    'ex_seated_leg_curl': [
+      'ex_lying_leg_curl',
+      'ex_nordic_hamstring_curl',
+      'ex_romanian_deadlift',
+      'ex_back_extension',
+    ],
+    'ex_nordic_hamstring_curl': [
+      'ex_seated_leg_curl',
+      'ex_lying_leg_curl',
+      'ex_romanian_deadlift',
+      'ex_back_extension',
+    ],
+    'ex_barbell_hip_thrust': [
+      'ex_back_extension',
+      'ex_kettlebell_swing',
+      'ex_bulgarian_split_squat',
+      'ex_romanian_deadlift',
+    ],
+    'ex_standing_calf_raise': [
+      'ex_calf_press',
+      'ex_seated_calf_raise',
+      'ex_leg_press',
+    ],
+    'ex_calf_press': [
+      'ex_standing_calf_raise',
+      'ex_seated_calf_raise',
+      'ex_leg_press',
+    ],
+    'ex_seated_calf_raise': [
+      'ex_standing_calf_raise',
+      'ex_calf_press',
+      'ex_leg_press',
+    ],
+    'ex_hip_abductor_machine': [
+      'ex_barbell_hip_thrust',
+      'ex_bulgarian_split_squat',
+      'ex_back_extension',
+      'ex_romanian_deadlift',
+    ],
+    'ex_hip_adductor_machine': [
+      'ex_copenhagen_adduction',
+      'ex_bulgarian_split_squat',
+      'ex_goblet_squat',
+      'ex_leg_press',
+    ],
+    'ex_copenhagen_adduction': [
+      'ex_hip_adductor_machine',
+      'ex_bulgarian_split_squat',
+      'ex_goblet_squat',
+      'ex_leg_press',
+    ],
+
+    // Shoulders (11)
+    'ex_overhead_barbell_press': [
+      'ex_seated_db_shoulder_press',
+      'ex_machine_shoulder_press',
+      'ex_arnold_press',
+      'ex_incline_db_press',
+    ],
+    'ex_seated_db_shoulder_press': [
+      'ex_machine_shoulder_press',
+      'ex_overhead_barbell_press',
+      'ex_arnold_press',
+      'ex_incline_db_press',
+    ],
+    'ex_arnold_press': [
+      'ex_machine_shoulder_press',
+      'ex_overhead_barbell_press',
+      'ex_seated_db_shoulder_press',
+      'ex_cable_lateral_raise',
+    ],
+    'ex_machine_shoulder_press': [
+      'ex_seated_db_shoulder_press',
+      'ex_overhead_barbell_press',
+      'ex_arnold_press',
+      'ex_incline_machine_press',
+    ],
+    'ex_db_lateral_raise': [
+      'ex_cable_lateral_raise',
+      'ex_machine_lateral_raise',
+      'ex_arnold_press',
+      'ex_machine_shoulder_press',
+      'ex_seated_db_shoulder_press',
+    ],
+    'ex_cable_lateral_raise': [
+      'ex_db_lateral_raise',
+      'ex_machine_lateral_raise',
+      'ex_arnold_press',
+      'ex_machine_shoulder_press',
+      'ex_seated_db_shoulder_press',
+    ],
+    'ex_machine_lateral_raise': [
+      'ex_cable_lateral_raise',
+      'ex_db_lateral_raise',
+      'ex_arnold_press',
+      'ex_seated_db_shoulder_press',
+      'ex_overhead_barbell_press',
+    ],
+    'ex_cable_face_pull': [
+      'ex_reverse_pec_deck',
+      'ex_rear_delt_fly',
+      'ex_band_pull_apart',
+      'ex_cable_rear_delt_fly',
+    ],
+    'ex_rear_delt_fly': [
+      'ex_cable_rear_delt_fly',
+      'ex_reverse_pec_deck',
+      'ex_cable_face_pull',
+      'ex_band_pull_apart',
+    ],
+    'ex_cable_rear_delt_fly': [
+      'ex_reverse_pec_deck',
+      'ex_rear_delt_fly',
+      'ex_band_pull_apart',
+      'ex_cable_face_pull',
+    ],
+    'ex_reverse_pec_deck': [
+      'ex_cable_rear_delt_fly',
+      'ex_rear_delt_fly',
+      'ex_cable_face_pull',
+      'ex_band_pull_apart',
+    ],
+
+    // Biceps (10)
+    'ex_barbell_curl': [
+      'ex_cable_curl',
+      'ex_incline_db_curl',
+      'ex_preacher_curl',
+      'ex_ez_bar_curl',
+      'ex_bayesian_cable_curl',
+    ],
+    'ex_ez_bar_curl': [
+      'ex_cable_curl',
+      'ex_incline_db_curl',
+      'ex_preacher_curl',
+      'ex_barbell_curl',
+      'ex_bayesian_cable_curl',
+    ],
+    'ex_cable_curl': [
+      'ex_ez_bar_curl',
+      'ex_barbell_curl',
+      'ex_incline_db_curl',
+      'ex_preacher_curl',
+      'ex_bayesian_cable_curl',
+    ],
+    'ex_incline_db_curl': [
+      'ex_bayesian_cable_curl',
+      'ex_cable_curl',
+      'ex_preacher_curl',
+      'ex_ez_bar_curl',
+    ],
+    'ex_bayesian_cable_curl': [
+      'ex_incline_db_curl',
+      'ex_preacher_curl',
+      'ex_ez_bar_curl',
+      'ex_cable_curl',
+    ],
+    'ex_preacher_curl': [
+      'ex_cable_curl',
+      'ex_ez_bar_curl',
+      'ex_incline_db_curl',
+      'ex_bayesian_cable_curl',
+    ],
+    'ex_hammer_curl': [
+      'ex_incline_hammer_curl',
+      'ex_cable_curl',
+      'ex_ez_bar_curl',
+      'ex_preacher_curl',
+      'ex_barbell_curl',
+    ],
+    'ex_incline_hammer_curl': [
+      'ex_hammer_curl',
+      'ex_bayesian_cable_curl',
+      'ex_cable_curl',
+      'ex_preacher_curl',
+      'ex_ez_bar_curl',
+    ],
+    'ex_wrist_curl': [
+      'ex_reverse_wrist_curl',
+      'ex_hammer_curl',
+      'ex_incline_hammer_curl',
+    ],
+    'ex_reverse_wrist_curl': [
+      'ex_wrist_curl',
+      'ex_hammer_curl',
+      'ex_incline_hammer_curl',
+    ],
+
+    // Triceps (5)
+    'ex_overhead_cable_extension': [
+      'ex_db_overhead_tricep_ext',
+      'ex_skull_crusher',
+      'ex_cable_tricep_pushdown',
+      'ex_close_grip_bench',
+    ],
+    'ex_db_overhead_tricep_ext': [
+      'ex_overhead_cable_extension',
+      'ex_skull_crusher',
+      'ex_cable_tricep_pushdown',
+      'ex_close_grip_bench',
+    ],
+    'ex_cable_tricep_pushdown': [
+      'ex_skull_crusher',
+      'ex_db_overhead_tricep_ext',
+      'ex_close_grip_bench',
+      'ex_overhead_cable_extension',
+    ],
+    'ex_skull_crusher': [
+      'ex_overhead_cable_extension',
+      'ex_db_overhead_tricep_ext',
+      'ex_cable_tricep_pushdown',
+      'ex_close_grip_bench',
+    ],
+    'ex_close_grip_bench': [
+      'ex_weighted_dip',
+      'ex_skull_crusher',
+      'ex_cable_tricep_pushdown',
+      'ex_db_overhead_tricep_ext',
+    ],
+
+    // Core (5)
+    'ex_hanging_leg_raise': [
+      'ex_cable_crunch',
+      'ex_ab_wheel_rollout',
+      'ex_plank',
+      'ex_russian_twist',
+    ],
+    'ex_cable_crunch': [
+      'ex_hanging_leg_raise',
+      'ex_ab_wheel_rollout',
+      'ex_plank',
+      'ex_russian_twist',
+    ],
+    'ex_ab_wheel_rollout': [
+      'ex_cable_crunch',
+      'ex_hanging_leg_raise',
+      'ex_plank',
+      'ex_russian_twist',
+    ],
+    'ex_plank': [
+      'ex_ab_wheel_rollout',
+      'ex_cable_crunch',
+      'ex_hanging_leg_raise',
+      'ex_russian_twist',
+    ],
+    'ex_russian_twist': [
+      'ex_cable_crunch',
+      'ex_plank',
+      'ex_hanging_leg_raise',
+      'ex_ab_wheel_rollout',
+    ],
+
+    // Cardio (4)
+    'ex_incline_treadmill_walk': [
+      'ex_stationary_bike',
+      'ex_rowing_ergometer',
+      'ex_jump_rope',
+    ],
+    'ex_rowing_ergometer': [
+      'ex_stationary_bike',
+      'ex_incline_treadmill_walk',
+      'ex_jump_rope',
+    ],
+    'ex_stationary_bike': [
+      'ex_incline_treadmill_walk',
+      'ex_rowing_ergometer',
+      'ex_jump_rope',
+    ],
+    'ex_jump_rope': [
+      'ex_stationary_bike',
+      'ex_rowing_ergometer',
+      'ex_incline_treadmill_walk',
+    ],
+  };
+
+  /// Returns the ordered list of curated Busy Gym alternative IDs for
+  /// [exerciseId], or an empty list for custom/unmapped exercises.
+  static List<String> alternativesFor(String exerciseId) =>
+      curatedAlternatives[exerciseId] ?? const <String>[];
 }

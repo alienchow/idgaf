@@ -82,6 +82,104 @@ void main() {
       expect(res.hasUsableMeasurement, isFalse);
     });
 
+    test('parses real InBody 270 qrcode.inbody.com?IBData= payload accurately', () {
+      // Synthetic anonymized serial (0000000000000000) with real InBody 270 fixed-width layout.
+      const qr =
+          'https://qrcode.inbody.com?IBData=270-0000000000000000!!!!!!!!!!!!!!!!!!!!!!!!'
+          '16500400M20270101151155'
+          '010300900110034203110381016400720144038003370411'
+          '051706810509068911370292103201820'
+          '025002400740609-0072-0072!0000'
+          '14880089008000900669074114247200000000000000000000297629630256';
+      final res = registry.parse(qr);
+      expect(res.ok, isTrue);
+      expect(res.parserId, equals('inbody'));
+      expect(res.vendorName, equals('InBody'));
+      expect(res.displayDevice, equals('InBody 270'));
+      expect(res.requiresManualConfirmation, isFalse);
+      expect(res.hasUsableMeasurement, isTrue);
+      expect(res.weightKg, closeTo(68.1, 0.01));
+      expect(res.bodyFatPercent, closeTo(24.0, 0.01));
+      expect(res.skeletalMuscleMassKg, closeTo(29.2, 0.01));
+      expect(res.recordedAt, equals(DateTime(2027, 1, 1, 15, 11, 55)));
+      expect(res.notes, contains('InBody Score 74'));
+      expect(res.notes, contains('BMR 1488 kcal'));
+      expect(res.notes, contains('BMI 25.0'));
+      expect(res.notes, contains('WHR 0.89'));
+    });
+
+    test('parses raw IBData=... string without URL wrapper', () {
+      const rawIb =
+          'IBData=570-0000000000000000!!!!!!!!!!!!!!!!!!!!!!!!'
+          '16500400M20270101151155'
+          '010300900110034203110381016400720144038003370411'
+          '051706810509068911370292103201820'
+          '025002400740609-0072-0072!000014880089';
+      final res = registry.parse(rawIb);
+      expect(res.ok, isTrue);
+      expect(res.displayDevice, equals('InBody 570'));
+      expect(res.weightKg, closeTo(68.1, 0.01));
+      expect(res.bodyFatPercent, closeTo(24.0, 0.01));
+      expect(res.skeletalMuscleMassKg, closeTo(29.2, 0.01));
+    });
+
+    test('falls back safely to manual confirmation on truncated or physics-mismatched IBData', () {
+      const truncated =
+          'https://qrcode.inbody.com?IBData=270-0000000000000000!!!!16500400M202701011511550103';
+      final truncRes = registry.parse(truncated);
+      expect(truncRes.ok, isTrue);
+      expect(truncRes.requiresManualConfirmation, isTrue);
+      expect(truncRes.hasUsableMeasurement, isFalse);
+
+      // Corrupt weight from 0681 -> 0999 so FFM (51.7) + BFM (16.4) != Weight (99.9)
+      const mismatched =
+          'https://qrcode.inbody.com?IBData=270-0000000000000000!!!!!!!!!!!!!!!!!!!!!!!!'
+          '16500400M20270101151155'
+          '010300900110034203110381016400720144038003370411'
+          '051709990509068911370292103201820'
+          '025002400740609-0072-0072!000014880089';
+      final misRes = registry.parse(mismatched);
+      expect(misRes.ok, isTrue);
+      expect(misRes.requiresManualConfirmation, isTrue);
+      expect(misRes.hasUsableMeasurement, isFalse);
+
+      // SMM (51.7) >= FFM (51.7) must fail closed even though 51.7 <= 0.75 * 68.1
+      const smmGeFfm =
+          'https://qrcode.inbody.com?IBData=270-0000000000000000!!!!!!!!!!!!!!!!!!!!!!!!'
+          '16500400M20270101151155'
+          '010300900110034203110381016400720144038003370411'
+          '051706810509068911370517103201820'
+          '025002400740609-0072-0072!000014880089';
+      final smmRes = registry.parse(smmGeFfm);
+      expect(smmRes.ok, isTrue);
+      expect(smmRes.requiresManualConfirmation, isTrue);
+      expect(smmRes.hasUsableMeasurement, isFalse);
+
+      // Invalid height (0000 cm) must fail closed rather than skipping BMI guard
+      const badHeight =
+          'https://qrcode.inbody.com?IBData=270-0000000000000000!!!!!!!!!!!!!!!!!!!!!!!!'
+          '00000400M20270101151155'
+          '010300900110034203110381016400720144038003370411'
+          '051706810509068911370292103201820'
+          '025002400740609-0072-0072!000014880089';
+      final heightRes = registry.parse(badHeight);
+      expect(heightRes.ok, isTrue);
+      expect(heightRes.requiresManualConfirmation, isTrue);
+      expect(heightRes.hasUsableMeasurement, isFalse);
+
+      // Impossible calendar date (2027-02-31) must fail closed instead of rolling to Mar 3
+      const badDate =
+          'https://qrcode.inbody.com?IBData=270-0000000000000000!!!!!!!!!!!!!!!!!!!!!!!!'
+          '16500400M20270231151155'
+          '010300900110034203110381016400720144038003370411'
+          '051706810509068911370292103201820'
+          '025002400740609-0072-0072!000014880089';
+      final dateRes = registry.parse(badDate);
+      expect(dateRes.ok, isTrue);
+      expect(dateRes.requiresManualConfirmation, isTrue);
+      expect(dateRes.hasUsableMeasurement, isFalse);
+    });
+
     test('parses GenericScaleQrParser (Tanita/Seca/Evolt/JSON) without InBody hijacking and supports pluggable custom parsers',
         () {
       const secaQr =

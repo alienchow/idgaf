@@ -11,6 +11,7 @@ import '../storage/app_storage.dart';
 import '../theme/ironiq_theme.dart';
 import '../widgets/active_exercise_card.dart';
 import '../widgets/cardio_timer_card.dart';
+import '../widgets/exercise_picker_sheet.dart';
 import '../widgets/qr_body_scanner_sheet.dart';
 import '../widgets/rest_timer_bar.dart';
 import '../widgets/store_scope.dart';
@@ -412,13 +413,26 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
     ).whenComplete(customCtrl.dispose);
   }
 
-  Future<void> _showAddExerciseSheet(BuildContext context, GymStore store) {
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (ctx) => _AddExerciseSheet(store: store),
-    );
+  Future<void> _showAddExerciseSheet(BuildContext context, GymStore store) async {
+    final result = await showActiveAddExerciseSheet(context, store);
+    if (result == null || !context.mounted) return;
+    final showFloatingRest = _activeRestExerciseId != null;
+    final bottomPadding = MediaQuery.paddingOf(context).bottom;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: showFloatingRest ? SnackBarBehavior.floating : null,
+          margin: showFloatingRest
+              ? EdgeInsets.fromLTRB(16, 0, 16, 84 + bottomPadding)
+              : null,
+          content: Text(
+            result.savedToRoutineDay
+                ? 'Added ${result.exercise.name} to today & routine day'
+                : 'Added ${result.exercise.name} for today',
+          ),
+        ),
+      );
   }
 
   Future<void> _confirmDiscardWorkout(
@@ -1295,33 +1309,16 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
                           child: Row(
                             children: [
                               Flexible(
-                                child: Row(
+                                child: Text(
+                                  '${active.dayName} · ${_formatElapsed(active.startedAt)}',
                                   key: const Key('active-workout-telemetry'),
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        active.dayName,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: IronIQTheme.tabularNumeric.copyWith(
-                                          fontSize: 17.5,
-                                          fontWeight: FontWeight.w600,
-                                          letterSpacing: -0.3,
-                                        ),
-                                      ),
-                                    ),
-                                    Text(
-                                      ' · ${_formatElapsed(active.startedAt)}',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      style: IronIQTheme.tabularNumeric.copyWith(
-                                        fontSize: 16.5,
-                                        fontWeight: FontWeight.w600,
-                                        letterSpacing: -0.2,
-                                      ),
-                                    ),
-                                  ],
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: IronIQTheme.tabularNumeric.copyWith(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w600,
+                                    letterSpacing: -0.25,
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 6),
@@ -1370,16 +1367,77 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
                       ],
                     ),
                     const SizedBox(height: 2),
-                    Text(
-                      key: const Key('active-workout-duration-meta'),
-                      '~${activeDuration.liftingMinutes}m lifting'
-                      '${activeCardioParts.isNotEmpty ? ' · ${activeCardioParts.join(' · ')}' : ''}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: IronIQTheme.bodySecondary.copyWith(
-                        fontSize: 12,
-                        color: IronIQPalette.of(context).inkSecondary,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            key: const Key('active-workout-duration-meta'),
+                            '~${activeDuration.liftingMinutes}m lifting'
+                            '${activeCardioParts.isNotEmpty ? ' · ${activeCardioParts.join(' · ')}' : ''}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: IronIQTheme.bodySecondary.copyWith(
+                              fontSize: 12,
+                              color: IronIQPalette.of(context).inkSecondary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Semantics(
+                          button: true,
+                          label: 'Add exercise to active workout',
+                          child: InkWell(
+                            key: const Key('active-header-add-exercise-btn'),
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () => _showAddExerciseSheet(context, store),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Container(
+                                constraints: const BoxConstraints(
+                                  minHeight: 36,
+                                  minWidth: 44,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 11,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: IronIQPalette.of(context)
+                                      .accentSignalTint,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: IronIQPalette.of(context)
+                                        .accentSignal
+                                        .withValues(alpha: 0.35),
+                                    width: 1.0,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.add_rounded,
+                                      size: 15,
+                                      color: IronIQPalette.of(context)
+                                          .accentSignal,
+                                    ),
+                                    const SizedBox(width: 3),
+                                    Text(
+                                      'Add',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: IronIQPalette.of(context)
+                                            .accentSignal,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 6),
                     ClipRRect(
@@ -1587,6 +1645,7 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
                                   ? _restTotalSeconds
                                   : defaultRest,
                               restRunning: isThisRest && _restRunning,
+                              hasFloatingRestOverlay: showFloatingRest,
                               onStartRest: () => _startRestForExercise(
                                 log.exerciseId,
                                 defaultRest,
@@ -1624,13 +1683,31 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
                           children: [
                             SizedBox(
                               width: double.infinity,
-                              height: 48,
                               child: OutlinedButton.icon(
-                                key: const Key('add-exercise-mid-workout-btn'),
+                                key: const Key('active-add-exercise-btn'),
                                 onPressed: () =>
                                     _showAddExerciseSheet(context, store),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(double.infinity, 50),
+                                  backgroundColor:
+                                      IronIQPalette.of(context).accentSignalTint,
+                                  foregroundColor:
+                                      IronIQPalette.of(context).accentSignal,
+                                  side: BorderSide(
+                                    color: IronIQPalette.of(context)
+                                        .accentSignal
+                                        .withValues(alpha: 0.45),
+                                    width: 1.2,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
                                 icon: const Icon(Icons.add_rounded, size: 20),
-                                label: const Text('Add Exercise'),
+                                label: const Text(
+                                  'Add Exercise',
+                                  style: TextStyle(fontWeight: FontWeight.w600),
+                                ),
                               ),
                             ),
                             const SizedBox(height: 14),
@@ -1698,182 +1775,6 @@ class _TrainScreenState extends State<TrainScreen> with WidgetsBindingObserver {
             ),
         ],
       ),
-    );
-  }
-}
-
-class _AddExerciseSheet extends StatefulWidget {
-  const _AddExerciseSheet({required this.store});
-
-  final GymStore store;
-
-  @override
-  State<_AddExerciseSheet> createState() => _AddExerciseSheetState();
-}
-
-class _AddExerciseSheetState extends State<_AddExerciseSheet> {
-  final TextEditingController _searchCtrl = TextEditingController();
-  String _query = '';
-
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final results = widget.store.searchExercises(query: _query);
-    return DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.80,
-      maxChildSize: 0.94,
-      builder: (ctx, scrollCtrl) {
-        return Container(
-          decoration: BoxDecoration(
-            color: IronIQPalette.of(context).bgCanvas,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: IronIQPalette.of(context).borderStrong,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                'Add Exercise to Workout',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w600,
-                  color: IronIQPalette.of(context).inkPrimary,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('add-exercise-search-input'),
-                controller: _searchCtrl,
-                style: const TextStyle(fontSize: 15),
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search_rounded),
-                  hintText: 'Search by name, muscle, or equipment...',
-                ),
-                onChanged: (val) => setState(() => _query = val),
-              ),
-              const SizedBox(height: 12),
-              Expanded(
-                child: results.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'No matching exercises found.',
-                              key: Key('add-exercise-empty-state'),
-                              style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
-                            ),
-                            const SizedBox(height: 12),
-                            OutlinedButton(
-                              onPressed: () {
-                                _searchCtrl.clear();
-                                setState(() => _query = '');
-                              },
-                              child: Semantics(
-                                label:
-                                    'No matching exercises found. Clear search',
-                                excludeSemantics: true,
-                                child: const Text('Clear Search'),
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    : ListView.separated(
-                        controller: scrollCtrl,
-                        itemCount: results.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 8),
-                        itemBuilder: (ctx, i) {
-                          final ex = results[i];
-                          final alreadyAdded = widget
-                                  .store.activeSession?.exercises
-                                  .any((e) => e.exerciseId == ex.id) ??
-                              false;
-                          return Container(
-                            decoration: IronIQPalette.of(context).cardDecoration(
-                              color: alreadyAdded
-                                  ? IronIQPalette.of(context).surfaceSubtle
-                                  : IronIQPalette.of(context).surfaceCard,
-                            ),
-                            child: ListTile(
-                              enabled: !alreadyAdded,
-                              leading: IronIQPalette.of(context).equipmentBadge(
-                                ex.equipment,
-                                size: 36,
-                              ),
-                              title: Text(
-                                ex.name,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 15.5,
-                                  color: alreadyAdded
-                                      ? IronIQPalette.of(context).inkMuted
-                                      : IronIQPalette.of(context).inkPrimary,
-                                ),
-                              ),
-                              subtitle: Text(
-                                '${ex.primaryMuscle.label} · ${ex.equipment.label}',
-                                style: IronIQTheme.bodySecondary.copyWith(color: IronIQPalette.of(context).inkSecondary),
-                              ),
-                              trailing: alreadyAdded
-                                  ? Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: IronIQPalette.of(context).semanticSuccessTint,
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Text(
-                                        'Added',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          color: IronIQPalette.of(context).semanticSuccess,
-                                        ),
-                                      ),
-                                    )
-                                  : Icon(
-                                      Icons.add_circle_outline_rounded,
-                                      color: IronIQPalette.of(context).accentSignal,
-                                      size: 24,
-                                    ),
-                              onTap: alreadyAdded
-                                  ? null
-                                  : () async {
-                                      await widget.store
-                                          .addExerciseToActiveSession(ex.id);
-                                      if (ctx.mounted) {
-                                        Navigator.of(ctx).pop();
-                                      }
-                                    },
-                            ),
-                          );
-                        },
-                      ),
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 }

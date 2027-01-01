@@ -5,6 +5,7 @@ import '../models/models.dart';
 import '../state/gym_store.dart';
 import '../storage/app_storage.dart';
 import '../theme/ironiq_theme.dart';
+import 'exercise_picker_sheet.dart';
 import 'plate_loader_sheet.dart';
 import 'workout_drag_reorder.dart';
 import 'youtube_form_sheet.dart';
@@ -49,6 +50,7 @@ class ActiveExerciseCard extends StatefulWidget {
     this.isBeingDragged = false,
     this.supersetGroupId,
     this.finalSetDrop = false,
+    this.hasFloatingRestOverlay = false,
   });
 
   final GymStore store;
@@ -66,14 +68,13 @@ class ActiveExerciseCard extends StatefulWidget {
   final bool isBeingDragged;
   final String? supersetGroupId;
   final bool finalSetDrop;
+  final bool hasFloatingRestOverlay;
 
   @override
   State<ActiveExerciseCard> createState() => _ActiveExerciseCardState();
 }
 
 class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
-  bool _showBackups = false;
-
   int get _activeDesiredReps {
     final pendingWorking =
         widget.log.sets.where((s) => !s.isWarmup && !s.completed);
@@ -84,31 +85,83 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
     return widget.exercise.defaultRepRangeMin;
   }
 
+  Future<void> _openBusyGymSwapSheet(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => _BusyGymSwapSheet(
+        store: widget.store,
+        exercise: widget.exercise,
+        log: widget.log,
+        desiredReps: _activeDesiredReps,
+      ),
+    );
+  }
+
   Future<void> _confirmRemoveExercise(BuildContext context) async {
     final completed = widget.log.completedWorkingSets;
-    if (completed > 0) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Remove ${widget.exercise.name}?'),
-          content: Text(
-            'You already completed $completed working ${completed == 1 ? 'set' : 'sets'}. Removing it only affects today\'s workout and will not change your saved routine.',
+    final palette = IronIQPalette.of(context);
+    final exerciseName = widget.exercise.name;
+    final store = widget.store;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final bottomPadding = MediaQuery.paddingOf(context).bottom;
+    final hasRestOverlay = widget.hasFloatingRestOverlay;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('confirm-remove-active-exercise-dialog'),
+        scrollable: true,
+        title: Text('Remove $exerciseName?'),
+        content: Text(
+          completed > 0
+              ? 'You already completed $completed working ${completed == 1 ? 'set' : 'sets'}. Removing it only affects today\'s workout and will not change your saved routine.'
+              : 'Remove $exerciseName from today\'s workout? Your saved routine will not be changed.',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('cancel-remove-active-exercise-btn'),
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
+          FilledButton(
+            key: const Key('confirm-remove-active-exercise-btn'),
+            style: FilledButton.styleFrom(
+              backgroundColor: palette.semanticDanger,
+              foregroundColor: Colors.white,
             ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Remove'),
-            ),
-          ],
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final snapshot =
+        await store.removeExerciseFromActiveSessionWithUndo(widget.log.exerciseId);
+    if (snapshot == null || messenger == null) return;
+
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 6),
+          behavior: hasRestOverlay ? SnackBarBehavior.floating : null,
+          margin: hasRestOverlay
+              ? EdgeInsets.fromLTRB(16, 0, 16, 84 + bottomPadding)
+              : null,
+          content: Text('Removed $exerciseName'),
+          action: SnackBarAction(
+            key: const Key('undo-remove-active-exercise-btn'),
+            label: 'Undo',
+            onPressed: () {
+              store.restoreRemovedActiveExercise(snapshot);
+            },
+          ),
         ),
       );
-      if (confirmed != true || !mounted) return;
-    }
-    await widget.store.removeExerciseFromActiveSession(widget.log.exerciseId);
   }
 
   Future<void> _showAdjustSetSheet(
@@ -276,14 +329,6 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
       return 'AI';
     }
 
-    final backups = _showBackups
-        ? store.getBusyGymAlternatives(
-            widget.log.exerciseId,
-            limit: 4,
-            desiredReps: desiredReps,
-          )
-        : const <ExerciseAlternative>[];
-
     var warmupCounter = 0;
     var workingCounter = 0;
     final indexedSets = widget.log.sets.map((s) {
@@ -428,7 +473,10 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
           ),
           const SizedBox(height: 6),
           // Compact AI Toggle + Busy-Gym Swap action row
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               // Per-Exercise AI Toggle pill (Braun hairline style)
               Tooltip(
@@ -513,25 +561,59 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
               // Busy Gym / Equipment Taken Swap button
-              IconButton(
-                key: Key('swap-btn-${widget.log.exerciseId}'),
-                tooltip:
+              Tooltip(
+                message:
                     'Equipment taken? Swap ${widget.exercise.name} for today',
-                onPressed: () => setState(() => _showBackups = !_showBackups),
-                style: IconButton.styleFrom(
-                  minimumSize: const Size(44, 40),
-                  padding: EdgeInsets.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  backgroundColor: _showBackups
-                      ? palette.accentSignalTint
-                      : palette.surfaceSubtle,
-                  foregroundColor: _showBackups
-                      ? palette.accentSignal
-                      : palette.inkSecondary,
+                child: Semantics(
+                  button: true,
+                  label: 'Swap ${widget.exercise.name} for today',
+                  child: InkWell(
+                    key: Key('swap-btn-${widget.log.exerciseId}'),
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => _openBusyGymSwapSheet(context),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Container(
+                        constraints: const BoxConstraints(
+                          minHeight: 32,
+                          minWidth: 44,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: palette.borderHairline,
+                            width: 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.swap_horiz_rounded,
+                              size: 15,
+                              color: palette.inkSecondary,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Swap',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: palette.inkSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-                icon: const Icon(Icons.swap_horiz_rounded, size: 20),
               ),
             ],
           ),
@@ -738,7 +820,7 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
-                    onTap: () => setState(() => _showBackups = !_showBackups),
+                    onTap: () => _openBusyGymSwapSheet(context),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minHeight: 44),
                       child: Padding(
@@ -821,7 +903,7 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                           swappedFromEx != null
                               ? 'Swapped for today · replaces ${swappedFromEx.name}'
                               : 'Swapped for today',
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 12.5,
@@ -834,13 +916,44 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                       InkWell(
                         key: Key('restore-swap-${widget.log.exerciseId}'),
                         borderRadius: BorderRadius.circular(8),
-                        onTap: () => store.restoreSwappedExercise(
-                          widget.log.exerciseId,
-                        ),
-                        child: Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
+                        onTap: () async {
+                          final messenger = ScaffoldMessenger.maybeOf(context);
+                          final bottomPadding =
+                              MediaQuery.paddingOf(context).bottom;
+                          final hasRestOverlay = widget.hasFloatingRestOverlay;
+                          final restored = await store.restoreSwappedExercise(
+                            widget.log.exerciseId,
+                            includeWarmups: true,
+                          );
+                          if (!restored && messenger != null) {
+                            messenger
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                SnackBar(
+                                  behavior: hasRestOverlay
+                                      ? SnackBarBehavior.floating
+                                      : null,
+                                  margin: hasRestOverlay
+                                      ? EdgeInsets.fromLTRB(
+                                          16,
+                                          0,
+                                          16,
+                                          84 + bottomPadding,
+                                        )
+                                      : null,
+                                  content: Text(
+                                    '${swappedFromEx?.name ?? 'Original exercise'} is already in today\'s workout',
+                                  ),
+                                ),
+                              );
+                          }
+                        },
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 36),
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
                           ),
                           child: Text(
                             'Restore',
@@ -857,7 +970,7 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
                   const SizedBox(height: 3),
                   Text(
                     prediction.rationale,
-                    maxLines: 2,
+                    maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11.5,
@@ -868,256 +981,6 @@ class _ActiveExerciseCardState extends State<ActiveExerciseCard> {
               ),
             ),
           ],
-
-          // Expandable "Equipment Taken? Backups for Today" Panel
-          AnimatedSize(
-            duration: const Duration(milliseconds: 240),
-            curve: Curves.easeInOutCubic,
-            alignment: Alignment.topCenter,
-            child: _showBackups
-                ? Container(
-                    key: Key('busy-gym-backups-${widget.log.exerciseId}'),
-                    margin: const EdgeInsets.only(top: 10),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: IronIQPalette.of(context).bgCanvas,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: IronIQPalette.of(context).borderHairline,
-                        width: 1.0,
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Equipment taken? Backups for today',
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: IronIQPalette.of(context).inkPrimary,
-                                    ),
-                                  ),
-                                  SizedBox(height: 1),
-                                  Text(
-                                    'Swaps today only · AI Coach load pre-calculated',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: IronIQPalette.of(context).inkSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(999),
-                              onTap: () =>
-                                  setState(() => _showBackups = false),
-                              child: Padding(
-                                padding: EdgeInsets.all(6),
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 17,
-                                  color: IronIQPalette.of(context).inkMuted,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        if (backups.isEmpty)
-                          Builder(
-                            builder: (ctx) {
-                              final p = IronIQPalette.of(ctx);
-                              final injAdj = store.injuryAdjustmentForExercise(
-                                widget.log.exerciseId,
-                              );
-                              if (injAdj.isAffected) {
-                                final injLabel =
-                                    injAdj.triggeringInjury?.displayLabel ??
-                                        'joint';
-                                return Container(
-                                  key: Key(
-                                    'busy-gym-backups-injury-empty-${widget.log.exerciseId}',
-                                  ),
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(10),
-                                  decoration: BoxDecoration(
-                                    color: p.semanticWarningTint,
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: p.semanticWarning
-                                          .withValues(alpha: 0.35),
-                                    ),
-                                  ),
-                                  child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Icon(
-                                        Icons.healing_rounded,
-                                        size: 16,
-                                        color: p.semanticWarning,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          'All same-muscle backups stress your injured $injLabel — lighten load, rest, or skip today.',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            height: 1.35,
-                                            fontWeight: FontWeight.w500,
-                                            color: p.inkPrimary,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              }
-                              return Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 8),
-                                child: Text(
-                                  'No unused backups available for this muscle group.',
-                                  style: IronIQTheme.bodySecondary
-                                      .copyWith(color: p.inkSecondary),
-                                ),
-                              );
-                            },
-                          )
-                        else
-                          ...backups.asMap().entries.map((entry) {
-                            final idx = entry.key;
-                            final alt = entry.value;
-                            final isLastAlt = idx == backups.length - 1;
-                            final altPred = alt.prediction;
-                            final loadText = alt.exercise.isBodyweight &&
-                                    altPred.recommendedWeightKg == 0
-                                ? 'BW × ${altPred.recommendedReps}'
-                                : '${_formatGymWeight(altPred.recommendedWeightKg, unit)} ${unit.label} × ${altPred.recommendedReps}';
-
-                            return Padding(
-                              padding: EdgeInsets.only(
-                                bottom: isLastAlt ? 0 : 8,
-                              ),
-                              child: Material(
-                                color: IronIQPalette.of(context).surfaceCard,
-                                borderRadius: BorderRadius.circular(12),
-                                child: InkWell(
-                                  key: Key(
-                                    'swap-alt-${widget.log.exerciseId}-${alt.exercise.id}',
-                                  ),
-                                  borderRadius: BorderRadius.circular(12),
-                                  onTap: () async {
-                                    setState(() => _showBackups = false);
-                                    await store.swapExerciseForToday(
-                                      fromExerciseId: widget.log.exerciseId,
-                                      toExerciseId: alt.exercise.id,
-                                    );
-                                  },
-                                  child: Container(
-                                    constraints: const BoxConstraints(
-                                      minHeight: 56,
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 9,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: IronIQPalette.of(context).borderHairline,
-                                        width: 1.0,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        IronIQPalette.of(context).equipmentBadge(
-                                          alt.exercise.equipment,
-                                          size: 34,
-                                          radius: 9,
-                                        ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                alt.exercise.name,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 13.5,
-                                                  fontWeight: FontWeight.w600,
-                                                  color:
-                                                      IronIQPalette.of(context).inkPrimary,
-                                                ),
-                                              ),
-                                              const SizedBox(height: 1),
-                                              Text(
-                                                alt.tag,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 11.5,
-                                                  fontWeight: FontWeight.w500,
-                                                  color: IronIQPalette.of(context)
-                                                      .inkSecondary,
-                                                ),
-                                              ),
-                                              const SizedBox(height: 1),
-                                              Text(
-                                                altPred.rationale,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 11,
-                                                  color: IronIQPalette.of(context).inkMuted,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 5,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: IronIQPalette.of(context).accentSignalTint,
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                          ),
-                                          child: Text(
-                                            loadText,
-                                            style: IronIQTheme.tabularNumeric
-                                                .copyWith(
-                                              fontSize: 12,
-                                              color: IronIQPalette.of(context).accentSignal,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            );
-                          }),
-                      ],
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
 
           if (warmupRationale != null && warmupRationale.trim().isNotEmpty) ...[
             const SizedBox(height: 8),
@@ -2531,3 +2394,676 @@ class _WeightNudgeButton extends StatelessWidget {
     );
   }
 }
+
+class _BusyGymSwapSheet extends StatefulWidget {
+  const _BusyGymSwapSheet({
+    required this.store,
+    required this.exercise,
+    required this.log,
+    required this.desiredReps,
+  });
+
+  final GymStore store;
+  final Exercise exercise;
+  final WorkoutExerciseLog log;
+  final int desiredReps;
+
+  @override
+  State<_BusyGymSwapSheet> createState() => _BusyGymSwapSheetState();
+}
+
+class _BusyGymSwapSheetState extends State<_BusyGymSwapSheet> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _query = '';
+  MuscleGroup? _selectedMuscle;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _performSwap(BuildContext ctx, String toExerciseId) async {
+    await widget.store.swapExerciseInActiveSession(
+      fromExerciseId: widget.log.exerciseId,
+      toExerciseId: toExerciseId,
+      includeWarmups: true,
+    );
+    if (ctx.mounted) {
+      Navigator.of(ctx).pop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) {
+        final palette = IronIQPalette.of(context);
+        final store = widget.store;
+        final unit = store.weightUnit;
+        final aiEnabled = store.aiRecommendationsEnabled;
+        final activeIds = store.activeSession?.exercises
+                .map((e) => e.exerciseId)
+                .toSet() ??
+            const <String>{};
+        final liveLog = store.activeSession?.exercises
+                .where((e) => e.exerciseId == widget.log.exerciseId)
+                .firstOrNull ??
+            widget.log;
+        final completedWorking = liveLog.completedWorkingSets;
+
+        final backups = store.getBusyGymAlternatives(
+          widget.log.exerciseId,
+          limit: 8,
+          desiredReps: widget.desiredReps,
+        );
+        final backupIds = backups.map((b) => b.exercise.id).toSet();
+        final isFiltering =
+            _query.trim().isNotEmpty || _selectedMuscle != null;
+
+        final libraryMatches = store
+            .searchExercises(
+              query: _query,
+              muscle: _selectedMuscle,
+            )
+            .where(
+              (ex) =>
+                  ex.id != widget.log.exerciseId &&
+                  (isFiltering || !backupIds.contains(ex.id)),
+            )
+            .toList();
+
+        Widget buildSuggestedRow(ExerciseAlternative alt) {
+          final altPred = alt.prediction;
+          final String loadText;
+          if (aiEnabled) {
+            loadText = alt.exercise.isBodyweight &&
+                    altPred.recommendedWeightKg == 0
+                ? 'BW × ${altPred.recommendedReps}'
+                : '${_formatGymWeight(altPred.recommendedWeightKg, unit)} ${unit.label} × ${altPred.recommendedReps}';
+          } else {
+            final prev = store.previousWorkoutNumbersFor(
+              alt.exercise.id,
+              fallbackReps: widget.desiredReps,
+            );
+            if (!prev.hasHistory) {
+              loadText = 'No history';
+            } else if (alt.exercise.isBodyweight && prev.weightKg == 0) {
+              loadText = 'Prev: BW × ${prev.reps}';
+            } else {
+              loadText =
+                  'Prev: ${_formatGymWeight(prev.weightKg, unit)} ${unit.label} × ${prev.reps}';
+            }
+          }
+
+          final safetyBadge = buildExerciseSafetyBadge(
+            context,
+            store,
+            alt.exercise,
+            showSafeWhenInjured: true,
+          );
+
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Material(
+              color: palette.surfaceCard,
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                key: Key(
+                  'swap-alt-${widget.log.exerciseId}-${alt.exercise.id}',
+                ),
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => _performSwap(context, alt.exercise.id),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 64),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: palette.borderHairline,
+                      width: 1.0,
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      palette.equipmentBadge(
+                        alt.exercise.equipment,
+                        size: 36,
+                        radius: 10,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              alt.exercise.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: palette.inkPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: palette.surfaceSubtle,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: palette.borderHairline,
+                                      width: 0.8,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    alt.tag,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: palette.inkSecondary,
+                                    ),
+                                  ),
+                                ),
+                                ?safetyBadge,
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: aiEnabled
+                                        ? palette.accentSignalTint
+                                        : palette.surfaceSubtle,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    loadText,
+                                    style: IronIQTheme.tabularNumeric.copyWith(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: aiEnabled
+                                          ? palette.accentSignal
+                                          : palette.inkSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (aiEnabled &&
+                                altPred.rationale.trim().isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                altPred.rationale,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: palette.inkMuted,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Icon(
+                          Icons.swap_horiz_rounded,
+                          size: 20,
+                          color: palette.accentSignal,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        Widget buildLibraryRow(Exercise ex) {
+          final inWorkout = activeIds.contains(ex.id);
+          final safetyBadge = buildExerciseSafetyBadge(
+            context,
+            store,
+            ex,
+            showSafeWhenInjured: true,
+          );
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Material(
+              color: inWorkout ? palette.surfaceSubtle : palette.surfaceCard,
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                key: Key('swap-library-${widget.log.exerciseId}-${ex.id}'),
+                borderRadius: BorderRadius.circular(14),
+                onTap: inWorkout ? null : () => _performSwap(context, ex.id),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 58),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: palette.borderHairline,
+                      width: 1.0,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      palette.equipmentBadge(
+                        ex.equipment,
+                        size: 34,
+                        radius: 9,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            buildFuzzyHighlightedText(
+                              context,
+                              ex.name,
+                              _query,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: inWorkout
+                                    ? palette.inkMuted
+                                    : palette.inkPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  '${ex.primaryMuscle.label} · ${ex.equipment.label}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: palette.inkSecondary,
+                                  ),
+                                ),
+                                ?safetyBadge,
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      if (inWorkout)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.semanticSuccessTint,
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                          child: Text(
+                            'In Workout',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: palette.semanticSuccess,
+                            ),
+                          ),
+                        )
+                      else
+                        Icon(
+                          Icons.swap_horiz_rounded,
+                          size: 20,
+                          color: palette.accentSignal,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        return DraggableScrollableSheet(
+          key: Key('busy-gym-backups-${widget.log.exerciseId}'),
+          expand: false,
+          initialChildSize: 0.85,
+          minChildSize: 0.55,
+          maxChildSize: 0.95,
+          builder: (ctx, scrollCtrl) {
+            final injAdj =
+                store.injuryAdjustmentForExercise(widget.log.exerciseId);
+            final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+            return Container(
+              decoration: BoxDecoration(
+                color: palette.bgCanvas,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(20)),
+              ),
+              child: CustomScrollView(
+                controller: scrollCtrl,
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(18, 10, 18, 10),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Center(
+                            child: Container(
+                              width: 38,
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: palette.borderStrong,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Swap ${widget.exercise.name}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w600,
+                                        color: palette.inkPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      aiEnabled
+                                          ? 'Swaps today only · AI Coach load pre-calculated'
+                                          : 'Swaps today only · Uses previous workout numbers',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: palette.inkSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Close',
+                                onPressed: () => Navigator.of(ctx).pop(),
+                                style: IconButton.styleFrom(
+                                  minimumSize: const Size(44, 44),
+                                  foregroundColor: palette.inkMuted,
+                                ),
+                                icon: const Icon(Icons.close_rounded, size: 20),
+                              ),
+                            ],
+                          ),
+                          if (completedWorking > 0) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              key: Key(
+                                'busy-gym-completed-sets-warning-${widget.log.exerciseId}',
+                              ),
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: palette.semanticWarningTint,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: palette.semanticWarning
+                                      .withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(
+                                    Icons.warning_amber_rounded,
+                                    size: 16,
+                                    color: palette.semanticWarning,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Swapping replaces $completedWorking logged ${completedWorking == 1 ? 'set' : 'sets'} in this slot. Use + Add Exercise to keep logged sets.',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        height: 1.35,
+                                        fontWeight: FontWeight.w500,
+                                        color: palette.inkPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          // Inline Fuzzy Search Bar across all 77+ library exercises
+                          TextField(
+                            key: const Key('busy-gym-search-input'),
+                            controller: _searchCtrl,
+                            style: const TextStyle(fontSize: 15),
+                            decoration: InputDecoration(
+                              prefixIcon: const Icon(Icons.search_rounded),
+                              hintText:
+                                  'Search all ${store.allExercises.length} exercises to swap...',
+                              suffixIcon: _query.isNotEmpty
+                                  ? IconButton(
+                                      tooltip: 'Clear search',
+                                      onPressed: () {
+                                        _searchCtrl.clear();
+                                        setState(() => _query = '');
+                                      },
+                                      icon: const Icon(
+                                        Icons.clear_rounded,
+                                        size: 18,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                            onChanged: (val) => setState(() => _query = val),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  // Edge-to-edge horizontal muscle-group filter chips (zero mid-sheet clipping)
+                  SliverToBoxAdapter(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Row(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              key: const Key('busy-gym-muscle-chip-all'),
+                              label: const Text('All'),
+                              selected: _selectedMuscle == null,
+                              onSelected: (_) =>
+                                  setState(() => _selectedMuscle = null),
+                            ),
+                          ),
+                          ...MuscleGroup.values.map((m) {
+                            final isSelected = _selectedMuscle == m;
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                key: Key(
+                                  'busy-gym-muscle-chip-${m.name}',
+                                ),
+                                label: Text(m.label),
+                                selected: isSelected,
+                                onSelected: (_) => setState(
+                                  () => _selectedMuscle =
+                                      isSelected ? null : m,
+                                ),
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
+                    ),
+                  ),
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      18,
+                      10,
+                      18,
+                      16 + bottomInset,
+                    ),
+                    sliver: SliverList(
+                      delegate: SliverChildListDelegate([
+                        if (!isFiltering) ...[
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              'SUGGESTED ALTERNATIVES',
+                              style: IronIQTheme.eyebrowLabel.copyWith(
+                                color: palette.inkMuted,
+                              ),
+                            ),
+                          ),
+                          if (backups.isEmpty) ...[
+                            if (injAdj.isAffected)
+                              Container(
+                                key: Key(
+                                  'busy-gym-backups-injury-empty-${widget.log.exerciseId}',
+                                ),
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(bottom: 14),
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: palette.semanticWarningTint,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: palette.semanticWarning
+                                        .withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(
+                                      Icons.healing_rounded,
+                                      size: 16,
+                                      color: palette.semanticWarning,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'All same-muscle backups stress your injured ${injAdj.triggeringInjury?.displayLabel ?? 'joint'} — lighten load, rest, or skip today.',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          height: 1.35,
+                                          fontWeight: FontWeight.w500,
+                                          color: palette.inkPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: Text(
+                                  'No unused backups available for this muscle group. Search the full library below.',
+                                  style: IronIQTheme.bodySecondary
+                                      .copyWith(color: palette.inkSecondary),
+                                ),
+                              ),
+                          ] else
+                            ...backups.map(buildSuggestedRow),
+                          const SizedBox(height: 8),
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              'ALL LIBRARY EXERCISES',
+                              style: IronIQTheme.eyebrowLabel.copyWith(
+                                color: palette.inkMuted,
+                              ),
+                            ),
+                          ),
+                          ...libraryMatches.map(buildLibraryRow),
+                        ] else if (libraryMatches.isEmpty) ...[
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 28),
+                            child: Column(
+                              children: [
+                                Text(
+                                  'No matching exercises found.',
+                                  key: const Key('busy-gym-search-empty-state'),
+                                  textAlign: TextAlign.center,
+                                  style: IronIQTheme.bodySecondary.copyWith(
+                                    color: palette.inkSecondary,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                OutlinedButton(
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() {
+                                      _query = '';
+                                      _selectedMuscle = null;
+                                    });
+                                  },
+                                  child: const Text('Clear Search'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ] else ...[
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              'SEARCH RESULTS (${libraryMatches.length})',
+                              style: IronIQTheme.eyebrowLabel.copyWith(
+                                color: palette.inkMuted,
+                              ),
+                            ),
+                          ),
+                          ...libraryMatches.map(buildLibraryRow),
+                        ],
+                      ]),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+

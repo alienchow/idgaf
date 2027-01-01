@@ -935,6 +935,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(removeSecondBtn);
     await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('confirm-remove-active-exercise-dialog')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const Key('confirm-remove-active-exercise-btn')));
+    await tester.pumpAndSettle();
 
     expect(
       store.activeSession!.exercises.any((e) => e.exerciseId == secondExId),
